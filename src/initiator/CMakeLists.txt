@@ -1,5 +1,6 @@
 find_package(CLI11 REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
+find_package(Threads REQUIRED)
 
 # httplib-based HTTP server is implemented with POSIX headers (arpa/inet.h,
 # ifaddrs.h) and is built on Linux only until the migration to swarm::net.
@@ -7,6 +8,10 @@ set(INITIATOR_SOURCES
     create_options.cpp
     create_command.cpp
     registry/node_registry.cpp
+    http/http_server.cpp
+    loop/event_queue.cpp
+    loop/event_loop.cpp
+    loop/timer_service.cpp
 )
 
 if(NOT WIN32)
@@ -20,6 +25,7 @@ target_link_libraries(initiator
     PUBLIC swarm::types
     PRIVATE CLI11::CLI11
             nlohmann_json::nlohmann_json
+            Threads::Threads
 )
 
 if(NOT WIN32)

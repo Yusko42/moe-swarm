@@ -6,7 +6,9 @@
 ## Контракт
 
 ### Заголовки
-- `src/initiator/<header>.hpp` - описание.
+- `src/initiator/loop/event_queue.hpp` — потокобезопасная очередь событий (MPSC).
+- `src/initiator/loop/event_loop.hpp` — сам цикл: единственный потребитель очереди, владелец `Dispatcher`.
+- `src/initiator/loop/timer_service.hpp` — таймеры на `std::chrono::steady_clock`.
 
 ### Типы
 | Тип       | Описание |
@@ -15,7 +17,14 @@
 
 ### Функции
 ```cpp
-void function(Type param) // Описание
+// EventQueue
+void push(Event event);                       // не блокирует, swallow after shutdown
+std::optional<Event> pop();                   // блокирует до события или shutdown()
+void shutdown();                              // идемпотентно, будит pop()
+
+// TimerService
+bool cancel(std::uint64_t timer_id);          // true — если таймер был и не был отменён
+void stop();                                  // join рабочего потока; вызывается из деструктора
 ```
 
 ### Ошибки

@@ -260,7 +260,8 @@ TEST(HttpLoopback, ProbeDetectsBusyPort) {
     EXPECT_FALSE(swarm::net::probe_listen_port({"127.0.0.1", 0}));
 
     server.start();
-    boost::asio::co_spawn(io, [&]() -> boost::asio::awaitable<void> { co_await server.stop(); }, boost::asio::detached);
+    const auto stop_server = [&]() -> boost::asio::awaitable<void> { co_await server.stop(); };
+    boost::asio::co_spawn(io, stop_server, boost::asio::detached);
     io.run();
 }
 

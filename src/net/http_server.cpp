@@ -144,7 +144,7 @@ constexpr std::string_view kProtocolErrorBody = R"({"error":{"code":"protocol_er
 
 struct HttpServer::Impl : std::enable_shared_from_this<HttpServer::Impl> {
     Impl(asio::io_context& io_context, ServerConfig server_config)
-        : io(io_context), config(server_config), acceptor(io_context) {}
+        : io(io_context), config(std::move(server_config)), acceptor(io_context) {}
 
     boost::asio::awaitable<void> accept_loop();
     boost::asio::awaitable<void> reject_socket(tcp::socket& socket) const;
@@ -289,7 +289,8 @@ void ResponseWriter::abort() { impl_->session->force_close(); }
 
 bool ResponseWriter::headers_sent() const { return impl_->sent; }
 
-HttpServer::HttpServer(asio::io_context& io, ServerConfig config) : impl_(std::make_shared<Impl>(io, config)) {}
+HttpServer::HttpServer(asio::io_context& io, ServerConfig config)
+    : impl_(std::make_shared<Impl>(io, std::move(config))) {}
 
 HttpServer::~HttpServer() noexcept {
     try {

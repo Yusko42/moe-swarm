@@ -1,4 +1,6 @@
 ---
+# clang-tidy 14 + Boost.Asio awaitable: clang-analyzer reports false positives
+# in boost/asio/impl/awaitable.hpp. The checks are disabled for the project.
 Checks: >
   *,
   -altera-*,
@@ -6,6 +8,8 @@ Checks: >
   -fuchsia-*,
   -llvmlibc-*,
   -llvm-header-guard,
+  -clang-analyzer-core.CallAndMessage,
+  -clang-analyzer-core.NullDereference,
   -abseil-string-find-str-contains,
   -cert-err58-cpp,
   -cppcoreguidelines-avoid-c-arrays,
@@ -26,7 +30,7 @@ Checks: >
   -readability-identifier-length
 
 
-HeaderFilterRegex: '.*[\\/](src|tests)[\\/].*'
+HeaderFilterRegex: '(^|.*[\\/])(src|tests)[\\/].*'
 
 CheckOptions:
   - key: misc-non-private-member-variables-in-classes.IgnoreClassesWithAllMemberVariablesBeingPublic

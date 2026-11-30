@@ -5,6 +5,7 @@ Checks: >
   -android-*,
   -fuchsia-*,
   -llvmlibc-*,
+  -llvm-header-guard,
   -cert-err58-cpp,
   -cppcoreguidelines-avoid-c-arrays,
   -cppcoreguidelines-avoid-magic-numbers,

@@ -1,16 +1,75 @@
-#pragma once  // NOLINT(llvm-header-guard)
+#pragma once
 
 #include <array>
+#include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <string_view>
 #include <utility>
 
-#include "types/detail/enum_strings.hpp"
-
 namespace swarm::types {
 
-// Closed sets from architecture v0.5, section 7.3. Only the string names below
-// are part of the wire contract; enum ordinals are not serialized.
+// On the wire: UUID v4, 36 characters.
+using Uuid = std::array<std::uint8_t, 16>;
+using SwarmId = Uuid;
+using NodeId = Uuid;
+using OperationId = Uuid;
+using RequestId = Uuid;
+
+// Machine hash; on the wire: 64 hexadecimal characters.
+using NodeHwId = std::array<std::uint8_t, 32>;
+
+// Range checks belong at protocol boundaries.
+using DeploymentId = std::uint64_t;    // Monotonic fencing token, strictly below 2^53.
+using SequenceNumber = std::uint64_t;  // seq: monotonic per node.
+using Attempt = std::uint8_t;          // 1: initial request, 2: the only retry.
+using Bytes = std::uint64_t;
+using RttUs = std::uint32_t;            // Microseconds; convert to fractional ms for the UI.
+using BandwidthBps = std::uint64_t;     // bandwidth_Bps and mem_bw_Bps: bytes per second.
+using CpuScore = double;                // Normalized, dimensionless.
+using MonoTimestampNs = std::uint64_t;  // ts_mono_ns: monotonic clock, nanoseconds.
+using LayerIndex = std::uint16_t;       // [0, block_count); block_count comes from GGUF.
+using ContextTokens = std::uint32_t;
+using ProtocolVersion = std::uint16_t;
+
+inline constexpr Bytes kGib = Bytes{1} << 30U;  // CLI/UI GB means GiB, not 10^9 bytes.
+inline constexpr DeploymentId kMaxDeploymentId = (DeploymentId{1} << 53U) - 1U;
+inline constexpr Attempt kMinAttempt = 1;
+inline constexpr Attempt kMaxAttempt = 2;
+inline constexpr ContextTokens kContextLimit = 8192;
+inline constexpr ProtocolVersion kProtocolVersion = 1;
+
+// Values that may exceed the JavaScript safe integer range must be serialized as
+// strings. Bytes and counters are JSON numbers within their safe operating range.
+// Wall-clock timestamp is a formatted string for logs/UI, not a monotonic scalar.
+
+namespace detail {
+
+template <typename Enum, std::size_t Size>
+[[nodiscard]] constexpr std::string_view enum_name(Enum value,
+                                                   const std::array<std::pair<Enum, std::string_view>, Size>& entries) {
+    for (const auto& [candidate, name] : entries) {
+        if (candidate == value) {
+            return name;
+        }
+    }
+    return {};
+}
+
+template <typename Enum, std::size_t Size>
+[[nodiscard]] constexpr std::optional<Enum> enum_value(
+    std::string_view name, const std::array<std::pair<Enum, std::string_view>, Size>& entries) {
+    for (const auto& [value, candidate] : entries) {
+        if (candidate == name) {
+            return value;
+        }
+    }
+    return std::nullopt;
+}
+
+}  // namespace detail
+
+// Only the string names below are part of the wire contract; enum ordinals are not serialized.
 enum class SwarmState { Idle, Deploying, Ready, Disbanding, Failed };
 enum class ModelState { NotStarted, Placing, Ready, Answering, RebuildPending };
 enum class DeployPhase { Baseline, Measure, Plan, RpcStart, LoadingWeights, Warmup, Verify };
@@ -153,6 +212,63 @@ inline constexpr std::array<std::pair<NoticeCode, std::string_view>, 5> kNoticeC
 }
 [[nodiscard]] constexpr std::optional<NoticeCode> parse_notice_code(std::string_view name) {
     return detail::enum_value(name, detail::kNoticeCodes);
+}
+
+// Error codes shared by protocol participants.
+enum class ErrorCode {
+    TooLong,
+    QueueFull,
+    ModelNotStarted,
+    PageBusy,
+    InsufficientMemory,
+    RecoveryFailed,
+    Disbanded,
+    PlacementMismatch,
+    ProbeTimeout,
+    EngineOom,
+    EngineCrashed,
+    WeightsTransferFailed,
+    DeployTimeout,
+    RpcVersionMismatch,
+    NodeIncompatible,
+    AuthFailed,
+    CgroupUnavailable,
+    Cancelled,
+    ProtocolError,
+};
+
+namespace detail {
+
+inline constexpr std::array<std::pair<ErrorCode, std::string_view>, 19> kErrorCodes{{
+    {ErrorCode::TooLong, "too_long"},
+    {ErrorCode::QueueFull, "queue_full"},
+    {ErrorCode::ModelNotStarted, "model_not_started"},
+    {ErrorCode::PageBusy, "page_busy"},
+    {ErrorCode::InsufficientMemory, "insufficient_memory"},
+    {ErrorCode::RecoveryFailed, "recovery_failed"},
+    {ErrorCode::Disbanded, "disbanded"},
+    {ErrorCode::PlacementMismatch, "placement_mismatch"},
+    {ErrorCode::ProbeTimeout, "probe_timeout"},
+    {ErrorCode::EngineOom, "engine_oom"},
+    {ErrorCode::EngineCrashed, "engine_crashed"},
+    {ErrorCode::WeightsTransferFailed, "weights_transfer_failed"},
+    {ErrorCode::DeployTimeout, "deploy_timeout"},
+    {ErrorCode::RpcVersionMismatch, "rpc_version_mismatch"},
+    {ErrorCode::NodeIncompatible, "node_incompatible"},
+    {ErrorCode::AuthFailed, "auth_failed"},
+    {ErrorCode::CgroupUnavailable, "cgroup_unavailable"},
+    {ErrorCode::Cancelled, "cancelled"},
+    {ErrorCode::ProtocolError, "protocol_error"},
+}};
+
+}  // namespace detail
+
+[[nodiscard]] constexpr std::string_view to_string(ErrorCode value) {
+    return detail::enum_name(value, detail::kErrorCodes);
+}
+
+[[nodiscard]] constexpr std::optional<ErrorCode> parse_error_code(std::string_view name) {
+    return detail::enum_value(name, detail::kErrorCodes);
 }
 
 }  // namespace swarm::types

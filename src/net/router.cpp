@@ -172,6 +172,7 @@ RouteId Router::add(HttpMethod method, std::string_view pattern) {
         route.specificity.push_back(segment.parameter ? 0 : 1);
     }
 
+    const RouteId id = route.id;
     routes_.push_back(std::move(route));
     std::ranges::stable_sort(routes_, [](const Route& lhs, const Route& rhs) {
         const auto common = std::min(lhs.specificity.size(), rhs.specificity.size());
@@ -185,7 +186,7 @@ RouteId Router::add(HttpMethod method, std::string_view pattern) {
         }
         return lhs.order < rhs.order;
     });
-    return route.id;
+    return id;
 }
 
 std::optional<RouteMatch> Router::try_match(const Route& route, const std::vector<std::string_view>& segments) {

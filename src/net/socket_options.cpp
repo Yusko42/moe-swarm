@@ -21,7 +21,7 @@ std::error_code set_tcp_nodelay(boost::asio::ip::tcp::socket& socket) {
 }
 
 std::error_code set_dscp(boost::asio::ip::tcp::socket& socket, int dscp) {
-    const int tos = (dscp & 0x3f) << 2;
+    const int tos = static_cast<int>((static_cast<unsigned int>(dscp) & 0x3fU) << 2U);
 #ifdef _WIN32
     const auto result = ::setsockopt(socket.native_handle(), IPPROTO_IP, IP_TOS, reinterpret_cast<const char*>(&tos),
                                      static_cast<int>(sizeof(tos)));

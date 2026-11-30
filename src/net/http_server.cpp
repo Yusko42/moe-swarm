@@ -144,10 +144,10 @@ constexpr std::string_view kProtocolErrorBody = R"({"error":{"code":"protocol_er
 
 struct HttpServer::Impl : std::enable_shared_from_this<HttpServer::Impl> {
     Impl(asio::io_context& io_context, ServerConfig server_config)
-        : io(io_context), config(std::move(server_config)), acceptor(io_context) {}
+        : io(io_context), config(server_config), acceptor(io_context) {}
 
     boost::asio::awaitable<void> accept_loop();
-    boost::asio::awaitable<void> reject_socket(tcp::socket socket);
+    boost::asio::awaitable<void> reject_socket(tcp::socket& socket) const;
 
     asio::io_context& io;
     ServerConfig config;
@@ -184,7 +184,7 @@ class Session : public std::enable_shared_from_this<Session> {
     boost::asio::awaitable<bool> handle_request(Request request, bool keep_alive);
     boost::asio::awaitable<void> send_error(std::uint16_t status, std::string body, bool keep_alive,
                                             const Headers& headers = {});
-    void start_sse_watcher(std::shared_ptr<SseStream> stream);
+    void start_sse_watcher(const std::shared_ptr<SseStream>& stream);
 
     std::shared_ptr<HttpServer::Impl> server_;
     beast::tcp_stream stream_;
@@ -289,17 +289,20 @@ void ResponseWriter::abort() { impl_->session->force_close(); }
 
 bool ResponseWriter::headers_sent() const { return impl_->sent; }
 
-HttpServer::HttpServer(asio::io_context& io, ServerConfig config)
-    : impl_(std::make_shared<Impl>(io, std::move(config))) {}
+HttpServer::HttpServer(asio::io_context& io, ServerConfig config) : impl_(std::make_shared<Impl>(io, config)) {}
 
-HttpServer::~HttpServer() {
-    if (impl_) {
-        impl_->stopping = true;
-        boost::system::error_code ec;
-        impl_->acceptor.close(ec);
-        for (const auto& session : impl_->sessions) {
-            session->force_close();
+HttpServer::~HttpServer() noexcept {
+    try {
+        if (impl_) {
+            impl_->stopping = true;
+            boost::system::error_code ec;
+            impl_->acceptor.close(ec);
+            for (const auto& session : impl_->sessions) {
+                session->force_close();
+            }
         }
+    } catch (...) {
+        (void)0;
     }
 }
 
@@ -409,7 +412,7 @@ boost::asio::awaitable<void> HttpServer::Impl::accept_loop() {
 
         if (sessions.size() >= config.max_connections) {
             ++stats.rejected;
-            co_await reject_socket(std::move(socket));
+            co_await reject_socket(socket);
             continue;
         }
 
@@ -419,14 +422,15 @@ boost::asio::awaitable<void> HttpServer::Impl::accept_loop() {
         sessions.insert(session);
         ++stats.accepted;
         stats.active_connections = sessions.size();
-        asio::co_spawn(io, session->run(), [impl = shared_from_this(), session](std::exception_ptr) {
+        asio::co_spawn(io, session->run(), [impl = shared_from_this(), session](const std::exception_ptr& error) {
+            (void)error;
             impl->sessions.erase(session);
             impl->stats.active_connections = impl->sessions.size();
         });
     }
 }
 
-boost::asio::awaitable<void> HttpServer::Impl::reject_socket(tcp::socket socket) {
+boost::asio::awaitable<void> HttpServer::Impl::reject_socket(tcp::socket& socket) const {
     beast::tcp_stream stream{std::move(socket)};
     stream.expires_after(config.write_timeout);
     const auto body = std::string{kProtocolErrorBody};
@@ -446,6 +450,7 @@ boost::asio::awaitable<void> Session::run() {
         co_await serve();
     } catch (...) {
         // A client disconnect or a write timeout ends the session.
+        (void)0;
     }
     force_close();
 }
@@ -685,7 +690,7 @@ void Session::end_sse() {
 
 void Session::set_active_sse(std::shared_ptr<SseStream> stream) { active_sse_ = std::move(stream); }
 
-void Session::start_sse_watcher(std::shared_ptr<SseStream> stream) {
+void Session::start_sse_watcher(const std::shared_ptr<SseStream>& stream) {
     asio::co_spawn(
         server_->io,
         [weak = weak_from_this(), stream]() -> asio::awaitable<void> {

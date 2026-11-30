@@ -9,6 +9,7 @@
 #include <exception>
 #include <string>
 #include <system_error>
+#include <utility>
 
 #include "net/error.hpp"
 #include "net/http_client.hpp"
@@ -80,7 +81,7 @@ TEST(HttpLoopback, ServesBufferedResponseAndSseStream) {
             client.close_all();
             completed = true;
         },
-        [&failure](std::exception_ptr error) { failure = error; });
+        [&failure](std::exception_ptr error) { failure = std::move(error); });
 
     io.run();
 
@@ -130,14 +131,14 @@ TEST(HttpLoopback, KeepAliveAndErrorStatuses) {
             Request body_limited;
             body_limited.method = HttpMethod::Post;
             body_limited.path = "/ping";
-            body_limited.body.assign(1024 * 1024 + 1, 'x');
+            body_limited.body.assign(std::size_t{1024} * 1024U + 1U, 'x');
             const auto too_large = co_await client.request(endpoint, body_limited);
             EXPECT_EQ(too_large.status, 413);
 
             Request header_limited;
             header_limited.method = HttpMethod::Get;
             header_limited.path = "/ping";
-            header_limited.headers.set("X-Big", std::string(20 * 1024, 'a'));
+            header_limited.headers.set("X-Big", std::string(std::size_t{20} * 1024U, 'a'));
             const auto too_many_headers = co_await client.request(endpoint, header_limited);
             EXPECT_EQ(too_many_headers.status, 431);
 
@@ -154,7 +155,7 @@ TEST(HttpLoopback, KeepAliveAndErrorStatuses) {
             co_await server.stop();
             client.close_all();
         },
-        [&failure](std::exception_ptr error) { failure = error; });
+        [&failure](std::exception_ptr error) { failure = std::move(error); });
 
     io.run();
     ASSERT_FALSE(failure);
@@ -198,7 +199,7 @@ TEST(HttpLoopback, SsePingFramesAreDelivered) {
             co_await server.stop();
             client.close_all();
         },
-        [&failure](std::exception_ptr error) { failure = error; });
+        [&failure](std::exception_ptr error) { failure = std::move(error); });
 
     io.run();
     ASSERT_FALSE(failure);
@@ -215,6 +216,7 @@ TEST(HttpLoopback, ClientTimeoutMapsToNetErrc) {
         try {
             co_await writer.send(Response::text("late"));
         } catch (...) {
+            (void)0;
         }
     });
 
@@ -241,7 +243,7 @@ TEST(HttpLoopback, ClientTimeoutMapsToNetErrc) {
             co_await server.stop();
             client.close_all();
         },
-        [&failure](std::exception_ptr error) { failure = error; });
+        [&failure](std::exception_ptr error) { failure = std::move(error); });
 
     io.run();
     ASSERT_FALSE(failure);

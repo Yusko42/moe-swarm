@@ -21,8 +21,11 @@ class RateLimiter {
     using Clock = std::function<std::chrono::steady_clock::time_point()>;
 
     explicit RateLimiter(RateLimitRule rule, Clock clock = {});
+    ~RateLimiter() = default;
     RateLimiter(const RateLimiter&) = delete;
     RateLimiter& operator=(const RateLimiter&) = delete;
+    RateLimiter(RateLimiter&& other) = delete;
+    RateLimiter& operator=(RateLimiter&& other) = delete;
 
     [[nodiscard]] bool try_acquire(std::string_view key);
     void forget(std::string_view key);

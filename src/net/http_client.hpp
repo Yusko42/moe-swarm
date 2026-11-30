@@ -24,7 +24,7 @@ struct ClientConfig {
     std::chrono::milliseconds response_timeout{2'000};
     std::chrono::milliseconds idle_timeout{30'000};
     std::chrono::milliseconds keep_alive_idle{60'000};
-    types::Bytes max_body_bytes = 1024 * 1024;
+    types::Bytes max_body_bytes = 1024ULL * 1024ULL;
     std::size_t max_connections_per_endpoint = 4;
     std::size_t max_idle_per_endpoint = 2;
 };
@@ -51,9 +51,9 @@ class ResponseStream {
    public:
     ResponseStream(const ResponseStream&) = delete;
     ResponseStream& operator=(const ResponseStream&) = delete;
-    ResponseStream(ResponseStream&&) noexcept;
-    ResponseStream& operator=(ResponseStream&&) noexcept;
-    ~ResponseStream();
+    ResponseStream(ResponseStream&& other) noexcept;
+    ResponseStream& operator=(ResponseStream&& other) noexcept;
+    ~ResponseStream() noexcept;
 
     [[nodiscard]] const Response& head() const;
     [[nodiscard]] boost::asio::awaitable<std::optional<std::string>> read_chunk();
@@ -72,10 +72,12 @@ class HttpClient {
     struct Impl;
 
     explicit HttpClient(boost::asio::io_context& io, ClientConfig config = {});
-    ~HttpClient();
+    ~HttpClient() noexcept;
 
     HttpClient(const HttpClient&) = delete;
     HttpClient& operator=(const HttpClient&) = delete;
+    HttpClient(HttpClient&& other) = delete;
+    HttpClient& operator=(HttpClient&& other) = delete;
 
     [[nodiscard]] boost::asio::awaitable<Response> request(const Endpoint& endpoint, const Request& request,
                                                            const RequestOptions& options = {});

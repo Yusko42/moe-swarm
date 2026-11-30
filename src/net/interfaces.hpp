@@ -19,7 +19,7 @@ struct InterfaceInfo {
 
 [[nodiscard]] std::vector<InterfaceInfo> list_ipv4_interfaces();
 [[nodiscard]] std::optional<boost::asio::ip::address_v4> detect_lan_address();
-[[nodiscard]] bool same_subnet(boost::asio::ip::address_v4 lhs, boost::asio::ip::address_v4 rhs,
-                               boost::asio::ip::address_v4 netmask);
+[[nodiscard]] bool same_subnet(const boost::asio::ip::address_v4& lhs, const boost::asio::ip::address_v4& rhs,
+                               const boost::asio::ip::address_v4& netmask);
 
 }  // namespace swarm::net

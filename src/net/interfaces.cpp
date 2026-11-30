@@ -105,7 +105,9 @@ namespace {
             continue;
         }
 
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
         const auto* address = reinterpret_cast<const sockaddr_in*>(item->ifa_addr);
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
         const auto* netmask = reinterpret_cast<const sockaddr_in*>(item->ifa_netmask);
 
         InterfaceInfo info;
@@ -144,8 +146,8 @@ std::optional<boost::asio::ip::address_v4> detect_lan_address() {
     return std::nullopt;
 }
 
-bool same_subnet(boost::asio::ip::address_v4 lhs, boost::asio::ip::address_v4 rhs,
-                 boost::asio::ip::address_v4 netmask) {
+bool same_subnet(const boost::asio::ip::address_v4& lhs, const boost::asio::ip::address_v4& rhs,
+                 const boost::asio::ip::address_v4& netmask) {
     const auto mask = netmask.to_uint();
     return (lhs.to_uint() & mask) == (rhs.to_uint() & mask);
 }

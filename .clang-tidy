@@ -6,6 +6,7 @@ Checks: >
   -fuchsia-*,
   -llvmlibc-*,
   -llvm-header-guard,
+  -abseil-string-find-str-contains,
   -cert-err58-cpp,
   -cppcoreguidelines-avoid-c-arrays,
   -cppcoreguidelines-avoid-magic-numbers,
@@ -25,6 +26,12 @@ Checks: >
   -readability-identifier-length
 
 
-HeaderFilterRegex: '.*'
+HeaderFilterRegex: '.*[\\/](src|tests)[\\/].*'
+
+CheckOptions:
+  - key: misc-non-private-member-variables-in-classes.IgnoreClassesWithAllMemberVariablesBeingPublic
+    value: true
+  - key: readability-function-cognitive-complexity.Threshold
+    value: 70
 
 FormatStyle: file

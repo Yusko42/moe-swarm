@@ -64,7 +64,7 @@ TEST(SseEncode, RejectsControlCharactersInFields) {
     EXPECT_THROW((void)encode(event), std::invalid_argument);
 
     event.event.clear();
-    event.id = std::string{"bad\0id", 7};
+    event.id = std::string{"bad\0id", 6};
     EXPECT_THROW((void)encode(event), std::invalid_argument);
 }
 

@@ -137,7 +137,7 @@ struct Connection {
 }  // namespace
 
 struct HttpClient::Impl : std::enable_shared_from_this<HttpClient::Impl> {
-    Impl(asio::io_context& io_context, ClientConfig client_config) : io(io_context), config(std::move(client_config)) {}
+    Impl(asio::io_context& io_context, ClientConfig client_config) : io(io_context), config(client_config) {}
 
     boost::asio::awaitable<std::shared_ptr<Connection>> acquire(const Endpoint& endpoint,
                                                                 const RequestOptions& options);
@@ -334,11 +334,15 @@ void HttpClient::Impl::close_all() {
 }
 
 ResponseStream::ResponseStream(std::shared_ptr<Impl> impl) : impl_(std::move(impl)) {}
-ResponseStream::ResponseStream(ResponseStream&&) noexcept = default;
-ResponseStream& ResponseStream::operator=(ResponseStream&&) noexcept = default;
-ResponseStream::~ResponseStream() {
-    if (impl_) {
-        impl_->close();
+ResponseStream::ResponseStream(ResponseStream&& other) noexcept = default;
+ResponseStream& ResponseStream::operator=(ResponseStream&& other) noexcept = default;
+ResponseStream::~ResponseStream() noexcept {
+    try {
+        if (impl_) {
+            impl_->close();
+        }
+    } catch (...) {
+        (void)0;
     }
 }
 
@@ -393,12 +397,15 @@ void ResponseStream::close() {
     }
 }
 
-HttpClient::HttpClient(asio::io_context& io, ClientConfig config)
-    : impl_(std::make_shared<Impl>(io, std::move(config))) {}
+HttpClient::HttpClient(asio::io_context& io, ClientConfig config) : impl_(std::make_shared<Impl>(io, config)) {}
 
-HttpClient::~HttpClient() {
-    if (impl_) {
-        impl_->close_all();
+HttpClient::~HttpClient() noexcept {
+    try {
+        if (impl_) {
+            impl_->close_all();
+        }
+    } catch (...) {
+        (void)0;
     }
 }
 

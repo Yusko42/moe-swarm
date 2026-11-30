@@ -16,9 +16,12 @@ namespace swarm::net::detail {
 class AsyncSemaphore {
    public:
     AsyncSemaphore(boost::asio::io_context& io, std::size_t capacity) : io_(io), capacity_(capacity) {}
+    ~AsyncSemaphore() = default;
 
     AsyncSemaphore(const AsyncSemaphore&) = delete;
     AsyncSemaphore& operator=(const AsyncSemaphore&) = delete;
+    AsyncSemaphore(AsyncSemaphore&& other) = delete;
+    AsyncSemaphore& operator=(AsyncSemaphore&& other) = delete;
 
     [[nodiscard]] boost::asio::awaitable<bool> acquire() {
         if (closed_) {

@@ -17,7 +17,7 @@ struct SseOptions {
     std::chrono::milliseconds ping_interval{10'000};
     std::chrono::milliseconds write_timeout{15'000};
     std::uint32_t retry_ms{3'000};
-    types::Bytes max_queued_bytes{256 * 1024};
+    types::Bytes max_queued_bytes{256ULL * 1024ULL};
     std::size_t max_queued_events{1024};
     SseLimits limits{};
     std::function<void()> on_disconnect;
@@ -32,6 +32,9 @@ class SseStream {
 
     SseStream(const SseStream&) = delete;
     SseStream& operator=(const SseStream&) = delete;
+    SseStream(SseStream&& other) = delete;
+    SseStream& operator=(SseStream&& other) = delete;
+    ~SseStream() = default;
 
     [[nodiscard]] static std::shared_ptr<SseStream> create(boost::asio::io_context& io, SseOptions options,
                                                            WriteFn write, WriteFn raw_write, AbortFn abort_transport);

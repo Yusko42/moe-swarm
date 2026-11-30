@@ -20,8 +20,8 @@ struct SseEvent {
 };
 
 struct SseLimits {
-    types::Bytes max_line_bytes = 64 * 1024;
-    types::Bytes max_event_bytes = 1024 * 1024;
+    types::Bytes max_line_bytes = 64ULL * 1024ULL;
+    types::Bytes max_event_bytes = 1024ULL * 1024ULL;
 };
 
 // Throws std::invalid_argument when id/event contain CR, LF or NUL.

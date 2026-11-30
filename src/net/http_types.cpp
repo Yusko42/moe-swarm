@@ -2,16 +2,42 @@
 
 #include <boost/algorithm/cxx11/all_of.hpp>
 #include <boost/algorithm/cxx11/any_of.hpp>
-#include <boost/algorithm/string/classification.hpp>
 #include <boost/algorithm/string/predicate.hpp>
+#include <cctype>
 #include <stdexcept>
 
 namespace swarm::net {
 namespace {
 
+[[nodiscard]] bool is_token_char(char value) {
+    const auto byte = static_cast<unsigned char>(value);
+    if (std::isalnum(byte) != 0) {
+        return true;
+    }
+    switch (value) {
+        case '!':
+        case '#':
+        case '$':
+        case '%':
+        case '&':
+        case '\'':
+        case '*':
+        case '+':
+        case '-':
+        case '.':
+        case '^':
+        case '_':
+        case '`':
+        case '|':
+        case '~':
+            return true;
+        default:
+            return false;
+    }
+}
+
 void validate_name(std::string_view name) {
-    const auto is_token = boost::algorithm::is_alnum() || boost::algorithm::is_any_of("!#$%&'*+-.^_`|~");
-    if (name.empty() || !boost::algorithm::all_of(name, is_token)) {
+    if (name.empty() || !boost::algorithm::all_of(name, is_token_char)) {
         throw std::invalid_argument("HTTP header name is invalid");
     }
 }

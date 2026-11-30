@@ -18,8 +18,8 @@ namespace swarm::net {
 
 struct ServerConfig {
     Endpoint bind{"0.0.0.0", 1042};
-    types::Bytes max_body_bytes = 1024 * 1024;
-    types::Bytes max_header_bytes = 16 * 1024;
+    types::Bytes max_body_bytes = 1024ULL * 1024ULL;
+    types::Bytes max_header_bytes = 16ULL * 1024ULL;
     std::size_t max_header_count = 100;
     std::size_t max_connections = 64;
     std::size_t max_event_streams = 32;
@@ -56,6 +56,7 @@ class ResponseWriter {
     ResponseWriter& operator=(const ResponseWriter&) = delete;
     ResponseWriter(ResponseWriter&&) = delete;
     ResponseWriter& operator=(ResponseWriter&&) = delete;
+    ~ResponseWriter() = default;
 
     boost::asio::awaitable<void> send(Response response);
     boost::asio::awaitable<void> start_chunked(std::uint16_t status, Headers headers);
@@ -77,10 +78,12 @@ class HttpServer {
     struct Impl;
 
     explicit HttpServer(boost::asio::io_context& io, ServerConfig config = {});
-    ~HttpServer();
+    ~HttpServer() noexcept;
 
     HttpServer(const HttpServer&) = delete;
     HttpServer& operator=(const HttpServer&) = delete;
+    HttpServer(HttpServer&& other) = delete;
+    HttpServer& operator=(HttpServer&& other) = delete;
 
     RouteId get(std::string_view pattern, RouteHandler handler);
     RouteId post(std::string_view pattern, RouteHandler handler);

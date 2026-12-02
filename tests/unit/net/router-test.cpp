@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <stdexcept>
 #include <string>
 
@@ -98,7 +99,7 @@ TEST(Router, RejectsDuplicateRoutes) {
 
 TEST(Router, RejectsInvalidPatterns) {
     Router router;
-    const char* patterns[] = {
+    const std::array patterns{
         "", "api", "/{", "/}", "/{}", "/{1id}", "/a//b", "/a/{id}/{id}", "/a/{id", "/a/id}", "/a b",
     };
     for (const char* pattern : patterns) {

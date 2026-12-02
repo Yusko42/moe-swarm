@@ -34,13 +34,17 @@ namespace {
     return static_cast<types::Bytes>(line.size()) <= limits.max_line_bytes;
 }
 
-[[nodiscard]] std::error_code append_field(std::string& out, std::string_view name, std::string_view value,
-                                           SseLimits limits) {
+struct Field {
+    std::string_view name;
+    std::string_view value;
+};
+
+[[nodiscard]] std::error_code append_field(std::string& out, Field field, SseLimits limits) {
     std::string line;
-    line.reserve(name.size() + 2 + value.size() + 1);
-    line.append(name);
+    line.reserve(field.name.size() + 2 + field.value.size() + 1);
+    line.append(field.name);
     line.append(": ");
-    line.append(value);
+    line.append(field.value);
     line.push_back('\n');
     if (!fits_line(line, limits)) {
         return make_error_code(NetErrc::sse_too_large);
@@ -59,17 +63,17 @@ namespace {
     }
 
     if (!event.id.empty()) {
-        if (const auto ec = append_field(out, "id", event.id, limits); ec) {
+        if (const auto ec = append_field(out, {"id", event.id}, limits); ec) {
             return ec;
         }
     }
     if (!event.event.empty()) {
-        if (const auto ec = append_field(out, "event", event.event, limits); ec) {
+        if (const auto ec = append_field(out, {"event", event.event}, limits); ec) {
             return ec;
         }
     }
     if (event.retry_ms.has_value()) {
-        if (const auto ec = append_field(out, "retry", std::to_string(*event.retry_ms), limits); ec) {
+        if (const auto ec = append_field(out, {"retry", std::to_string(*event.retry_ms)}, limits); ec) {
             return ec;
         }
     }

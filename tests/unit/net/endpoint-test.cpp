@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <string>
 
 namespace {
@@ -31,7 +32,7 @@ TEST(Endpoint, AcceptsEphemeralAndBoundaryPorts) {
 }
 
 TEST(Endpoint, RejectsMalformedText) {
-    const char* invalid[] = {
+    const std::array invalid{
         "",
         "1.2.3.4",
         "1.2.3:80",

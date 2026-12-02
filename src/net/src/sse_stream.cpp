@@ -15,13 +15,12 @@
 namespace swarm::net {
 
 struct SseStream::Impl : std::enable_shared_from_this<SseStream::Impl> {
-    Impl(boost::asio::io_context& io_context, SseOptions stream_options, WriteFn writer, WriteFn raw_writer,
-         AbortFn abort_callback)
+    Impl(boost::asio::io_context& io_context, SseOptions stream_options, Transport transport)
         : io(io_context),
           options(std::move(stream_options)),
-          write(std::move(writer)),
-          raw_write(std::move(raw_writer)),
-          abort_transport(std::move(abort_callback)),
+          write(std::move(transport.write)),
+          raw_write(std::move(transport.raw_write)),
+          abort_transport(std::move(transport.abort)),
           wakeup(io_context),
           done(io_context),
           ping(io_context) {
@@ -151,10 +150,8 @@ void SseStream::Impl::disconnect_once() {
     }
 }
 
-std::shared_ptr<SseStream> SseStream::create(boost::asio::io_context& io, SseOptions options, WriteFn write,
-                                             WriteFn raw_write, AbortFn abort_transport) {
-    auto impl = std::make_shared<Impl>(io, std::move(options), std::move(write), std::move(raw_write),
-                                       std::move(abort_transport));
+std::shared_ptr<SseStream> SseStream::create(boost::asio::io_context& io, SseOptions options, Transport transport) {
+    auto impl = std::make_shared<Impl>(io, std::move(options), std::move(transport));
     auto stream = std::shared_ptr<SseStream>(new SseStream(impl));
     boost::asio::co_spawn(
         io, [impl]() -> boost::asio::awaitable<void> { co_await impl->run(); }, boost::asio::detached);

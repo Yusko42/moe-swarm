@@ -13,7 +13,6 @@
 #include <boost/beast/core/flat_buffer.hpp>
 #include <boost/beast/core/tcp_stream.hpp>
 #include <boost/beast/http.hpp>
-#include <boost/system/system_error.hpp>
 #include <charconv>
 #include <chrono>
 #include <cstddef>
@@ -140,6 +139,33 @@ constexpr std::string_view kProtocolErrorBody = R"({"error":{"code":"protocol_er
     return result;
 }
 
+// Returns the status to report for a failed header read, or 0 when the error
+// should end the session silently (client disconnect, shutdown, ...).
+[[nodiscard]] std::uint16_t header_read_error_status(const boost::system::error_code& error) {
+    if (error == http::error::header_limit) {
+        return 431;
+    }
+    if (error == http::error::body_limit) {
+        return 413;
+    }
+    if (error == asio::error::eof || error == asio::error::operation_aborted || error == asio::error::not_connected) {
+        return 0;
+    }
+    return 408;
+}
+
+// Returns the status to report for a failed body read, or 0 when the error
+// should end the session silently (client disconnect, shutdown, ...).
+[[nodiscard]] std::uint16_t body_read_error_status(const boost::system::error_code& error) {
+    if (error == http::error::body_limit) {
+        return 413;
+    }
+    if (error == asio::error::eof || error == asio::error::operation_aborted) {
+        return 0;
+    }
+    return 400;
+}
+
 }  // namespace
 
 struct HttpServer::Impl : std::enable_shared_from_this<HttpServer::Impl> {
@@ -161,6 +187,7 @@ struct HttpServer::Impl : std::enable_shared_from_this<HttpServer::Impl> {
 
 class Session : public std::enable_shared_from_this<Session> {
    public:
+    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
     Session(std::shared_ptr<HttpServer::Impl> server, tcp::socket socket, Endpoint remote)
         : server_(std::move(server)), stream_(std::move(socket)), remote_(std::move(remote)) {}
 
@@ -258,27 +285,26 @@ boost::asio::awaitable<std::shared_ptr<SseStream>> ResponseWriter::start_sse(Sse
 
     const auto session = impl_->session;
     const std::weak_ptr<Session> weak_session = session;
-    auto stream = SseStream::create(
-        session->server_->io, std::move(options),
-        [weak_session](std::string_view frame) -> boost::asio::awaitable<void> {
-            const auto locked = weak_session.lock();
-            if (!locked) {
-                throw std::system_error(make_error_code(NetErrc::stream_closed));
-            }
-            co_await locked->write_chunk(frame);
-        },
-        [weak_session](std::string_view frame) -> boost::asio::awaitable<void> {
-            const auto locked = weak_session.lock();
-            if (!locked) {
-                throw std::system_error(make_error_code(NetErrc::stream_closed));
-            }
-            co_await locked->write_raw(frame);
-        },
-        [weak_session] {
-            if (const auto locked = weak_session.lock()) {
-                locked->force_close();
-            }
-        });
+    SseStream::Transport transport{[weak_session](std::string_view frame) -> boost::asio::awaitable<void> {
+                                       const auto locked = weak_session.lock();
+                                       if (!locked) {
+                                           throw std::system_error(make_error_code(NetErrc::stream_closed));
+                                       }
+                                       co_await locked->write_chunk(frame);
+                                   },
+                                   [weak_session](std::string_view frame) -> boost::asio::awaitable<void> {
+                                       const auto locked = weak_session.lock();
+                                       if (!locked) {
+                                           throw std::system_error(make_error_code(NetErrc::stream_closed));
+                                       }
+                                       co_await locked->write_raw(frame);
+                                   },
+                                   [weak_session] {
+                                       if (const auto locked = weak_session.lock()) {
+                                           locked->force_close();
+                                       }
+                                   }};
+    auto stream = SseStream::create(session->server_->io, std::move(options), std::move(transport));
     impl_->sse = stream;
     impl_->session->set_active_sse(stream);
     impl_->session->start_sse_watcher(stream);
@@ -307,14 +333,17 @@ HttpServer::~HttpServer() noexcept {
     }
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 RouteId HttpServer::get(std::string_view pattern, RouteHandler handler) {
     return route(HttpMethod::Get, pattern, std::move(handler));
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 RouteId HttpServer::post(std::string_view pattern, RouteHandler handler) {
     return route(HttpMethod::Post, pattern, std::move(handler));
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 RouteId HttpServer::route(HttpMethod method, std::string_view pattern, RouteHandler handler) {
     const auto id = impl_->router.add(method, pattern);
     if (impl_->handlers.size() <= id) {
@@ -328,7 +357,7 @@ void HttpServer::bind() {
     boost::system::error_code ec;
     const auto address = asio::ip::make_address(impl_->config.bind.host, ec);
     if (ec) {
-        throw boost::system::system_error(ec, "invalid bind address");
+        throw std::system_error(from_boost(ec), "invalid bind address");
     }
     if (!address.is_v4()) {
         throw std::invalid_argument("HttpServer supports IPv4 only");
@@ -336,7 +365,7 @@ void HttpServer::bind() {
 
     impl_->acceptor.open(tcp::v4(), ec);
     if (ec) {
-        throw boost::system::system_error(ec, "open acceptor");
+        throw std::system_error(from_boost(ec), "open acceptor");
     }
 
 #ifdef _WIN32
@@ -352,11 +381,11 @@ void HttpServer::bind() {
     const tcp::endpoint endpoint{address.to_v4(), impl_->config.bind.port};
     impl_->acceptor.bind(endpoint, ec);
     if (ec) {
-        throw boost::system::system_error(ec, "bind acceptor");
+        throw std::system_error(from_boost(ec), "bind acceptor");
     }
     impl_->acceptor.listen(static_cast<int>(impl_->config.max_connections), ec);
     if (ec) {
-        throw boost::system::system_error(ec, "listen acceptor");
+        throw std::system_error(from_boost(ec), "listen acceptor");
     }
 }
 
@@ -486,12 +515,8 @@ boost::asio::awaitable<bool> Session::read_request(Request& request, bool first_
     boost::system::error_code ec;
     co_await http::async_read_header(stream_, buffer_, parser, asio::redirect_error(asio::use_awaitable, ec));
     if (ec) {
-        if (ec == http::error::header_limit) {
-            co_await send_error(431, std::string{kProtocolErrorBody}, false);
-        } else if (ec == http::error::body_limit) {
-            co_await send_error(413, std::string{kProtocolErrorBody}, false);
-        } else if (ec != asio::error::eof && ec != asio::error::operation_aborted && ec != asio::error::not_connected) {
-            co_await send_error(408, std::string{kProtocolErrorBody}, false);
+        if (const auto status = header_read_error_status(ec); status != 0) {
+            co_await send_error(status, std::string{kProtocolErrorBody}, false);
         }
         co_return false;
     }
@@ -515,21 +540,18 @@ boost::asio::awaitable<bool> Session::read_request(Request& request, bool first_
         co_return false;
     }
     if (message.count(http::field::expect) != 0U) {
-        if (boost::algorithm::iequals(message[http::field::expect], "100-continue")) {
-            co_await write_raw("HTTP/1.1 100 Continue\r\n\r\n");
-        } else {
+        if (!boost::algorithm::iequals(message[http::field::expect], "100-continue")) {
             co_await send_error(417, std::string{kProtocolErrorBody}, false);
             co_return false;
         }
+        co_await write_raw("HTTP/1.1 100 Continue\r\n\r\n");
     }
 
     stream_.expires_after(server_->config.body_timeout);
     co_await http::async_read(stream_, buffer_, parser, asio::redirect_error(asio::use_awaitable, ec));
     if (ec) {
-        if (ec == http::error::body_limit) {
-            co_await send_error(413, std::string{kProtocolErrorBody}, false);
-        } else if (ec != asio::error::eof && ec != asio::error::operation_aborted) {
-            co_await send_error(400, std::string{kProtocolErrorBody}, false);
+        if (const auto status = body_read_error_status(ec); status != 0) {
+            co_await send_error(status, std::string{kProtocolErrorBody}, false);
         }
         co_return false;
     }
@@ -619,6 +641,7 @@ boost::asio::awaitable<bool> Session::handle_request(Request request, bool keep_
     co_return keep_alive && writer_impl->keep_alive && !server_->stopping && !shutting_down_;
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 boost::asio::awaitable<void> Session::send_error(std::uint16_t status, std::string body, bool keep_alive,
                                                  const Headers& headers) {
     Response response = Response::json(std::move(body), status);
@@ -649,7 +672,7 @@ boost::asio::awaitable<void> Session::write_raw(std::string_view data) {
     boost::system::error_code ec;
     co_await asio::async_write(stream_, asio::buffer(data), asio::redirect_error(asio::use_awaitable, ec));
     if (ec) {
-        throw boost::system::system_error(ec, "http write");
+        throw std::system_error(from_boost(ec), "http write");
     }
     server_->stats.bytes_written += data.size();
 }

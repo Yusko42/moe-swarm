@@ -29,8 +29,6 @@ else()
     message(FATAL_ERROR "Boost CMake package does not provide Boost::headers or Boost::boost")
 endif()
 
-# Boost.System is header-only since 1.69; link the target when the package
-# still exports it (non-header-only Conan builds do).
 if(TARGET Boost::system)
     target_link_libraries(swarm_net PUBLIC Boost::system)
 endif()

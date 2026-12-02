@@ -1,12 +1,13 @@
 #pragma once
 
 #include <boost/system/error_code.hpp>
+#include <cstdint>
 #include <system_error>
 
 namespace swarm::net {
 
 // Transport-level errors.
-enum class NetErrc {
+enum class NetErrc : std::uint8_t {
     timeout,
     closed,
     cancelled,
@@ -37,7 +38,9 @@ enum class NetErrc {
 
 namespace std {
 
+// Specializing is_error_code_enum is the standard way to enable the implicit
+// NetErrc -> std::error_code conversion.
 template <>
-struct is_error_code_enum<swarm::net::NetErrc> : true_type {};
+struct is_error_code_enum<swarm::net::NetErrc> : true_type {};  // NOLINT(bugprone-std-namespace-modification)
 
 }  // namespace std

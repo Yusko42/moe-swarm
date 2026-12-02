@@ -162,6 +162,7 @@ struct HttpClient::Impl : std::enable_shared_from_this<HttpClient::Impl> {
 };
 
 struct ResponseStream::Impl {
+    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
     Impl(std::shared_ptr<HttpClient::Impl> client_impl, std::shared_ptr<Connection> connection,
          std::shared_ptr<http::response_parser<http::buffer_body>> parser)
         : client(std::move(client_impl)), conn(std::move(connection)), response_parser(std::move(parser)) {
@@ -245,6 +246,7 @@ boost::asio::awaitable<std::shared_ptr<Connection>> HttpClient::Impl::acquire(co
     }
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 boost::asio::awaitable<void> HttpClient::Impl::send_request(const std::shared_ptr<Connection>& connection,
                                                             const http::request<http::string_body>& request,
                                                             const RequestOptions& options) {

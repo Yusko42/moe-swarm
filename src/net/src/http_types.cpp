@@ -50,14 +50,16 @@ void validate_value(std::string_view value) {
 
 }  // namespace
 
-void Headers::set(std::string_view name, std::string_view value) {
+// Header names and values are both string views by nature; the call sites name
+// them clearly and the parameters are validated independently.
+void Headers::set(std::string_view name, std::string_view value) {  // NOLINT(bugprone-easily-swappable-parameters)
     validate_name(name);
     validate_value(value);
     erase(name);
     items_.emplace_back(std::string{name}, std::string{value});
 }
 
-void Headers::add(std::string_view name, std::string_view value) {
+void Headers::add(std::string_view name, std::string_view value) {  // NOLINT(bugprone-easily-swappable-parameters)
     validate_name(name);
     validate_value(value);
     items_.emplace_back(std::string{name}, std::string{value});

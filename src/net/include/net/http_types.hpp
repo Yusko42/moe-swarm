@@ -16,7 +16,7 @@ namespace swarm::net {
 
 using types::Bytes;
 
-enum class HttpMethod { Get, Post, Other };
+enum class HttpMethod : std::uint8_t { Get, Post, Other };
 
 [[nodiscard]] constexpr std::string_view to_string(HttpMethod method) {
     switch (method) {

@@ -30,6 +30,12 @@ class SseStream {
     using WriteFn = std::function<boost::asio::awaitable<void>(std::string_view)>;
     using AbortFn = std::function<void()>;
 
+    struct Transport {
+        WriteFn write;
+        WriteFn raw_write;
+        AbortFn abort;
+    };
+
     SseStream(const SseStream&) = delete;
     SseStream& operator=(const SseStream&) = delete;
     SseStream(SseStream&& other) = delete;
@@ -37,7 +43,7 @@ class SseStream {
     ~SseStream() = default;
 
     [[nodiscard]] static std::shared_ptr<SseStream> create(boost::asio::io_context& io, SseOptions options,
-                                                           WriteFn write, WriteFn raw_write, AbortFn abort_transport);
+                                                           Transport transport);
 
     [[nodiscard]] bool send_event(const SseEvent& event);
     [[nodiscard]] bool send_comment(std::string_view text);

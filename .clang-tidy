@@ -10,5 +10,6 @@ Checks: >
   -modernize-loop-convert,
 
 
-HeaderFilterRegex: '^(src|tests)[\\/].*'
+HeaderFilterRegex: '.*'
 FormatStyle: file
+SystemHeaders: false

@@ -17,7 +17,7 @@
 
 namespace swarm::net {
 
-enum class ServiceClass { control, interactive, bulk };
+enum class ServiceClass : std::uint8_t { control, interactive, bulk };
 
 struct ClientConfig {
     std::chrono::milliseconds connect_timeout{1'000};

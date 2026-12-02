@@ -25,3 +25,4 @@ target_link_libraries(initiator
 if(NOT WIN32)
     target_link_libraries(initiator PRIVATE httplib::httplib)
 endif()
+add_subdirectory(model_profile)

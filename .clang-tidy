@@ -12,4 +12,3 @@ Checks: >
 
 HeaderFilterRegex: '.*'
 FormatStyle: file
-SystemHeaders: false

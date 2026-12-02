@@ -1,4 +1,5 @@
 ---
+# Boost.Asio awaitable internals cause false positives with coroutine frames.
 Checks: >
   -*,
   bugprone-*,
@@ -8,6 +9,8 @@ Checks: >
   -modernize-use-trailing-return-type,
   -modernize-use-nodiscard,
   -modernize-loop-convert,
+  -clang-analyzer-core.CallAndMessage,
+  -clang-analyzer-core.NullDereference,
 
 
 HeaderFilterRegex: '.*'

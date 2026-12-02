@@ -1,8 +1,12 @@
 [requires]
 cli11/2.7.2
 gtest/1.18.0
-cpp-httplib/0.65.0
+boost/1.91.0
 nlohmann_json/3.12.0
+cpp-httplib/0.65.0
+
+[options]
+boost/*:header_only=True
 
 [generators]
 CMakeDeps

@@ -6,6 +6,7 @@
 #include <netinet/in.h>
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <iostream>
 #include <string_view>
@@ -26,8 +27,8 @@ namespace swarm::initiator {
 namespace {
 
 bool is_virtual_interface(std::string_view name) {
-    static constexpr std::string_view kPrefixes[] = {"docker", "br-", "veth", "virbr",
-                                                     "tun",    "tap", "amn",  "tailscale"};
+    static constexpr std::array<std::string_view, 8> kPrefixes = {"docker", "br-", "veth", "virbr",
+                                                                  "tun",    "tap", "amn",  "tailscale"};
     return std::ranges::any_of(kPrefixes, [name](std::string_view prefix) { return name.starts_with(prefix); });
 }
 
@@ -52,11 +53,11 @@ std::string detect_lan_ip() {
             continue;
         }
 
-        char buf[INET_ADDRSTRLEN] = {};
+        std::array<char, INET_ADDRSTRLEN> buf{};
         sockaddr_in sin{};
         std::memcpy(&sin, it->ifa_addr, sizeof(sin));
-        if (::inet_ntop(AF_INET, &sin.sin_addr, buf, sizeof(buf)) != nullptr) {
-            result = buf;
+        if (::inet_ntop(AF_INET, &sin.sin_addr, buf.data(), static_cast<socklen_t>(buf.size())) != nullptr) {
+            result = buf.data();
             break;
         }
     }

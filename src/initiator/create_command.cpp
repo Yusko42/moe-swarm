@@ -1,7 +1,9 @@
 #include "create_command.hpp"
 
+#ifndef _WIN32
 #include "http/http_server.hpp"
 #include "registry/node_registry.hpp"
+#endif
 
 #ifdef _WIN32
 #include <windows.h>
@@ -68,6 +70,7 @@ int run_create(const CreateCliArguments& args) {
     }
 
     const auto& options = std::get<CreateOptions>(result);
+    (void)options;
 
 #ifndef NDEBUG
     std::clog << "Файл модели: " << args.model << '\n';
@@ -75,6 +78,10 @@ int run_create(const CreateCliArguments& args) {
     std::clog << "Порт: " << options.port << '\n';
 #endif
 
+#ifdef _WIN32
+    std::cerr << "Режим create пока недоступен на Windows: HTTP-сервер инициатора реализован только для Linux\n";
+    return EXIT_FAILURE;
+#else
     swarm::initiator::NodeRegistry registry;
     swarm::initiator::HttpServer server{registry, options.port};
     if (!server.bind()) {
@@ -85,6 +92,7 @@ int run_create(const CreateCliArguments& args) {
     server.run();
 
     return EXIT_SUCCESS;
+#endif
 }
 
 }  // namespace swarm::initiator

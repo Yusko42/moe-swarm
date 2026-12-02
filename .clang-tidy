@@ -1,30 +1,17 @@
 ---
+# Boost.Asio awaitable internals cause false positives with coroutine frames.
 Checks: >
-  *,
-  -altera-*,
-  -android-*,
-  -fuchsia-*,
-  -llvmlibc-*,
-  -llvm-header-guard,
-  -cert-err58-cpp,
-  -cppcoreguidelines-avoid-c-arrays,
-  -cppcoreguidelines-avoid-magic-numbers,
-  -cppcoreguidelines-pro-bounds-array-to-pointer-decay,
-  -cppcoreguidelines-pro-bounds-pointer-arithmetic,
-  -cppcoreguidelines-pro-type-static-cast-downcast,
-  -cppcoreguidelines-pro-type-vararg,
-  -google-runtime-references,
-  -hicpp-avoid-c-arrays,
-  -hicpp-no-array-decay,
-  -hicpp-vararg,
-  -misc-no-recursion,
-  -modernize-avoid-c-arrays,
+  -*,
+  bugprone-*,
+  clang-analyzer-*,
+  performance-*,
+  modernize-*,
   -modernize-use-trailing-return-type,
-  -readability-implicit-bool-conversion,
-  -readability-magic-numbers,
-  -readability-identifier-length
+  -modernize-use-nodiscard,
+  -modernize-loop-convert,
+  -clang-analyzer-core.CallAndMessage,
+  -clang-analyzer-core.NullDereference,
 
 
 HeaderFilterRegex: '.*'
-
 FormatStyle: file

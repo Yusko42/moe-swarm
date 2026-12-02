@@ -1,4 +1,4 @@
-#include "http_types.hpp"
+#include "net/http_types.hpp"
 
 #include <boost/algorithm/cxx11/all_of.hpp>
 #include <boost/algorithm/cxx11/any_of.hpp>

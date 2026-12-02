@@ -1,4 +1,4 @@
-#include "sse.hpp"
+#include "net/sse.hpp"
 
 #include <boost/algorithm/cxx11/all_of.hpp>
 #include <boost/algorithm/string/classification.hpp>

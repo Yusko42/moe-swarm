@@ -1,4 +1,4 @@
-#include "sse_stream.hpp"
+#include "net/sse_stream.hpp"
 
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/detached.hpp>

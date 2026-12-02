@@ -3,21 +3,21 @@ cmake_minimum_required(VERSION 3.22)
 find_package(Boost CONFIG REQUIRED)
 
 add_library(swarm_net STATIC
-    error.cpp
-    endpoint.cpp
-    interfaces.cpp
-    socket_options.cpp
-    http_types.cpp
-    router.cpp
-    sse.cpp
-    sse_stream.cpp
-    rate_limiter.cpp
-    http_server.cpp
-    http_client.cpp
+    src/error.cpp
+    src/endpoint.cpp
+    src/interfaces.cpp
+    src/socket_options.cpp
+    src/http_types.cpp
+    src/router.cpp
+    src/sse.cpp
+    src/sse_stream.cpp
+    src/rate_limiter.cpp
+    src/http_server.cpp
+    src/http_client.cpp
 )
 add_library(swarm::net ALIAS swarm_net)
 
-target_include_directories(swarm_net PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/..")
+target_include_directories(swarm_net PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(swarm_net PUBLIC swarm::types)
 target_compile_definitions(swarm_net PUBLIC BOOST_ASIO_NO_DEPRECATED)
 

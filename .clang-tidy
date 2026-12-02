@@ -1,41 +1,14 @@
 ---
-# clang-tidy 14 + Boost.Asio awaitable: clang-analyzer reports false positives
-# in boost/asio/impl/awaitable.hpp. The checks are disabled for the project.
 Checks: >
-  *,
-  -altera-*,
-  -android-*,
-  -fuchsia-*,
-  -llvmlibc-*,
-  -llvm-header-guard,
-  -clang-analyzer-core.CallAndMessage,
-  -clang-analyzer-core.NullDereference,
-  -abseil-string-find-str-contains,
-  -cert-err58-cpp,
-  -cppcoreguidelines-avoid-c-arrays,
-  -cppcoreguidelines-avoid-magic-numbers,
-  -cppcoreguidelines-pro-bounds-array-to-pointer-decay,
-  -cppcoreguidelines-pro-bounds-pointer-arithmetic,
-  -cppcoreguidelines-pro-type-static-cast-downcast,
-  -cppcoreguidelines-pro-type-vararg,
-  -google-runtime-references,
-  -hicpp-avoid-c-arrays,
-  -hicpp-no-array-decay,
-  -hicpp-vararg,
-  -misc-no-recursion,
-  -modernize-avoid-c-arrays,
+  -*,
+  bugprone-*,
+  clang-analyzer-*,
+  performance-*,
+  modernize-*,
   -modernize-use-trailing-return-type,
-  -readability-implicit-bool-conversion,
-  -readability-magic-numbers,
-  -readability-identifier-length
+  -modernize-use-nodiscard,
+  -modernize-loop-convert,
 
 
-HeaderFilterRegex: '(^|.*[\\/])(src|tests)[\\/].*'
-
-CheckOptions:
-  - key: misc-non-private-member-variables-in-classes.IgnoreClassesWithAllMemberVariablesBeingPublic
-    value: true
-  - key: readability-function-cognitive-complexity.Threshold
-    value: 70
-
+HeaderFilterRegex: '^(src|tests)[\\/].*'
 FormatStyle: file

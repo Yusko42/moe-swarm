@@ -5,11 +5,11 @@
 #include <optional>
 #include <queue>
 
-#include "types/event.hpp"
+#include "loop/event.hpp"
 
 namespace swarm::initiator {
 
-// Нексколько producers (HTTP threads, timer thread, signal watcher),
+// Несколько producers (HTTP threads, timer thread, signal watcher),
 // Один consumer (loop thread).
 class EventQueue {
 public:

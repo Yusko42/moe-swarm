@@ -12,7 +12,7 @@ namespace swarm::initiator {
 // Несколько producers (HTTP threads, timer thread, signal watcher),
 // Один consumer (loop thread).
 class EventQueue {
-public:
+   public:
     EventQueue() = default;
     ~EventQueue() = default;
 
@@ -29,7 +29,7 @@ public:
     // Wakes up pop() and makes it return nullopt. Idempotent.
     void shutdown();
 
-private:
+   private:
     std::mutex mu_;
     std::condition_variable cv_;
     std::queue<Event> queue_;

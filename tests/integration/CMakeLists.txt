@@ -1,0 +1,8 @@
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_package(Threads REQUIRED)
+    swarm_add_test(
+        NAME process-test
+        SOURCES process-test.cpp
+        LIBS swarm::process Threads::Threads
+    )
+endif()

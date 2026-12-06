@@ -1,6 +1,9 @@
 find_package(CLI11 REQUIRED)
 
 add_subdirectory(types)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_subdirectory(process)
+endif()
 add_subdirectory(initiator)
 add_subdirectory(neighbor)
 

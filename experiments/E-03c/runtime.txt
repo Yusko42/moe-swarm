@@ -1,0 +1,604 @@
+[cpu]
+0.00.160.537 I print_info: n_layer               = 28
+0.00.160.561 I print_info: n_vocab               = 151936
+0.00.160.571 I load_tensors: loading model tensors, this can take a while... (load_mode = none)
+0.00.160.596 D load_tensors: layer   0 assigned to device CPU, is_swa = 0
+0.00.160.596 D load_tensors: layer   1 assigned to device CPU, is_swa = 0
+0.00.160.596 D load_tensors: layer   2 assigned to device CPU, is_swa = 0
+0.00.160.597 D load_tensors: layer   3 assigned to device CPU, is_swa = 0
+0.00.160.597 D load_tensors: layer   4 assigned to device CPU, is_swa = 0
+0.00.160.598 D load_tensors: layer   5 assigned to device CPU, is_swa = 0
+0.00.160.598 D load_tensors: layer   6 assigned to device CPU, is_swa = 0
+0.00.160.598 D load_tensors: layer   7 assigned to device CPU, is_swa = 0
+0.00.160.598 D load_tensors: layer   8 assigned to device CPU, is_swa = 0
+0.00.160.599 D load_tensors: layer   9 assigned to device CPU, is_swa = 0
+0.00.160.599 D load_tensors: layer  10 assigned to device CPU, is_swa = 0
+0.00.160.599 D load_tensors: layer  11 assigned to device CPU, is_swa = 0
+0.00.160.600 D load_tensors: layer  12 assigned to device CPU, is_swa = 0
+0.00.160.600 D load_tensors: layer  13 assigned to device CPU, is_swa = 0
+0.00.160.600 D load_tensors: layer  14 assigned to device CPU, is_swa = 0
+0.00.160.600 D load_tensors: layer  15 assigned to device CPU, is_swa = 0
+0.00.160.600 D load_tensors: layer  16 assigned to device CPU, is_swa = 0
+0.00.160.601 D load_tensors: layer  17 assigned to device CPU, is_swa = 0
+0.00.160.601 D load_tensors: layer  18 assigned to device CPU, is_swa = 0
+0.00.160.601 D load_tensors: layer  19 assigned to device CPU, is_swa = 0
+0.00.160.602 D load_tensors: layer  20 assigned to device CPU, is_swa = 0
+0.00.160.602 D load_tensors: layer  21 assigned to device CPU, is_swa = 0
+0.00.160.602 D load_tensors: layer  22 assigned to device CPU, is_swa = 0
+0.00.160.602 D load_tensors: layer  23 assigned to device CPU, is_swa = 0
+0.00.160.602 D load_tensors: layer  24 assigned to device CPU, is_swa = 0
+0.00.160.603 D load_tensors: layer  25 assigned to device CPU, is_swa = 0
+0.00.160.603 D load_tensors: layer  26 assigned to device CPU, is_swa = 0
+0.00.160.603 D load_tensors: layer  27 assigned to device CPU, is_swa = 0
+0.00.160.604 D load_tensors: layer  28 assigned to device CPU, is_swa = 0
+0.00.160.697 D create_tensor: loading tensor token_embd.weight
+0.00.160.725 D create_tensor: loading tensor output.weight
+0.00.160.727 D create_tensor: loading tensor token_embd.weight
+0.00.160.733 D create_tensor: loading tensor cls.output.weight
+0.00.160.758 D create_tensor: loading tensor blk.0.attn_output.weight
+0.00.160.797 D create_tensor: loading tensor blk.1.attn_output.weight
+0.00.160.893 D create_tensor: loading tensor blk.2.attn_output.weight
+0.00.160.932 D create_tensor: loading tensor blk.3.attn_output.weight
+0.00.160.976 D create_tensor: loading tensor blk.4.attn_output.weight
+0.00.161.023 D create_tensor: loading tensor blk.5.attn_output.weight
+0.00.161.083 D create_tensor: loading tensor blk.6.attn_output.weight
+0.00.161.127 D create_tensor: loading tensor blk.7.attn_output.weight
+0.00.161.171 D create_tensor: loading tensor blk.8.attn_output.weight
+0.00.161.255 D create_tensor: loading tensor blk.9.attn_output.weight
+0.00.161.333 D create_tensor: loading tensor blk.10.attn_output.weight
+0.00.161.379 D create_tensor: loading tensor blk.11.attn_output.weight
+0.00.161.422 D create_tensor: loading tensor blk.12.attn_output.weight
+0.00.161.465 D create_tensor: loading tensor blk.13.attn_output.weight
+0.00.161.507 D create_tensor: loading tensor blk.14.attn_output.weight
+0.00.161.569 D create_tensor: loading tensor blk.15.attn_output.weight
+0.00.161.615 D create_tensor: loading tensor blk.16.attn_output.weight
+0.00.161.704 D create_tensor: loading tensor blk.17.attn_output.weight
+0.00.161.828 D create_tensor: loading tensor blk.18.attn_output.weight
+0.00.161.871 D create_tensor: loading tensor blk.19.attn_output.weight
+0.00.161.912 D create_tensor: loading tensor blk.20.attn_output.weight
+0.00.161.953 D create_tensor: loading tensor blk.21.attn_output.weight
+0.00.162.000 D create_tensor: loading tensor blk.22.attn_output.weight
+0.00.162.089 D create_tensor: loading tensor blk.23.attn_output.weight
+0.00.162.178 D create_tensor: loading tensor blk.24.attn_output.weight
+0.00.162.246 D create_tensor: loading tensor blk.25.attn_output.weight
+0.00.162.295 D create_tensor: loading tensor blk.26.attn_output.weight
+0.00.162.382 D create_tensor: loading tensor blk.27.attn_output.weight
+0.00.163.216 D done_getting_tensors: tensor 'token_embd.weight' (q6_K) (and 310 others) cannot be used with preferred buffer type CPU_REPACK, using CPU instead
+0.00.163.368 I load_tensors: offloading 0 repeating layers to GPU
+0.00.163.387 I load_tensors: offloaded 0/29 layers to GPU
+0.00.163.390 I load_tensors:          CPU model buffer size =   325.37 MiB
+0.00.538.505 I llama_context:        CPU  output buffer size =     0.58 MiB
+0.00.558.448 I llama_kv_cache:        CPU KV buffer size =    29.75 MiB
+0.00.563.344 I sched_reserve:        CPU compute buffer size =     3.56 MiB
+0.02.033.753 D ~llama_context:        CPU compute buffer size is   3.5647 MiB, matches expectation of   3.5647 MiB
+0.00.558.572 I init_rotation:        CPU rotation buffer size =     2.19 MiB
+
+[one]
+0.00.086.242 I llama_prepare_model_devices: using device RPC0 (127.0.0.1:49117) (unknown id) - 15909 MiB free
+0.00.200.246 I print_info: n_layer               = 28
+0.00.200.269 I print_info: n_vocab               = 151936
+0.00.200.837 I load_tensors: loading model tensors, this can take a while... (load_mode = none)
+0.00.201.383 D load_tensors: layer   0 assigned to device CPU, is_swa = 0
+0.00.201.398 D load_tensors: layer   1 assigned to device CPU, is_swa = 0
+0.00.201.399 D load_tensors: layer   2 assigned to device CPU, is_swa = 0
+0.00.201.399 D load_tensors: layer   3 assigned to device CPU, is_swa = 0
+0.00.201.399 D load_tensors: layer   4 assigned to device CPU, is_swa = 0
+0.00.201.399 D load_tensors: layer   5 assigned to device CPU, is_swa = 0
+0.00.201.400 D load_tensors: layer   6 assigned to device CPU, is_swa = 0
+0.00.201.400 D load_tensors: layer   7 assigned to device CPU, is_swa = 0
+0.00.201.400 D load_tensors: layer   8 assigned to device CPU, is_swa = 0
+0.00.201.400 D load_tensors: layer   9 assigned to device CPU, is_swa = 0
+0.00.201.401 D load_tensors: layer  10 assigned to device CPU, is_swa = 0
+0.00.201.401 D load_tensors: layer  11 assigned to device CPU, is_swa = 0
+0.00.201.401 D load_tensors: layer  12 assigned to device CPU, is_swa = 0
+0.00.201.401 D load_tensors: layer  13 assigned to device CPU, is_swa = 0
+0.00.201.401 D load_tensors: layer  14 assigned to device CPU, is_swa = 0
+0.00.201.401 D load_tensors: layer  15 assigned to device CPU, is_swa = 0
+0.00.201.402 D load_tensors: layer  16 assigned to device CPU, is_swa = 0
+0.00.201.402 D load_tensors: layer  17 assigned to device CPU, is_swa = 0
+0.00.201.402 D load_tensors: layer  18 assigned to device CPU, is_swa = 0
+0.00.201.402 D load_tensors: layer  19 assigned to device CPU, is_swa = 0
+0.00.201.402 D load_tensors: layer  20 assigned to device CPU, is_swa = 0
+0.00.201.403 D load_tensors: layer  21 assigned to device RPC0, is_swa = 0
+0.00.201.403 D load_tensors: layer  22 assigned to device RPC0, is_swa = 0
+0.00.201.403 D load_tensors: layer  23 assigned to device RPC0, is_swa = 0
+0.00.201.403 D load_tensors: layer  24 assigned to device RPC0, is_swa = 0
+0.00.201.404 D load_tensors: layer  25 assigned to device RPC0, is_swa = 0
+0.00.201.404 D load_tensors: layer  26 assigned to device RPC0, is_swa = 0
+0.00.201.404 D load_tensors: layer  27 assigned to device RPC0, is_swa = 0
+0.00.201.404 D load_tensors: layer  28 assigned to device RPC0, is_swa = 0
+0.00.201.436 D create_tensor: loading tensor token_embd.weight
+0.00.201.457 D create_tensor: loading tensor output.weight
+0.00.201.459 D create_tensor: loading tensor token_embd.weight
+0.00.201.465 D create_tensor: loading tensor cls.output.weight
+0.00.201.492 D create_tensor: loading tensor blk.0.attn_output.weight
+0.00.201.555 D create_tensor: loading tensor blk.1.attn_output.weight
+0.00.201.619 D create_tensor: loading tensor blk.2.attn_output.weight
+0.00.201.664 D create_tensor: loading tensor blk.3.attn_output.weight
+0.00.201.702 D create_tensor: loading tensor blk.4.attn_output.weight
+0.00.201.741 D create_tensor: loading tensor blk.5.attn_output.weight
+0.00.201.781 D create_tensor: loading tensor blk.6.attn_output.weight
+0.00.201.821 D create_tensor: loading tensor blk.7.attn_output.weight
+0.00.201.863 D create_tensor: loading tensor blk.8.attn_output.weight
+0.00.201.942 D create_tensor: loading tensor blk.9.attn_output.weight
+0.00.201.982 D create_tensor: loading tensor blk.10.attn_output.weight
+0.00.202.027 D create_tensor: loading tensor blk.11.attn_output.weight
+0.00.202.069 D create_tensor: loading tensor blk.12.attn_output.weight
+0.00.202.113 D create_tensor: loading tensor blk.13.attn_output.weight
+0.00.202.176 D create_tensor: loading tensor blk.14.attn_output.weight
+0.00.202.241 D create_tensor: loading tensor blk.15.attn_output.weight
+0.00.202.305 D create_tensor: loading tensor blk.16.attn_output.weight
+0.00.202.389 D create_tensor: loading tensor blk.17.attn_output.weight
+0.00.202.488 D create_tensor: loading tensor blk.18.attn_output.weight
+0.00.202.530 D create_tensor: loading tensor blk.19.attn_output.weight
+0.00.202.646 D create_tensor: loading tensor blk.20.attn_output.weight
+0.00.202.765 D create_tensor: loading tensor blk.21.attn_output.weight
+0.00.202.882 D create_tensor: loading tensor blk.22.attn_output.weight
+0.00.203.010 D create_tensor: loading tensor blk.23.attn_output.weight
+0.00.203.093 D create_tensor: loading tensor blk.24.attn_output.weight
+0.00.203.156 D create_tensor: loading tensor blk.25.attn_output.weight
+0.00.203.205 D create_tensor: loading tensor blk.26.attn_output.weight
+0.00.203.247 D create_tensor: loading tensor blk.27.attn_output.weight
+0.00.204.088 D done_getting_tensors: tensor 'token_embd.weight' (q6_K) (and 231 others) cannot be used with preferred buffer type CPU_REPACK, using CPU instead
+0.00.205.129 I load_tensors: offloading output layer to GPU
+0.00.205.149 I load_tensors: offloading 7 repeating layers to GPU
+0.00.205.149 I load_tensors: offloaded 8/29 layers to GPU
+0.00.205.152 I load_tensors:          CPU model buffer size =   274.61 MiB
+0.00.205.153 I load_tensors: RPC0[127.0.0.1:49117] model buffer size =   172.47 MiB
+0.00.842.189 I llama_context:        CPU  output buffer size =     0.58 MiB
+0.00.857.494 I llama_kv_cache:        CPU KV buffer size =    22.31 MiB
+0.00.858.366 I llama_kv_cache: RPC0[127.0.0.1:49117] KV buffer size =     7.44 MiB
+0.00.871.030 I sched_reserve: RPC0[127.0.0.1:49117] compute buffer size =     2.81 MiB
+0.00.871.048 I sched_reserve:        CPU compute buffer size =     3.56 MiB
+0.02.804.131 D ~llama_context: RPC0[127.0.0.1:49117] compute buffer size is   2.8138 MiB, matches expectation of   2.8138 MiB
+0.02.804.152 D ~llama_context:        CPU compute buffer size is   3.5647 MiB, matches expectation of   3.5647 MiB
+0.00.858.508 I init_rotation:        CPU rotation buffer size =     1.64 MiB
+0.00.861.738 I init_rotation: RPC0[127.0.0.1:49117] rotation buffer size =     0.55 MiB
+
+[equal]
+0.00.040.703 I llama_prepare_model_devices: using device RPC0 (127.0.0.1:55269) (unknown id) - 15909 MiB free
+0.00.041.116 I llama_prepare_model_devices: using device RPC1 (127.0.0.1:35629) (unknown id) - 15909 MiB free
+0.00.148.776 I print_info: n_layer               = 28
+0.00.148.798 I print_info: n_vocab               = 151936
+0.00.149.937 I load_tensors: loading model tensors, this can take a while... (load_mode = none)
+0.00.150.978 D load_tensors: layer   0 assigned to device CPU, is_swa = 0
+0.00.150.996 D load_tensors: layer   1 assigned to device CPU, is_swa = 0
+0.00.150.996 D load_tensors: layer   2 assigned to device CPU, is_swa = 0
+0.00.150.996 D load_tensors: layer   3 assigned to device CPU, is_swa = 0
+0.00.150.996 D load_tensors: layer   4 assigned to device CPU, is_swa = 0
+0.00.150.997 D load_tensors: layer   5 assigned to device CPU, is_swa = 0
+0.00.150.997 D load_tensors: layer   6 assigned to device CPU, is_swa = 0
+0.00.150.997 D load_tensors: layer   7 assigned to device CPU, is_swa = 0
+0.00.150.997 D load_tensors: layer   8 assigned to device CPU, is_swa = 0
+0.00.150.998 D load_tensors: layer   9 assigned to device CPU, is_swa = 0
+0.00.150.998 D load_tensors: layer  10 assigned to device CPU, is_swa = 0
+0.00.150.998 D load_tensors: layer  11 assigned to device CPU, is_swa = 0
+0.00.150.998 D load_tensors: layer  12 assigned to device CPU, is_swa = 0
+0.00.150.998 D load_tensors: layer  13 assigned to device CPU, is_swa = 0
+0.00.150.999 D load_tensors: layer  14 assigned to device CPU, is_swa = 0
+0.00.150.999 D load_tensors: layer  15 assigned to device CPU, is_swa = 0
+0.00.150.999 D load_tensors: layer  16 assigned to device CPU, is_swa = 0
+0.00.150.999 D load_tensors: layer  17 assigned to device CPU, is_swa = 0
+0.00.150.999 D load_tensors: layer  18 assigned to device CPU, is_swa = 0
+0.00.151.000 D load_tensors: layer  19 assigned to device CPU, is_swa = 0
+0.00.151.000 D load_tensors: layer  20 assigned to device CPU, is_swa = 0
+0.00.151.000 D load_tensors: layer  21 assigned to device RPC0, is_swa = 0
+0.00.151.000 D load_tensors: layer  22 assigned to device RPC0, is_swa = 0
+0.00.151.001 D load_tensors: layer  23 assigned to device RPC0, is_swa = 0
+0.00.151.001 D load_tensors: layer  24 assigned to device RPC0, is_swa = 0
+0.00.151.001 D load_tensors: layer  25 assigned to device RPC1, is_swa = 0
+0.00.151.001 D load_tensors: layer  26 assigned to device RPC1, is_swa = 0
+0.00.151.001 D load_tensors: layer  27 assigned to device RPC1, is_swa = 0
+0.00.151.002 D load_tensors: layer  28 assigned to device RPC1, is_swa = 0
+0.00.151.039 D create_tensor: loading tensor token_embd.weight
+0.00.151.064 D create_tensor: loading tensor output.weight
+0.00.151.065 D create_tensor: loading tensor token_embd.weight
+0.00.151.069 D create_tensor: loading tensor cls.output.weight
+0.00.151.103 D create_tensor: loading tensor blk.0.attn_output.weight
+0.00.151.146 D create_tensor: loading tensor blk.1.attn_output.weight
+0.00.151.183 D create_tensor: loading tensor blk.2.attn_output.weight
+0.00.151.224 D create_tensor: loading tensor blk.3.attn_output.weight
+0.00.151.260 D create_tensor: loading tensor blk.4.attn_output.weight
+0.00.151.297 D create_tensor: loading tensor blk.5.attn_output.weight
+0.00.151.356 D create_tensor: loading tensor blk.6.attn_output.weight
+0.00.151.399 D create_tensor: loading tensor blk.7.attn_output.weight
+0.00.151.440 D create_tensor: loading tensor blk.8.attn_output.weight
+0.00.151.482 D create_tensor: loading tensor blk.9.attn_output.weight
+0.00.151.520 D create_tensor: loading tensor blk.10.attn_output.weight
+0.00.151.564 D create_tensor: loading tensor blk.11.attn_output.weight
+0.00.151.645 D create_tensor: loading tensor blk.12.attn_output.weight
+0.00.151.712 D create_tensor: loading tensor blk.13.attn_output.weight
+0.00.151.779 D create_tensor: loading tensor blk.14.attn_output.weight
+0.00.151.821 D create_tensor: loading tensor blk.15.attn_output.weight
+0.00.151.864 D create_tensor: loading tensor blk.16.attn_output.weight
+0.00.151.949 D create_tensor: loading tensor blk.17.attn_output.weight
+0.00.152.019 D create_tensor: loading tensor blk.18.attn_output.weight
+0.00.152.102 D create_tensor: loading tensor blk.19.attn_output.weight
+0.00.152.189 D create_tensor: loading tensor blk.20.attn_output.weight
+0.00.152.298 D create_tensor: loading tensor blk.21.attn_output.weight
+0.00.152.344 D create_tensor: loading tensor blk.22.attn_output.weight
+0.00.152.389 D create_tensor: loading tensor blk.23.attn_output.weight
+0.00.152.432 D create_tensor: loading tensor blk.24.attn_output.weight
+0.00.152.514 D create_tensor: loading tensor blk.25.attn_output.weight
+0.00.152.560 D create_tensor: loading tensor blk.26.attn_output.weight
+0.00.152.604 D create_tensor: loading tensor blk.27.attn_output.weight
+0.00.153.491 D done_getting_tensors: tensor 'token_embd.weight' (q6_K) (and 231 others) cannot be used with preferred buffer type CPU_REPACK, using CPU instead
+0.00.155.152 I load_tensors: offloading output layer to GPU
+0.00.155.168 I load_tensors: offloading 7 repeating layers to GPU
+0.00.155.168 I load_tensors: offloaded 8/29 layers to GPU
+0.00.155.171 I load_tensors:          CPU model buffer size =   274.61 MiB
+0.00.155.172 I load_tensors: RPC0[127.0.0.1:35629] model buffer size =   143.47 MiB
+0.00.155.173 I load_tensors: RPC0[127.0.0.1:55269] model buffer size =    29.00 MiB
+0.00.683.170 I llama_context:        CPU  output buffer size =     0.58 MiB
+0.00.695.461 I llama_kv_cache:        CPU KV buffer size =    22.31 MiB
+0.00.696.371 I llama_kv_cache: RPC0[127.0.0.1:35629] KV buffer size =     3.19 MiB
+0.00.697.231 I llama_kv_cache: RPC0[127.0.0.1:55269] KV buffer size =     4.25 MiB
+0.00.720.609 I sched_reserve: RPC0[127.0.0.1:55269] compute buffer size =     2.81 MiB
+0.00.720.637 I sched_reserve: RPC0[127.0.0.1:35629] compute buffer size =     2.81 MiB
+0.00.720.638 I sched_reserve:        CPU compute buffer size =     3.56 MiB
+0.14.816.548 D ~llama_context: RPC0[127.0.0.1:55269] compute buffer size is   2.8137 MiB, matches expectation of   2.8137 MiB
+0.14.816.584 D ~llama_context: RPC0[127.0.0.1:35629] compute buffer size is   2.8138 MiB, matches expectation of   2.8138 MiB
+0.14.816.585 D ~llama_context:        CPU compute buffer size is   3.5647 MiB, matches expectation of   3.5647 MiB
+0.00.697.717 I init_rotation:        CPU rotation buffer size =     1.64 MiB
+0.00.700.818 I init_rotation: RPC0[127.0.0.1:55269] rotation buffer size =     0.31 MiB
+0.00.701.479 I init_rotation: RPC0[127.0.0.1:35629] rotation buffer size =     0.23 MiB
+fault A: {'timeout': True, 'elapsed': 4.005}
+0      0          127.0.0.1:50034    127.0.0.1:35629 users:(("llama-server",pid=666,fd=4))
+0      0          127.0.0.1:43730    127.0.0.1:55269 users:(("llama-server",pid=666,fd=7))
+0      0          127.0.0.1:35629    127.0.0.1:50034 users:(("ggml-rpc-server",pid=665,fd=4))
+192638 0          127.0.0.1:55269    127.0.0.1:43730 users:(("ggml-rpc-server",pid=664,fd=4))
+fault B: {'timeout': True, 'elapsed': 4.005}
+0      0          127.0.0.1:50034    127.0.0.1:35629 users:(("llama-server",pid=666,fd=4))
+0      0          127.0.0.1:43730    127.0.0.1:55269 users:(("llama-server",pid=666,fd=7))
+122474 0          127.0.0.1:35629    127.0.0.1:50034 users:(("ggml-rpc-server",pid=665,fd=4))
+0      0          127.0.0.1:55269    127.0.0.1:43730 users:(("ggml-rpc-server",pid=664,fd=4))
+
+[skew]
+0.00.046.729 I llama_prepare_model_devices: using device RPC0 (127.0.0.1:58773) (unknown id) - 15909 MiB free
+0.00.047.150 I llama_prepare_model_devices: using device RPC1 (127.0.0.1:44771) (unknown id) - 15909 MiB free
+0.00.164.961 I print_info: n_layer               = 28
+0.00.165.000 I print_info: n_vocab               = 151936
+0.00.166.231 I load_tensors: loading model tensors, this can take a while... (load_mode = none)
+0.00.167.410 D load_tensors: layer   0 assigned to device CPU, is_swa = 0
+0.00.167.434 D load_tensors: layer   1 assigned to device CPU, is_swa = 0
+0.00.167.435 D load_tensors: layer   2 assigned to device CPU, is_swa = 0
+0.00.167.435 D load_tensors: layer   3 assigned to device CPU, is_swa = 0
+0.00.167.435 D load_tensors: layer   4 assigned to device CPU, is_swa = 0
+0.00.167.435 D load_tensors: layer   5 assigned to device CPU, is_swa = 0
+0.00.167.435 D load_tensors: layer   6 assigned to device CPU, is_swa = 0
+0.00.167.436 D load_tensors: layer   7 assigned to device CPU, is_swa = 0
+0.00.167.436 D load_tensors: layer   8 assigned to device CPU, is_swa = 0
+0.00.167.436 D load_tensors: layer   9 assigned to device CPU, is_swa = 0
+0.00.167.436 D load_tensors: layer  10 assigned to device CPU, is_swa = 0
+0.00.167.437 D load_tensors: layer  11 assigned to device CPU, is_swa = 0
+0.00.167.437 D load_tensors: layer  12 assigned to device CPU, is_swa = 0
+0.00.167.461 D load_tensors: layer  13 assigned to device CPU, is_swa = 0
+0.00.167.462 D load_tensors: layer  14 assigned to device CPU, is_swa = 0
+0.00.167.462 D load_tensors: layer  15 assigned to device CPU, is_swa = 0
+0.00.167.462 D load_tensors: layer  16 assigned to device CPU, is_swa = 0
+0.00.167.462 D load_tensors: layer  17 assigned to device CPU, is_swa = 0
+0.00.167.462 D load_tensors: layer  18 assigned to device CPU, is_swa = 0
+0.00.167.463 D load_tensors: layer  19 assigned to device CPU, is_swa = 0
+0.00.167.463 D load_tensors: layer  20 assigned to device RPC0, is_swa = 0
+0.00.167.463 D load_tensors: layer  21 assigned to device RPC0, is_swa = 0
+0.00.167.464 D load_tensors: layer  22 assigned to device RPC0, is_swa = 0
+0.00.167.464 D load_tensors: layer  23 assigned to device RPC1, is_swa = 0
+0.00.167.464 D load_tensors: layer  24 assigned to device RPC1, is_swa = 0
+0.00.167.464 D load_tensors: layer  25 assigned to device RPC1, is_swa = 0
+0.00.167.464 D load_tensors: layer  26 assigned to device RPC1, is_swa = 0
+0.00.167.464 D load_tensors: layer  27 assigned to device RPC1, is_swa = 0
+0.00.167.465 D load_tensors: layer  28 assigned to device RPC1, is_swa = 0
+0.00.167.505 D create_tensor: loading tensor token_embd.weight
+0.00.167.526 D create_tensor: loading tensor output.weight
+0.00.167.528 D create_tensor: loading tensor token_embd.weight
+0.00.167.531 D create_tensor: loading tensor cls.output.weight
+0.00.167.586 D create_tensor: loading tensor blk.0.attn_output.weight
+0.00.167.688 D create_tensor: loading tensor blk.1.attn_output.weight
+0.00.167.837 D create_tensor: loading tensor blk.2.attn_output.weight
+0.00.167.902 D create_tensor: loading tensor blk.3.attn_output.weight
+0.00.168.031 D create_tensor: loading tensor blk.4.attn_output.weight
+0.00.168.115 D create_tensor: loading tensor blk.5.attn_output.weight
+0.00.168.208 D create_tensor: loading tensor blk.6.attn_output.weight
+0.00.168.293 D create_tensor: loading tensor blk.7.attn_output.weight
+0.00.168.374 D create_tensor: loading tensor blk.8.attn_output.weight
+0.00.168.453 D create_tensor: loading tensor blk.9.attn_output.weight
+0.00.168.564 D create_tensor: loading tensor blk.10.attn_output.weight
+0.00.168.645 D create_tensor: loading tensor blk.11.attn_output.weight
+0.00.168.730 D create_tensor: loading tensor blk.12.attn_output.weight
+0.00.168.831 D create_tensor: loading tensor blk.13.attn_output.weight
+0.00.168.927 D create_tensor: loading tensor blk.14.attn_output.weight
+0.00.168.972 D create_tensor: loading tensor blk.15.attn_output.weight
+0.00.169.063 D create_tensor: loading tensor blk.16.attn_output.weight
+0.00.169.107 D create_tensor: loading tensor blk.17.attn_output.weight
+0.00.169.148 D create_tensor: loading tensor blk.18.attn_output.weight
+0.00.169.213 D create_tensor: loading tensor blk.19.attn_output.weight
+0.00.169.284 D create_tensor: loading tensor blk.20.attn_output.weight
+0.00.169.352 D create_tensor: loading tensor blk.21.attn_output.weight
+0.00.169.394 D create_tensor: loading tensor blk.22.attn_output.weight
+0.00.169.476 D create_tensor: loading tensor blk.23.attn_output.weight
+0.00.169.607 D create_tensor: loading tensor blk.24.attn_output.weight
+0.00.169.693 D create_tensor: loading tensor blk.25.attn_output.weight
+0.00.169.795 D create_tensor: loading tensor blk.26.attn_output.weight
+0.00.169.898 D create_tensor: loading tensor blk.27.attn_output.weight
+0.00.170.976 D done_getting_tensors: tensor 'token_embd.weight' (q6_K) (and 220 others) cannot be used with preferred buffer type CPU_REPACK, using CPU instead
+0.00.172.968 I load_tensors: offloading output layer to GPU
+0.00.172.984 I load_tensors: offloading 8 repeating layers to GPU
+0.00.172.985 I load_tensors: offloaded 9/29 layers to GPU
+0.00.172.989 I load_tensors:          CPU model buffer size =   267.36 MiB
+0.00.172.989 I load_tensors: RPC0[127.0.0.1:44771] model buffer size =   157.97 MiB
+0.00.172.990 I load_tensors: RPC0[127.0.0.1:58773] model buffer size =    21.75 MiB
+0.00.696.717 I llama_context:        CPU  output buffer size =     0.58 MiB
+0.00.703.813 I llama_kv_cache:        CPU KV buffer size =    21.25 MiB
+0.00.704.457 I llama_kv_cache: RPC0[127.0.0.1:44771] KV buffer size =     5.31 MiB
+0.00.705.006 I llama_kv_cache: RPC0[127.0.0.1:58773] KV buffer size =     3.19 MiB
+0.00.718.221 I sched_reserve: RPC0[127.0.0.1:58773] compute buffer size =     2.81 MiB
+0.00.718.240 I sched_reserve: RPC0[127.0.0.1:44771] compute buffer size =     2.81 MiB
+0.00.718.241 I sched_reserve:        CPU compute buffer size =     3.56 MiB
+0.02.640.910 D ~llama_context: RPC0[127.0.0.1:58773] compute buffer size is   2.8137 MiB, matches expectation of   2.8137 MiB
+0.02.640.928 D ~llama_context: RPC0[127.0.0.1:44771] compute buffer size is   2.8138 MiB, matches expectation of   2.8138 MiB
+0.02.640.928 D ~llama_context:        CPU compute buffer size is   3.5647 MiB, matches expectation of   3.5647 MiB
+0.00.705.103 I init_rotation:        CPU rotation buffer size =     1.56 MiB
+0.00.706.226 I init_rotation: RPC0[127.0.0.1:58773] rotation buffer size =     0.23 MiB
+0.00.706.632 I init_rotation: RPC0[127.0.0.1:44771] rotation buffer size =     0.39 MiB
+
+[reverse]
+0.00.041.346 I llama_prepare_model_devices: using device RPC0 (127.0.0.1:38541) (unknown id) - 15909 MiB free
+0.00.041.779 I llama_prepare_model_devices: using device RPC1 (127.0.0.1:40507) (unknown id) - 15909 MiB free
+0.00.150.966 I print_info: n_layer               = 28
+0.00.150.987 I print_info: n_vocab               = 151936
+0.00.151.873 I load_tensors: loading model tensors, this can take a while... (load_mode = none)
+0.00.152.755 D load_tensors: layer   0 assigned to device CPU, is_swa = 0
+0.00.152.770 D load_tensors: layer   1 assigned to device CPU, is_swa = 0
+0.00.152.770 D load_tensors: layer   2 assigned to device CPU, is_swa = 0
+0.00.152.770 D load_tensors: layer   3 assigned to device CPU, is_swa = 0
+0.00.152.771 D load_tensors: layer   4 assigned to device CPU, is_swa = 0
+0.00.152.771 D load_tensors: layer   5 assigned to device CPU, is_swa = 0
+0.00.152.771 D load_tensors: layer   6 assigned to device CPU, is_swa = 0
+0.00.152.771 D load_tensors: layer   7 assigned to device CPU, is_swa = 0
+0.00.152.771 D load_tensors: layer   8 assigned to device CPU, is_swa = 0
+0.00.152.772 D load_tensors: layer   9 assigned to device CPU, is_swa = 0
+0.00.152.772 D load_tensors: layer  10 assigned to device CPU, is_swa = 0
+0.00.152.772 D load_tensors: layer  11 assigned to device CPU, is_swa = 0
+0.00.152.772 D load_tensors: layer  12 assigned to device CPU, is_swa = 0
+0.00.152.772 D load_tensors: layer  13 assigned to device CPU, is_swa = 0
+0.00.152.773 D load_tensors: layer  14 assigned to device CPU, is_swa = 0
+0.00.152.773 D load_tensors: layer  15 assigned to device CPU, is_swa = 0
+0.00.152.773 D load_tensors: layer  16 assigned to device CPU, is_swa = 0
+0.00.152.773 D load_tensors: layer  17 assigned to device CPU, is_swa = 0
+0.00.152.773 D load_tensors: layer  18 assigned to device CPU, is_swa = 0
+0.00.152.774 D load_tensors: layer  19 assigned to device CPU, is_swa = 0
+0.00.152.774 D load_tensors: layer  20 assigned to device RPC0, is_swa = 0
+0.00.152.774 D load_tensors: layer  21 assigned to device RPC0, is_swa = 0
+0.00.152.774 D load_tensors: layer  22 assigned to device RPC0, is_swa = 0
+0.00.152.775 D load_tensors: layer  23 assigned to device RPC1, is_swa = 0
+0.00.152.775 D load_tensors: layer  24 assigned to device RPC1, is_swa = 0
+0.00.152.775 D load_tensors: layer  25 assigned to device RPC1, is_swa = 0
+0.00.152.775 D load_tensors: layer  26 assigned to device RPC1, is_swa = 0
+0.00.152.775 D load_tensors: layer  27 assigned to device RPC1, is_swa = 0
+0.00.152.776 D load_tensors: layer  28 assigned to device RPC1, is_swa = 0
+0.00.152.812 D create_tensor: loading tensor token_embd.weight
+0.00.152.831 D create_tensor: loading tensor output.weight
+0.00.152.833 D create_tensor: loading tensor token_embd.weight
+0.00.152.836 D create_tensor: loading tensor cls.output.weight
+0.00.152.866 D create_tensor: loading tensor blk.0.attn_output.weight
+0.00.152.928 D create_tensor: loading tensor blk.1.attn_output.weight
+0.00.152.970 D create_tensor: loading tensor blk.2.attn_output.weight
+0.00.153.009 D create_tensor: loading tensor blk.3.attn_output.weight
+0.00.153.085 D create_tensor: loading tensor blk.4.attn_output.weight
+0.00.153.145 D create_tensor: loading tensor blk.5.attn_output.weight
+0.00.153.223 D create_tensor: loading tensor blk.6.attn_output.weight
+0.00.153.266 D create_tensor: loading tensor blk.7.attn_output.weight
+0.00.153.307 D create_tensor: loading tensor blk.8.attn_output.weight
+0.00.153.346 D create_tensor: loading tensor blk.9.attn_output.weight
+0.00.153.387 D create_tensor: loading tensor blk.10.attn_output.weight
+0.00.153.429 D create_tensor: loading tensor blk.11.attn_output.weight
+0.00.153.510 D create_tensor: loading tensor blk.12.attn_output.weight
+0.00.153.641 D create_tensor: loading tensor blk.13.attn_output.weight
+0.00.153.704 D create_tensor: loading tensor blk.14.attn_output.weight
+0.00.153.751 D create_tensor: loading tensor blk.15.attn_output.weight
+0.00.153.815 D create_tensor: loading tensor blk.16.attn_output.weight
+0.00.153.882 D create_tensor: loading tensor blk.17.attn_output.weight
+0.00.153.962 D create_tensor: loading tensor blk.18.attn_output.weight
+0.00.154.147 D create_tensor: loading tensor blk.19.attn_output.weight
+0.00.154.239 D create_tensor: loading tensor blk.20.attn_output.weight
+0.00.154.304 D create_tensor: loading tensor blk.21.attn_output.weight
+0.00.154.375 D create_tensor: loading tensor blk.22.attn_output.weight
+0.00.154.419 D create_tensor: loading tensor blk.23.attn_output.weight
+0.00.154.460 D create_tensor: loading tensor blk.24.attn_output.weight
+0.00.154.525 D create_tensor: loading tensor blk.25.attn_output.weight
+0.00.154.571 D create_tensor: loading tensor blk.26.attn_output.weight
+0.00.154.671 D create_tensor: loading tensor blk.27.attn_output.weight
+0.00.155.608 D done_getting_tensors: tensor 'token_embd.weight' (q6_K) (and 220 others) cannot be used with preferred buffer type CPU_REPACK, using CPU instead
+0.00.157.210 I load_tensors: offloading output layer to GPU
+0.00.157.225 I load_tensors: offloading 8 repeating layers to GPU
+0.00.157.226 I load_tensors: offloaded 9/29 layers to GPU
+0.00.157.228 I load_tensors:          CPU model buffer size =   267.36 MiB
+0.00.157.229 I load_tensors: RPC0[127.0.0.1:38541] model buffer size =    21.75 MiB
+0.00.157.229 I load_tensors: RPC0[127.0.0.1:40507] model buffer size =   157.97 MiB
+0.00.811.009 I llama_context:        CPU  output buffer size =     0.58 MiB
+0.00.824.698 I llama_kv_cache:        CPU KV buffer size =    21.25 MiB
+0.00.825.154 I llama_kv_cache: RPC0[127.0.0.1:38541] KV buffer size =     3.19 MiB
+0.00.825.751 I llama_kv_cache: RPC0[127.0.0.1:40507] KV buffer size =     5.31 MiB
+0.00.840.724 I sched_reserve: RPC0[127.0.0.1:38541] compute buffer size =     2.81 MiB
+0.00.840.743 I sched_reserve: RPC0[127.0.0.1:40507] compute buffer size =     2.81 MiB
+0.00.840.744 I sched_reserve:        CPU compute buffer size =     3.56 MiB
+0.02.731.996 D ~llama_context: RPC0[127.0.0.1:38541] compute buffer size is   2.8137 MiB, matches expectation of   2.8137 MiB
+0.02.732.013 D ~llama_context: RPC0[127.0.0.1:40507] compute buffer size is   2.8138 MiB, matches expectation of   2.8138 MiB
+0.02.732.013 D ~llama_context:        CPU compute buffer size is   3.5647 MiB, matches expectation of   3.5647 MiB
+0.00.825.881 I init_rotation:        CPU rotation buffer size =     1.56 MiB
+0.00.828.438 I init_rotation: RPC0[127.0.0.1:38541] rotation buffer size =     0.23 MiB
+0.00.828.960 I init_rotation: RPC0[127.0.0.1:40507] rotation buffer size =     0.39 MiB
+
+[near-full]
+0.00.052.121 I llama_prepare_model_devices: using device RPC0 (127.0.0.1:56525) (unknown id) - 15909 MiB free
+0.00.052.734 I llama_prepare_model_devices: using device RPC1 (127.0.0.1:42907) (unknown id) - 15909 MiB free
+0.00.171.412 I print_info: n_layer               = 28
+0.00.171.433 I print_info: n_vocab               = 151936
+0.00.172.470 I load_tensors: loading model tensors, this can take a while... (load_mode = none)
+0.00.173.664 D load_tensors: layer   0 assigned to device CPU, is_swa = 0
+0.00.173.679 D load_tensors: layer   1 assigned to device RPC0, is_swa = 0
+0.00.173.679 D load_tensors: layer   2 assigned to device RPC0, is_swa = 0
+0.00.173.680 D load_tensors: layer   3 assigned to device RPC0, is_swa = 0
+0.00.173.680 D load_tensors: layer   4 assigned to device RPC0, is_swa = 0
+0.00.173.680 D load_tensors: layer   5 assigned to device RPC0, is_swa = 0
+0.00.173.681 D load_tensors: layer   6 assigned to device RPC0, is_swa = 0
+0.00.173.681 D load_tensors: layer   7 assigned to device RPC0, is_swa = 0
+0.00.173.681 D load_tensors: layer   8 assigned to device RPC0, is_swa = 0
+0.00.173.681 D load_tensors: layer   9 assigned to device RPC0, is_swa = 0
+0.00.173.681 D load_tensors: layer  10 assigned to device RPC0, is_swa = 0
+0.00.173.682 D load_tensors: layer  11 assigned to device RPC0, is_swa = 0
+0.00.173.682 D load_tensors: layer  12 assigned to device RPC0, is_swa = 0
+0.00.173.682 D load_tensors: layer  13 assigned to device RPC0, is_swa = 0
+0.00.173.682 D load_tensors: layer  14 assigned to device RPC0, is_swa = 0
+0.00.173.682 D load_tensors: layer  15 assigned to device RPC1, is_swa = 0
+0.00.173.683 D load_tensors: layer  16 assigned to device RPC1, is_swa = 0
+0.00.173.683 D load_tensors: layer  17 assigned to device RPC1, is_swa = 0
+0.00.173.683 D load_tensors: layer  18 assigned to device RPC1, is_swa = 0
+0.00.173.683 D load_tensors: layer  19 assigned to device RPC1, is_swa = 0
+0.00.173.683 D load_tensors: layer  20 assigned to device RPC1, is_swa = 0
+0.00.173.684 D load_tensors: layer  21 assigned to device RPC1, is_swa = 0
+0.00.173.684 D load_tensors: layer  22 assigned to device RPC1, is_swa = 0
+0.00.173.684 D load_tensors: layer  23 assigned to device RPC1, is_swa = 0
+0.00.173.684 D load_tensors: layer  24 assigned to device RPC1, is_swa = 0
+0.00.173.684 D load_tensors: layer  25 assigned to device RPC1, is_swa = 0
+0.00.173.685 D load_tensors: layer  26 assigned to device RPC1, is_swa = 0
+0.00.173.685 D load_tensors: layer  27 assigned to device RPC1, is_swa = 0
+0.00.173.685 D load_tensors: layer  28 assigned to device RPC1, is_swa = 0
+0.00.173.717 D create_tensor: loading tensor token_embd.weight
+0.00.173.742 D create_tensor: loading tensor output.weight
+0.00.173.744 D create_tensor: loading tensor token_embd.weight
+0.00.173.746 D create_tensor: loading tensor cls.output.weight
+0.00.173.776 D create_tensor: loading tensor blk.0.attn_output.weight
+0.00.173.841 D create_tensor: loading tensor blk.1.attn_output.weight
+0.00.173.878 D create_tensor: loading tensor blk.2.attn_output.weight
+0.00.173.916 D create_tensor: loading tensor blk.3.attn_output.weight
+0.00.173.950 D create_tensor: loading tensor blk.4.attn_output.weight
+0.00.173.990 D create_tensor: loading tensor blk.5.attn_output.weight
+0.00.174.025 D create_tensor: loading tensor blk.6.attn_output.weight
+0.00.174.063 D create_tensor: loading tensor blk.7.attn_output.weight
+0.00.174.097 D create_tensor: loading tensor blk.8.attn_output.weight
+0.00.174.134 D create_tensor: loading tensor blk.9.attn_output.weight
+0.00.174.169 D create_tensor: loading tensor blk.10.attn_output.weight
+0.00.174.229 D create_tensor: loading tensor blk.11.attn_output.weight
+0.00.174.309 D create_tensor: loading tensor blk.12.attn_output.weight
+0.00.174.387 D create_tensor: loading tensor blk.13.attn_output.weight
+0.00.174.467 D create_tensor: loading tensor blk.14.attn_output.weight
+0.00.174.533 D create_tensor: loading tensor blk.15.attn_output.weight
+0.00.174.572 D create_tensor: loading tensor blk.16.attn_output.weight
+0.00.174.616 D create_tensor: loading tensor blk.17.attn_output.weight
+0.00.174.653 D create_tensor: loading tensor blk.18.attn_output.weight
+0.00.174.693 D create_tensor: loading tensor blk.19.attn_output.weight
+0.00.174.734 D create_tensor: loading tensor blk.20.attn_output.weight
+0.00.174.775 D create_tensor: loading tensor blk.21.attn_output.weight
+0.00.174.816 D create_tensor: loading tensor blk.22.attn_output.weight
+0.00.174.896 D create_tensor: loading tensor blk.23.attn_output.weight
+0.00.174.997 D create_tensor: loading tensor blk.24.attn_output.weight
+0.00.175.084 D create_tensor: loading tensor blk.25.attn_output.weight
+0.00.175.169 D create_tensor: loading tensor blk.26.attn_output.weight
+0.00.175.251 D create_tensor: loading tensor blk.27.attn_output.weight
+0.00.176.142 D done_getting_tensors: tensor 'token_embd.weight' (q6_K) (and 11 others) cannot be used with preferred buffer type CPU_REPACK, using CPU instead
+0.00.178.446 I load_tensors: offloading output layer to GPU
+0.00.178.465 I load_tensors: offloading 27 repeating layers to GPU
+0.00.178.465 I load_tensors: offloaded 28/29 layers to GPU
+0.00.178.469 I load_tensors:          CPU model buffer size =   129.46 MiB
+0.00.178.469 I load_tensors: RPC0[127.0.0.1:42907] model buffer size =   215.98 MiB
+0.00.178.470 I load_tensors: RPC0[127.0.0.1:56525] model buffer size =   101.64 MiB
+0.00.684.312 I llama_context:        CPU  output buffer size =     0.58 MiB
+0.00.684.423 I llama_kv_cache:        CPU KV buffer size =     1.06 MiB
+0.00.684.921 I llama_kv_cache: RPC0[127.0.0.1:42907] KV buffer size =    13.81 MiB
+0.00.685.344 I llama_kv_cache: RPC0[127.0.0.1:56525] KV buffer size =    14.88 MiB
+0.00.707.513 I sched_reserve: RPC0[127.0.0.1:56525] compute buffer size =     2.81 MiB
+0.00.707.532 I sched_reserve: RPC0[127.0.0.1:42907] compute buffer size =     2.81 MiB
+0.00.707.533 I sched_reserve:        CPU compute buffer size =     3.56 MiB
+0.03.358.535 D ~llama_context: RPC0[127.0.0.1:56525] compute buffer size is   2.8137 MiB, matches expectation of   2.8137 MiB
+0.03.358.556 D ~llama_context: RPC0[127.0.0.1:42907] compute buffer size is   2.8138 MiB, matches expectation of   2.8138 MiB
+0.03.358.557 D ~llama_context:        CPU compute buffer size is   3.5647 MiB, matches expectation of   3.5647 MiB
+0.00.685.412 I init_rotation:        CPU rotation buffer size =     0.08 MiB
+0.00.690.798 I init_rotation: RPC0[127.0.0.1:56525] rotation buffer size =     1.09 MiB
+0.00.691.257 I init_rotation: RPC0[127.0.0.1:42907] rotation buffer size =     1.02 MiB
+
+[full]
+0.00.040.727 I llama_prepare_model_devices: using device RPC0 (127.0.0.1:43873) (unknown id) - 15909 MiB free
+0.00.041.228 I llama_prepare_model_devices: using device RPC1 (127.0.0.1:35237) (unknown id) - 15909 MiB free
+0.00.150.842 I print_info: n_layer               = 28
+0.00.150.861 I print_info: n_vocab               = 151936
+0.00.151.992 I load_tensors: loading model tensors, this can take a while... (load_mode = none)
+0.00.153.219 D load_tensors: layer   0 assigned to device RPC0, is_swa = 0
+0.00.153.235 D load_tensors: layer   1 assigned to device RPC0, is_swa = 0
+0.00.153.235 D load_tensors: layer   2 assigned to device RPC0, is_swa = 0
+0.00.153.235 D load_tensors: layer   3 assigned to device RPC0, is_swa = 0
+0.00.153.236 D load_tensors: layer   4 assigned to device RPC0, is_swa = 0
+0.00.153.236 D load_tensors: layer   5 assigned to device RPC0, is_swa = 0
+0.00.153.236 D load_tensors: layer   6 assigned to device RPC0, is_swa = 0
+0.00.153.236 D load_tensors: layer   7 assigned to device RPC0, is_swa = 0
+0.00.153.236 D load_tensors: layer   8 assigned to device RPC0, is_swa = 0
+0.00.153.237 D load_tensors: layer   9 assigned to device RPC0, is_swa = 0
+0.00.153.237 D load_tensors: layer  10 assigned to device RPC0, is_swa = 0
+0.00.153.237 D load_tensors: layer  11 assigned to device RPC0, is_swa = 0
+0.00.153.237 D load_tensors: layer  12 assigned to device RPC0, is_swa = 0
+0.00.153.237 D load_tensors: layer  13 assigned to device RPC0, is_swa = 0
+0.00.153.238 D load_tensors: layer  14 assigned to device RPC0, is_swa = 0
+0.00.153.238 D load_tensors: layer  15 assigned to device RPC1, is_swa = 0
+0.00.153.238 D load_tensors: layer  16 assigned to device RPC1, is_swa = 0
+0.00.153.238 D load_tensors: layer  17 assigned to device RPC1, is_swa = 0
+0.00.153.238 D load_tensors: layer  18 assigned to device RPC1, is_swa = 0
+0.00.153.239 D load_tensors: layer  19 assigned to device RPC1, is_swa = 0
+0.00.153.239 D load_tensors: layer  20 assigned to device RPC1, is_swa = 0
+0.00.153.239 D load_tensors: layer  21 assigned to device RPC1, is_swa = 0
+0.00.153.239 D load_tensors: layer  22 assigned to device RPC1, is_swa = 0
+0.00.153.239 D load_tensors: layer  23 assigned to device RPC1, is_swa = 0
+0.00.153.240 D load_tensors: layer  24 assigned to device RPC1, is_swa = 0
+0.00.153.240 D load_tensors: layer  25 assigned to device RPC1, is_swa = 0
+0.00.153.240 D load_tensors: layer  26 assigned to device RPC1, is_swa = 0
+0.00.153.240 D load_tensors: layer  27 assigned to device RPC1, is_swa = 0
+0.00.153.240 D load_tensors: layer  28 assigned to device RPC1, is_swa = 0
+0.00.153.277 D create_tensor: loading tensor token_embd.weight
+0.00.153.300 D create_tensor: loading tensor output.weight
+0.00.153.302 D create_tensor: loading tensor token_embd.weight
+0.00.153.305 D create_tensor: loading tensor cls.output.weight
+0.00.153.330 D create_tensor: loading tensor blk.0.attn_output.weight
+0.00.153.367 D create_tensor: loading tensor blk.1.attn_output.weight
+0.00.153.447 D create_tensor: loading tensor blk.2.attn_output.weight
+0.00.153.484 D create_tensor: loading tensor blk.3.attn_output.weight
+0.00.153.518 D create_tensor: loading tensor blk.4.attn_output.weight
+0.00.153.550 D create_tensor: loading tensor blk.5.attn_output.weight
+0.00.153.585 D create_tensor: loading tensor blk.6.attn_output.weight
+0.00.153.618 D create_tensor: loading tensor blk.7.attn_output.weight
+0.00.153.654 D create_tensor: loading tensor blk.8.attn_output.weight
+0.00.153.694 D create_tensor: loading tensor blk.9.attn_output.weight
+0.00.153.732 D create_tensor: loading tensor blk.10.attn_output.weight
+0.00.153.789 D create_tensor: loading tensor blk.11.attn_output.weight
+0.00.153.868 D create_tensor: loading tensor blk.12.attn_output.weight
+0.00.153.947 D create_tensor: loading tensor blk.13.attn_output.weight
+0.00.154.028 D create_tensor: loading tensor blk.14.attn_output.weight
+0.00.154.087 D create_tensor: loading tensor blk.15.attn_output.weight
+0.00.154.130 D create_tensor: loading tensor blk.16.attn_output.weight
+0.00.154.170 D create_tensor: loading tensor blk.17.attn_output.weight
+0.00.154.208 D create_tensor: loading tensor blk.18.attn_output.weight
+0.00.154.321 D create_tensor: loading tensor blk.19.attn_output.weight
+0.00.154.390 D create_tensor: loading tensor blk.20.attn_output.weight
+0.00.154.463 D create_tensor: loading tensor blk.21.attn_output.weight
+0.00.154.506 D create_tensor: loading tensor blk.22.attn_output.weight
+0.00.154.544 D create_tensor: loading tensor blk.23.attn_output.weight
+0.00.154.587 D create_tensor: loading tensor blk.24.attn_output.weight
+0.00.154.628 D create_tensor: loading tensor blk.25.attn_output.weight
+0.00.154.671 D create_tensor: loading tensor blk.26.attn_output.weight
+0.00.154.718 D create_tensor: loading tensor blk.27.attn_output.weight
+0.00.155.938 D done_getting_tensors: tensor 'token_embd.weight' (q6_K) (and 0 others) cannot be used with preferred buffer type CPU_REPACK, using CPU instead
+0.00.157.838 I load_tensors: offloading output layer to GPU
+0.00.157.856 I load_tensors: offloading 27 repeating layers to GPU
+0.00.157.856 I load_tensors: offloaded 29/29 layers to GPU
+0.00.157.859 I load_tensors:          CPU model buffer size =   121.71 MiB
+0.00.157.860 I load_tensors: RPC0[127.0.0.1:35237] model buffer size =   215.98 MiB
+0.00.157.861 I load_tensors: RPC0[127.0.0.1:43873] model buffer size =   109.39 MiB
+0.00.719.978 I llama_context:        CPU  output buffer size =     0.58 MiB
+0.00.720.646 I llama_kv_cache: RPC0[127.0.0.1:35237] KV buffer size =    13.81 MiB
+0.00.721.076 I llama_kv_cache: RPC0[127.0.0.1:43873] KV buffer size =    15.94 MiB
+0.00.750.212 I sched_reserve: RPC0[127.0.0.1:43873] compute buffer size =     6.51 MiB
+0.00.750.232 I sched_reserve: RPC0[127.0.0.1:35237] compute buffer size =     4.26 MiB
+0.00.750.232 I sched_reserve:        CPU compute buffer size =     2.76 MiB
+0.03.342.430 D ~llama_context: RPC0[127.0.0.1:43873] compute buffer size is   6.5068 MiB, matches expectation of   6.5068 MiB
+0.03.342.448 D ~llama_context: RPC0[127.0.0.1:35237] compute buffer size is   4.2550 MiB, matches expectation of   4.2550 MiB
+0.03.342.450 D ~llama_context:        CPU compute buffer size is   2.7589 MiB, matches expectation of   2.7589 MiB
+0.00.733.674 I init_rotation: RPC0[127.0.0.1:43873] rotation buffer size =     1.17 MiB
+0.00.734.199 I init_rotation: RPC0[127.0.0.1:35237] rotation buffer size =     1.02 MiB

@@ -67,3 +67,11 @@ vcpkg_installed/
 # test output & cache
 Testing/
 .cache/
+
+.vscode/
+.venv/
+CMakeUserPresets.json
+
+# Model weights
+/models
+*.gguf

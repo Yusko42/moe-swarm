@@ -24,6 +24,9 @@
 #include <stdexcept>
 #include <vector>
 
+#include "process/memory_scope.hpp"
+#include "types/types.hpp"
+
 namespace swarm::neighbor {
 namespace {
 #ifdef _WIN32
@@ -122,6 +125,7 @@ int run_join(const JoinArguments& args) {
     }
 
     const auto& options = std::get<JoinOptions>(result);
+    process::ensure_memory_scope(options.memory_gib * types::kGib);
     std::cout << "Адрес роя: " << options.ip << ':' << options.port << '\n';
     std::cout << "Память: " << options.memory_gib << " ГБ\n";
     return EXIT_SUCCESS;

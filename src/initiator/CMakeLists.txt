@@ -17,3 +17,4 @@ target_link_libraries(initiator
 )
 
 add_subdirectory(model_profile)
+add_subdirectory(planner)

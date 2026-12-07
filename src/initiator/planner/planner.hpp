@@ -1,0 +1,75 @@
+#pragma once
+
+#include <cstdint>
+#include <map>
+#include <tl/expected.hpp>
+#include <vector>
+
+#include "model_profile.hpp"
+#include "types/types.hpp"
+
+namespace swarm::planner {
+
+struct RpcShare {
+    types::NodeId node_id;
+    std::uint16_t layers;
+    types::Bytes weights_bytes;  // Block weights. Output tensors are reserved separately on main_gpu.
+    types::Bytes kv_bytes;
+    std::uint32_t rpc_mem_mib;
+
+    friend bool operator==(const RpcShare&, const RpcShare&) = default;
+};
+
+struct Placement {
+    std::uint16_t n_layers_total = 0;
+    std::uint16_t n_gpu_layers = 0;
+    std::uint16_t cpu_layers = 0;
+    std::vector<RpcShare> rpc;
+    std::vector<std::uint32_t> tensor_split;
+    std::uint16_t main_gpu = 0;               // Index into rpc. Ignored for a CPU-only plan.
+    types::Bytes initiator_budget_bytes = 0;  // Available for block and pinned weights after KV and reserves.
+    types::Bytes pinned_bytes = 0;            // All nonblock tensors reserved on the initiator.
+    double predicted_tok_s = 0;               // v0 has no speed estimate.
+    std::vector<double> work_share;           // Empty in v0.
+
+    friend bool operator==(const Placement&, const Placement&) = default;
+};
+
+struct RpcNode {
+    types::NodeId node_id{};
+    types::Bytes memory_limit_bytes = 0;
+    types::NodeState state = types::NodeState::Idle;
+    types::BandwidthBps bandwidth_Bps = 0;
+    types::RttUs rtt_us = 0;
+    std::uint32_t cpu_cores = 0;
+};
+
+struct NodeSet {
+    types::Bytes initiator_memory_limit_bytes = 0;
+    std::vector<RpcNode> rpc;  // In engine device order. Only assigned neighbors are eligible.
+};
+
+struct ComputeReserve {
+    types::Bytes initiator_bytes;  // Includes the initiator's input buffer.
+    types::Bytes rpc_bytes;
+};
+
+struct Settings {
+    static constexpr types::Bytes kMiB = types::Bytes{1} << 20U;
+
+    types::Bytes initiator_swarm_bytes = 60 * kMiB;
+    types::Bytes rpc_swarm_bytes = 50 * kMiB;
+    types::Bytes initiator_engine_base_bytes = 350 * kMiB;
+    types::Bytes rpc_engine_base_bytes = 150 * kMiB;
+    types::Bytes initiator_page_cache_bytes = 512 * kMiB;
+    std::uint32_t ubatch = 256;
+    std::map<std::uint32_t, ComputeReserve> compute_by_ubatch{
+        {128, {300 * kMiB, 150 * kMiB}}, {256, {450 * kMiB, 225 * kMiB}}, {512, {600 * kMiB, 300 * kMiB}}};
+};
+
+using PlanError = types::ErrorCode;
+
+[[nodiscard]] tl::expected<Placement, PlanError> plan(const ModelProfile& model, const NodeSet& nodes,
+                                                      const Settings& settings);
+
+}  // namespace swarm::planner

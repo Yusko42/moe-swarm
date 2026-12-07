@@ -28,6 +28,18 @@ U64 mul(U64 a, U64 b) {
     }
     return a * b;
 }
+U64 kv_bytes(U64 key_width, U64 value_width, U64 context_tokens, KvCacheType cache_type) {
+    if (cache_type == KvCacheType::F16) {
+        return mul(mul(add(key_width, value_width), context_tokens), 2);
+    }
+    constexpr U64 block_elements = 32;
+    constexpr U64 block_bytes = 34;
+    if (key_width % block_elements != 0 || value_width % block_elements != 0) {
+        fail("q8_0 KV row width must be divisible by 32");
+    }
+    const U64 blocks_per_token = add(key_width / block_elements, value_width / block_elements);
+    return mul(mul(blocks_per_token, block_bytes), context_tokens);
+}
 bool unsigned_type(std::uint32_t type) { return type == 0 || type == 2 || type == 4 || type == 10; }
 U64 scalar(const GgufHeader& header, const std::string& key) {
     const auto it = header.metadata.find(key);
@@ -78,9 +90,7 @@ void assign_weights(const GgufHeader& header, ModelProfile& model) {
         fail("model has missing block tensors");
     }
 }
-}  // namespace
-
-ModelProfile build_profile(const GgufHeader& header, U64 context_tokens) {
+ModelProfile make_profile(const GgufHeader& header, U64 context_tokens, KvCacheType cache_type, U64 stored_tokens) {
     if (context_tokens == 0) {
         fail("context must be positive");
     }
@@ -130,10 +140,21 @@ ModelProfile build_profile(const GgufHeader& header, U64 context_tokens) {
         if (key == 0 || value == 0) {
             fail("zero attention dimension");
         }
-        model.layers[i].kv_bytes = mul(mul(mul(context_tokens, kv_heads), add(key, value)), 2);
+        model.layers[i].kv_bytes = kv_bytes(mul(kv_heads, key), mul(kv_heads, value), stored_tokens, cache_type);
     }
     assign_weights(header, model);
     return model;
+}
+}  // namespace
+
+ModelProfile build_profile(const GgufHeader& header, U64 context_tokens) {
+    return make_profile(header, context_tokens, KvCacheType::F16, context_tokens);
+}
+
+ModelProfile build_profile(const GgufHeader& header, U64 context_tokens, KvCacheType cache_type) {
+    constexpr U64 alignment = 256;
+    const U64 padding = (alignment - context_tokens % alignment) % alignment;
+    return make_profile(header, context_tokens, cache_type, add(context_tokens, padding));
 }
 
 std::vector<NodeMemory> estimate_ram(const ModelProfile& model, const std::vector<NodePlacement>& nodes) {

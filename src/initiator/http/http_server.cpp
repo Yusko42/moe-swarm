@@ -18,18 +18,24 @@
 #pragma GCC diagnostic ignored "-Wall"
 #pragma GCC diagnostic ignored "-Wextra"
 #pragma GCC diagnostic ignored "-Wpedantic"
-#include <httplib.h>
 
-#include <nlohmann/json.hpp>
+#include <boost/asio/strand.hpp>
+#include <boost/beast/core.hpp>
+#include <boost/beast/http.hpp>
 #pragma GCC diagnostic pop
+
+namespace beast = boost::beast;
+namespace http = beast::http;
+namespace net = boost::asio;
+using tcp = boost::asio::ip::tcp;
 
 namespace swarm::initiator {
 namespace {
 
 bool is_virtual_interface(std::string_view name) {
-    static constexpr std::array<std::string_view, 8> kPrefixes = {"docker", "br-", "veth", "virbr",
-                                                                  "tun",    "tap", "amn",  "tailscale"};
-    return std::ranges::any_of(kPrefixes, [name](std::string_view prefix) { return name.starts_with(prefix); });
+    static constexpr std::string_view kPrefixes[] = {"docker", "br-", "veth", "virbr",
+                                                     "tun",    "tap", "amn",  "tailscale"};
+    return std::ranges::any_of(kPrefixes, [name](std::string_view p) { return name.starts_with(p); });
 }
 
 std::string detect_lan_ip() {
@@ -37,7 +43,6 @@ std::string detect_lan_ip() {
     if (::getifaddrs(&list) != 0) {
         return "127.0.0.1";
     }
-
     std::string result;
     for (const ifaddrs* it = list; it != nullptr; it = it->ifa_next) {
         if (it->ifa_addr == nullptr || it->ifa_addr->sa_family != AF_INET) {
@@ -47,7 +52,7 @@ std::string detect_lan_ip() {
             continue;
         }
         if ((it->ifa_flags & IFF_POINTOPOINT) != 0) {
-            continue;  // VPN /32
+            continue;
         }
         if (is_virtual_interface(it->ifa_name != nullptr ? it->ifa_name : "")) {
             continue;
@@ -67,121 +72,121 @@ std::string detect_lan_ip() {
 
 }  // namespace
 
-HttpServer::HttpServer(NodeRegistry& registry, int port)
-    : registry_(registry), port_(port), srv_(new httplib::Server()) {}
+class HttpServer::Session : public std::enable_shared_from_this<HttpServer::Session> {
+   public:
+    Session(tcp::socket socket, EventLoop& loop) : socket_(std::move(socket)), loop_(loop) {}
 
-HttpServer::~HttpServer() { delete srv_; }
+    void run() { do_read(); }
+
+   private:
+    void do_read() {
+        auto self = shared_from_this();
+        http::async_read(socket_, buffer_, request_, [self](beast::error_code ec, std::size_t /*n*/) {
+            if (ec == http::error::end_of_stream || ec) {
+                self->do_close();
+                return;
+            }
+            self->handle_request();
+        });
+    }
+
+    void handle_request() {
+        const auto target = std::string_view{request_.target().data(), request_.target().size()};
+        if (request_.method() == http::verb::post && target == "/agent/v1/join") {
+            dispatch_to_loop<HttpJoinRequest>();
+        } else if (request_.method() == http::verb::post && target == "/agent/v1/heartbeat") {
+            dispatch_to_loop<HttpHeartbeatRequest>();
+        } else {
+            send_response(HttpResponse{404, "application/json", R"({"error":{"code":"not_found"}})"});
+        }
+    }
+
+    template <typename Request>
+    void dispatch_to_loop() {
+        auto self = shared_from_this();
+        Request req;
+        req.body = std::string{request_.body()};
+        req.reply = [self](HttpResponse resp) { self->send_response(std::move(resp)); };
+        loop_.post(std::move(req));
+    }
+
+    void send_response(HttpResponse resp) {
+        auto res = std::make_shared<http::response<http::string_body>>(static_cast<http::status>(resp.status),
+                                                                       request_.version());
+        res->set(http::field::content_type, resp.content_type);
+        res->body() = std::move(resp.body);
+        res->prepare_payload();
+
+        auto self = shared_from_this();
+        http::async_write(socket_, *res, [self, res](beast::error_code ec, std::size_t /*n*/) {
+            if (ec) {
+                return;
+            }
+            self->do_close();
+        });
+    }
+
+    void do_close() {
+        beast::error_code ec;
+        socket_.shutdown(tcp::socket::shutdown_send, ec);
+        socket_.close(ec);
+    }
+
+    tcp::socket socket_;
+    EventLoop& loop_;
+    beast::flat_buffer buffer_{8192};
+    http::request<http::string_body> request_;
+};
+
+HttpServer::HttpServer(EventLoop& loop, NodeRegistry& registry, int port)
+    : loop_(loop), registry_(registry), acceptor_(net::make_strand(loop.ioc())), requested_port_(port) {}
 
 bool HttpServer::bind() {
-    // httplib по умолчанию ставит SO_REUSEPORT|SO_REUSEADDR, если ОС позволяет
-    // Оставляем только ReuseAddr: bind на активный LISTEN теперь вернёт ошибку
-    // Проверка на основе кода из README httplib
-    srv_->set_socket_options([](socket_t sock) {
-#ifdef _WIN32
-        httplib::set_socket_opt(sock, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, 1);
-#else
-        httplib::set_socket_opt(sock, SOL_SOCKET, SO_REUSEADDR, 1);
-#endif
-    });
+    beast::error_code ec;
 
-    if (port_ == 0) {
-        const int p = srv_->bind_to_any_port("0.0.0.0");
-        if (p <= 0) {
-            return false;
-        }
-        bound_port_ = p;
-    } else {
-        if (!srv_->bind_to_port("0.0.0.0", port_)) {
-            return false;
-        }
-        bound_port_ = port_;
+    const tcp::endpoint endpoint{net::ip::make_address("0.0.0.0", ec), static_cast<uint16_t>(requested_port_)};
+    if (ec) {
+        return false;
     }
+
+    acceptor_.open(endpoint.protocol(), ec);
+    if (ec) {
+        return false;
+    }
+
+    // SO_REUSEADDR only — no SO_REUSEPORT, so a second bind on an active
+    // LISTEN fails with EADDRINUSE (ФТ-1 п.5.3).
+    acceptor_.set_option(net::socket_base::reuse_address(true), ec);
+    if (ec) {
+        return false;
+    }
+
+    acceptor_.bind(endpoint, ec);
+    if (ec) {
+        return false;
+    }
+
+    acceptor_.listen(net::socket_base::max_listen_connections, ec);
+    if (ec) {
+        return false;
+    }
+
+    bound_port_ = acceptor_.local_endpoint(ec).port();
+    if (ec) {
+        return false;
+    }
+
     address_ = detect_lan_ip() + ":" + std::to_string(bound_port_);
-    setup_routes();
+    do_accept();
     return true;
 }
 
-std::string HttpServer::address() const { return address_; }
-
-void HttpServer::run() { (void)srv_->listen_after_bind(); }
-
-void HttpServer::stop() { srv_->stop(); }
-
-void HttpServer::setup_routes() {
-    using nlohmann::json;
-
-    srv_->Post("/agent/v1/join", [this](const httplib::Request& req, httplib::Response& res) {
-        const auto body = json::parse(req.body, nullptr, false);
-        if (body.is_discarded() || !body.is_object()) {
-            res.status = 400;
-            res.set_content(R"({"error":{"code":"bad_json"}})", "application/json");
-            return;
+void HttpServer::do_accept() {
+    acceptor_.async_accept(net::make_strand(loop_.ioc()), [this](beast::error_code ec, tcp::socket socket) {
+        if (!ec) {
+            std::make_shared<Session>(std::move(socket), loop_)->run();
         }
-
-        const std::string agent_instance_id = body.value("agent_instance_id", "");
-        const std::string name = body.value("name", "");
-        const std::string rpc_host = body.value("rpc_host", "");
-        const std::uint64_t memory_limit = body.value("memory_limit_bytes", 0ULL);
-
-        if (agent_instance_id.empty() || name.empty()) {
-            res.status = 400;
-            res.set_content(R"({"error":{"code":"missing_fields"}})", "application/json");
-            return;
-        }
-
-        const auto rec = registry_.join(agent_instance_id, name, memory_limit, rpc_host);
-
-        const auto gib = rec.memory_limit_bytes / (1024ULL * 1024ULL * 1024ULL);
-        std::cout << "Подключился узел " << rec.name << ": " << gib << " ГБ" << std::endl;
-
-        json reply{{"swarm_id", registry_.swarm_id()},
-                   {"node_id", rec.node_id},
-                   {"heartbeat_interval_ms", 1000},
-                   {"node_timeout_ms", 3000},
-                   {"model_state", "idle"}};
-        res.set_content(reply.dump(), "application/json");
-    });
-
-    srv_->Post("/agent/v1/heartbeat", [this](const httplib::Request& req, httplib::Response& res) {
-        const auto body = json::parse(req.body, nullptr, false);
-        if (body.is_discarded() || !body.is_object()) {
-            res.status = 400;
-            res.set_content(R"({"error":{"code":"bad_json"}})", "application/json");
-            return;
-        }
-
-        const std::string node_id = body.value("node_id", "");
-        if (node_id.empty()) {
-            res.status = 400;
-            res.set_content(R"({"error":{"code":"missing_node_id"}})", "application/json");
-            return;
-        }
-
-        const auto existing = registry_.find(node_id);
-        if (!existing.has_value()) {
-            res.status = 404;
-            res.set_content(R"({"error":{"code":"unknown_node"}})", "application/json");
-            return;
-        }
-
-        RpcState state = RpcState::Stopped;
-        std::string deployment_id;
-        int port = 0;
-        if (body.contains("rpc") && body["rpc"].is_object()) {
-            const auto state_str = body["rpc"].value("state", "stopped");
-            state = parse_rpc_state(state_str).value_or(RpcState::Stopped);
-            deployment_id = body["rpc"].value("deployment_id", "");
-            port = body["rpc"].value("port", 0);
-        }
-
-        const bool meaningful = registry_.update_rpc_state(node_id, state, deployment_id, port);
-        if (meaningful) {
-            const int effective_port = (port != 0) ? port : existing->rpc_port;
-            std::cout << "rpc-server работает: " << existing->rpc_host << ":" << effective_port << std::endl;
-        }
-
-        json reply{{"node_state", "connected"}, {"model_state", "idle"}, {"commands", json::array()}};
-        res.set_content(reply.dump(), "application/json");
+        do_accept();
     });
 }
 

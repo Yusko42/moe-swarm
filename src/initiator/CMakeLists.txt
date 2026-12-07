@@ -1,5 +1,6 @@
 find_package(CLI11 REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
+find_package(Boost REQUIRED)
 find_package(Threads REQUIRED)
 
 # httplib-based HTTP server is implemented with POSIX headers (arpa/inet.h,
@@ -9,9 +10,6 @@ set(INITIATOR_SOURCES
     create_command.cpp
     registry/node_registry.cpp
     http/http_server.cpp
-    loop/event_queue.cpp
-    loop/event_loop.cpp
-    loop/timer_service.cpp
 )
 
 if(NOT WIN32)
@@ -24,6 +22,7 @@ target_include_directories(initiator PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(initiator
     PUBLIC swarm::types
     PRIVATE CLI11::CLI11
+            Boost::boost                    # header-only
             nlohmann_json::nlohmann_json
             Threads::Threads
 )

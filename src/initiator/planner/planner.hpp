@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <tl/expected.hpp>
 #include <vector>
 
@@ -67,7 +68,13 @@ struct Settings {
         {128, {300 * kMiB, 150 * kMiB}}, {256, {450 * kMiB, 225 * kMiB}}, {512, {600 * kMiB, 300 * kMiB}}};
 };
 
-using PlanError = types::ErrorCode;
+struct PlanError {
+    types::ErrorCode code;
+    types::Bytes provided_bytes = 0;
+    std::optional<types::Bytes> required_bytes = std::nullopt;  // Conservative estimate when available.
+
+    friend bool operator==(const PlanError&, const PlanError&) = default;
+};
 
 [[nodiscard]] tl::expected<Placement, PlanError> plan(const ModelProfile& model, const NodeSet& nodes,
                                                       const Settings& settings);

@@ -161,7 +161,8 @@ std::vector<std::size_t> apportion(const std::vector<Device>& devices, std::size
     const auto max_capacity = std::ranges::max_element(devices, {}, &Device::capacity)->capacity;
     const Bytes scale = std::max<Bytes>(1, ceil_div(max_capacity, bound));
     const auto scaled = [scale](const Device& device) { return ceil_div(device.capacity, scale); };
-    const Bytes total = std::accumulate(devices.begin(), devices.end(), Bytes{0}, [&](Bytes sum, const Device& device) { return sum + scaled(device); });
+    const Bytes total = std::accumulate(devices.begin(), devices.end(), Bytes{0},
+                                        [&](Bytes sum, const Device& device) { return sum + scaled(device); });
     const auto denominator = static_cast<std::int64_t>(total);
 
     std::vector<std::size_t> counts;

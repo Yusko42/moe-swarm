@@ -6,53 +6,62 @@
 ## Контракт
 
 ### Заголовки
-
-- `src/initiator/loop/event.hpp` — тип `Event` и структуры событий (provisional, до появления общих типов).
-- `src/initiator/loop/event_queue.hpp` — потокобезопасная очередь событий (MPSC: many producers, one consumer).
-- `src/initiator/loop/event_loop.hpp` — сам цикл: единственный потребитель очереди, владелец `Dispatcher`.
-- `src/initiator/loop/timer_service.hpp` — таймеры на `std::chrono::steady_clock`.
+- `event.hpp` — тип `Event`, `HttpResponse`, события.
+- `event_loop.hpp` — `EventLoop`, обёртка над `io_context`.
+- `timer_service.hpp` — `TimerService` на `boost::asio::steady_timer`.
 
 ### Типы
-
-#### События
-
 | Тип | Описание |
 |-----|----------|
 | `Event` | `std::variant<HttpJoinRequest, HttpHeartbeatRequest, TimerExpired, ProcessExited, ConsoleCommand, ShutdownRequested>`. Все альтернативы копируемы и перемещаемы; `std::visit` даёт исчерпывающий switch на этапе компиляции. |
-| `HttpJoinRequest` | `{std::string body; std::shared_ptr<std::promise<HttpResponse>> response;}` — сырое тело `POST /agent/v1/join`. |
-| `HttpHeartbeatRequest` | То же для `POST /agent/v1/heartbeat`. |
-| `HttpResponse` | `{int status = 200; std::string content_type{"application/json"}; std::string body;}` — заполняет dispatcher (loop-поток), читает HTTP-воркер после `future.get()`. |
-| `TimerExpired` | `{std::uint64_t timer_id = 0;}` — таймер сработал, ровно один раз на `schedule()` (если не было `cancel()`). |
-| `ProcessExited` | `{std::int64_t pid = 0; int exit_code = 0;}` — заполняется watcher'ом процессов (вне модуля). |
-| `ConsoleCommand` | `{std::string line;}` — команда из консоли, парсинг и реакция — в dispatcher. |
-| `ShutdownRequested` | Пустая структура для мягкой остановки. Сейчас не используется: `EventLoop::stop()` гасит очередь напрямую. Зарезервировано для будущего graceful drain. |
-
-#### Механизмы
-
-| Тип | Описание |
-|-----|----------|
-| `EventQueue` | MPSC-очередь. `push` из любого потока, `pop` только из одного. Внутри — `std::mutex` + `std::condition_variable` + `std::queue<Event>`. |
-| `EventLoop` | Владеет `EventQueue` и `Dispatcher`. `post` из любого потока, `run` — ровно один раз из одного потока. |
-| `TimerService` | Владеет рабочим потоком. `schedule`/`cancel` из любого потока, событие уходит через callback (обычно `EventLoop::post`). |
-
-> **Provisional.** Когда появится общий модуль событий, содержимое `event.hpp` заменится на include без изменения контракта. Сейчас `Event` живёт в `loop/`, не в `types/`, потому что несёт HTTP-специфику (`std::shared_ptr<std::promise<HttpResponse>>`), которая не должна светиться в общем словаре.
+| `HttpResponse` | `{int status; std::string content_type{"application/json"}; std::string body;}`. |
+| `HttpJoinRequest` / `HttpHeartbeatRequest` | `{std::string body; std::function<void(HttpResponse)> reply;}`. `reply` — continuation, диспетчер вызывает её на io-потоке; она не должна блокировать. |
+| `TimerExpired` | `{std::uint64_t timer_id;}`. |
+| `ProcessExited` | `{std::int64_t pid; int exit_code;}`. Заполняется watcher'ом процессов (вне модуля). |
+| `ConsoleCommand` | `{std::string line;}`. |
+| `ShutdownRequested` | Зарезервировано для graceful drain; сейчас не используется. |
+| `EventLoop` | Обёртка над `boost::asio::io_context`. `post` thread-safe, `run` — ровно один поток, `stop` thread-safe, `ioc()` — для регистрации async-операций (HTTP-акцептор, таймеры). |
+| `TimerService` | `asio::steady_timer` на `EventLoop::ioc()`. `schedule`/`cancel` — **только с io-потока** (обычно из диспетчера). |
 
 ### Функции
-
 ```cpp
-// EventQueue
-void push(Event event);                       // не блокирует; swallow после shutdown()
-std::optional<Event> pop();                   // блокирует до события или shutdown(); возвращает nullopt после shutdown
-void shutdown();                              // идемпотентно, будит pop()
-
 // EventLoop
-explicit EventLoop(Dispatcher dispatcher);    // Dispatcher = std::function<void(const Event&)>
-void post(Event event);                       // = queue_.push(std::move(event))
-void run();                                   // блокирует до stop(); вызывает dispatcher_ на каждом событии
-void stop();                                  // = queue_.shutdown()
+explicit EventLoop(Dispatcher dispatcher);   // Dispatcher = std::function<void(const Event&)>
+void post(Event event);                      // thread-safe
+void run();                                  // блокирует до stop(); ровно один поток
+void stop();                                 // thread-safe
+boost::asio::io_context& ioc();              // для async-операций
 
 // TimerService
-explicit TimerService(Callback callback);     // Callback = std::function<void(Event)>
-std::uint64_t schedule(std::chrono::steady_clock::duration delay, Event event);  // возвращает timer_id
-bool cancel(std::uint64_t timer_id);          // true — таймер существовал и не был отменён
-void stop();                                  // join рабочего потока; вызывается из деструктора
+explicit TimerService(EventLoop& loop);
+std::uint64_t schedule(std::chrono::steady_clock::duration delay, Event event);
+bool cancel(std::uint64_t timer_id);         // true — таймер существовал и не был отменён
+```
+
+### Ошибки
+Модуль не бросает собственных исключений. Исключение из `Dispatcher` пробрасывается
+из `run()` наружу (это баг в диспетчере — не глотать, не вкусно).
+
+### Зависимости
+| Зависимость | Описание |
+|-------------|----------|
+| `boost::asio` | `io_context`, `executor_work_guard`, `steady_timer`, `post` |
+| `std::variant` | размеченное объединение событий |
+| `std::chrono::steady_clock` | все дедлайны (в `TimerService`) |
+| `swarm::types` | — (сейчас не используется; `Event` — внутренний контракт `loop`, не часть общего словаря) |
+
+### Инварианты
+- **Один владелец состояния.** `NodeRegistry`, `Autopilot`, `Dispatcher` мутируются только в `Dispatcher`, только на io-потоке, вызвавшем `run()`.
+- **`EventLoop::run` — ровно один поток.** Второй `run()` — ошибка проектирования; `io_context` рассчитан на один поток, но `post()` можно звать из любого.
+- **`Event` не содержит указателей на изменяемое состояние.** Только значения и `std::function<void(HttpResponse)>`.
+- **Все дедлайны — на `steady_clock`.** `system_clock` — только для записи «человеческого» времени в журнал.
+- **`TimerExpired` срабатывает ровно один раз**, если не было `cancel`. После срабатывания или отмены запись удаляется.
+- **`stop()` идемпотентен.** Сбрасывает `work_guard` и делает `ioc.stop()`.
+- **`TimerService::schedule`/`cancel` — io-поток-only.** Не вызывать из других потоков; если нужно — завернуть в `loop.post`.
+- **`HttpResponse` заполняется ровно один раз.** `reply` можно вызвать только один раз; вызывающий (`Session::send_response`) делает `async_write`.
+
+### Что **не** делает этот модуль
+- Не знает про HTTP-маршруты, JSON, `NodeRegistry` — это `Dispatcher` и `http/`.
+- Не управляет процессами (`SIGCHLD` → `ProcessExited` — отдельный watcher).
+- Не обрабатывает сигналы (`SIGINT`/`SIGTERM`) — это `main.cpp`, вызывает `loop.stop()`.
+- Не реализует SSE и клиентский HTTP — это задача #19309 (`src/net/`).

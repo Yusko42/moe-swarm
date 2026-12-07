@@ -12,8 +12,6 @@
 #include <string_view>
 #include <vector>
 
-#include "registry/rpc_state.hpp"
-
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wall"
 #pragma GCC diagnostic ignored "-Wextra"
@@ -138,8 +136,8 @@ class HttpServer::Session : public std::enable_shared_from_this<HttpServer::Sess
     http::request<http::string_body> request_;
 };
 
-HttpServer::HttpServer(EventLoop& loop, NodeRegistry& registry, int port)
-    : loop_(loop), registry_(registry), acceptor_(net::make_strand(loop.ioc())), requested_port_(port) {}
+HttpServer::HttpServer(EventLoop& loop, int port)
+    : loop_(loop), acceptor_(net::make_strand(loop.ioc())), requested_port_(port) {}
 
 bool HttpServer::bind() {
     beast::error_code ec;

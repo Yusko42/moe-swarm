@@ -10,7 +10,7 @@ namespace swarm::initiator {
 
 class HttpServer {
    public:
-    HttpServer(EventLoop& loop, NodeRegistry& registry, int port);
+    HttpServer(EventLoop& loop, int port);
     ~HttpServer() = default;
 
     HttpServer(const HttpServer&) = delete;
@@ -31,7 +31,6 @@ class HttpServer {
     void do_accept();
 
     EventLoop& loop_;
-    [[maybe_unused]] NodeRegistry& registry_;
     boost::asio::ip::tcp::acceptor acceptor_;
     int requested_port_;
     int bound_port_ = 0;

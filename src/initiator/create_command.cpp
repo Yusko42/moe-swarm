@@ -140,7 +140,7 @@ int run_create(const CreateCliArguments& args) {
 #else
     swarm::initiator::NodeRegistry registry;
     EventLoop loop{make_dispatcher(registry)};
-    HttpServer server{loop, registry, options.port};
+    HttpServer server{loop, options.port};
     if (!server.bind()) {
         std::cerr << "Порт " << options.port << " занят. Укажите другой параметром --port\n";
         return EXIT_FAILURE;

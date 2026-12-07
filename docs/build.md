@@ -23,8 +23,9 @@ conan profile detect --force
 Все последующие команды выполняются из корня репозитория.
 
 Conan создаёт `CMakeUserPresets.json` с версией формата 4, поэтому нужен
-CMake 3.23 или новее. В CI закреплён CMake 3.31.6; системного CMake 3.22
-из Ubuntu 22.04 недостаточно.
+CMake 3.23 или новее. Для `Build` CI берёт CMake из Ubuntu 26.04.
+Для `Lint` используется CMake 3.31.6, поскольку системного CMake 3.22
+из Ubuntu 22.04 недостаточно для этих пресетов.
 
 ## Сборка как в CI
 
@@ -178,12 +179,15 @@ git ls-files -z -- 'src/*.cpp' 'src/*.cc' 'src/*.cxx' \
 
 CI запускается на каждый push в любую ветку, включая `dev` и `main`, и на
 открытие, обновление или повторное открытие pull request. Также доступен ручной запуск.
-Все задачи выполняются в контейнере `ubuntu:22.04`:
-
-- `Build (gcc-11)` и `Build (clang-14)`: установка зависимостей через Conan,
-  сборка по пресету `ci`, запуск `swarm --version` и `ctest --preset ci`.
-- `Lint`: проверка clang-format и clang-tidy для файлов из `src/` и `tests/`.
-- Артефакты `swarm-gcc-11` и `swarm-clang-14` содержат исполняемый файл `swarm`
+- `Build (gcc)` и `Build (clang)` выполняются в контейнере Ubuntu 26.04.
+  Системные инструменты ставятся через `apt`, библиотеки через Conan.
+  После сборки по пресету `ci` запускаются `swarm --version` и `ctest --preset ci`.
+- `Build UI` использует Node.js 24 и выполняет `npm ci` и `npm run build`
+  в каталоге `ui/`. Пока отсутствует `ui/package.json`, причина пропуска
+  отображается в сводке задачи.
+- `Lint` использует контейнер Ubuntu 22.04 для проверки clang-format 14
+  и clang-tidy 14 для файлов из `src/` и `tests/`.
+- Артефакты `swarm-gcc` и `swarm-clang` содержат исполняемый файл `swarm`
   и хранятся 14 дней. После распаковки в Linux может потребоваться `chmod +x swarm`.
 
 После checkout каталог `$GITHUB_WORKSPACE` добавляется в Git `safe.directory`,

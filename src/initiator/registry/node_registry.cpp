@@ -2,12 +2,13 @@
 
 namespace swarm::initiator {
 
-NodeRecord NodeRegistry::join(const std::string& agent_instance_id, const std::string& name,
+JoinResult NodeRegistry::join(const std::string& agent_instance_id, const std::string& name,
                               std::uint64_t memory_limit_bytes, const std::string& rpc_host) {
     std::lock_guard lock{mu_};
 
     if (const auto it = agent_to_node_.find(agent_instance_id); it != agent_to_node_.end()) {
-        return by_node_id_.at(it->second);
+        // Return existing record if the agent is already registered
+        return JoinResult{by_node_id_.at(it->second), false};
     }
 
     NodeRecord rec;
@@ -19,7 +20,7 @@ NodeRecord NodeRegistry::join(const std::string& agent_instance_id, const std::s
 
     by_node_id_.emplace(rec.node_id, rec);
     agent_to_node_.emplace(agent_instance_id, rec.node_id);
-    return rec;
+    return JoinResult{rec, true};
 }
 
 std::optional<NodeRecord> NodeRegistry::find(const std::string& node_id) const {

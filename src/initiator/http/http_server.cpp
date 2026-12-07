@@ -128,10 +128,12 @@ void HttpServer::setup_routes() {
             return;
         }
 
-        const auto rec = registry_.join(agent_instance_id, name, memory_limit, rpc_host);
+        const auto [rec, is_new] = registry_.join(agent_instance_id, name, memory_limit, rpc_host);
 
-        const auto gib = rec.memory_limit_bytes / (1024ULL * 1024ULL * 1024ULL);
-        std::cout << "Подключился узел " << rec.name << ": " << gib << " ГБ" << std::endl;
+        if (is_new) {
+            const auto gib = rec.memory_limit_bytes / (1024ULL * 1024ULL * 1024ULL);
+            std::cout << "Подключился узел " << rec.name << ": " << gib << " ГБ" << std::endl;
+        }
 
         json reply{{"swarm_id", registry_.swarm_id()},
                    {"node_id", rec.node_id},

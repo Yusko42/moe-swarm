@@ -21,6 +21,12 @@ struct NodeRecord {
     std::string last_deployment_id;
 };
 
+// Wrapper to store operation metadata
+struct JoinResult {
+    NodeRecord record;
+    bool is_new = false;
+};
+
 class NodeRegistry {
    public:
     NodeRegistry() = default;
@@ -33,7 +39,7 @@ class NodeRegistry {
 
     [[nodiscard]] const std::string& swarm_id() const { return swarm_id_; }
 
-    NodeRecord join(const std::string& agent_instance_id, const std::string& name, std::uint64_t memory_limit_bytes,
+    JoinResult join(const std::string& agent_instance_id, const std::string& name, std::uint64_t memory_limit_bytes,
                     const std::string& rpc_host);
 
     std::optional<NodeRecord> find(const std::string& node_id) const;

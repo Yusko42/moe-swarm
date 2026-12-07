@@ -218,6 +218,7 @@ class Session : public std::enable_shared_from_this<Session> {
     beast::flat_buffer buffer_;
     Endpoint remote_;
     std::shared_ptr<SseStream> active_sse_;
+    bool sse_slot_ = false;
     bool shutting_down_ = false;
     bool in_request_ = false;
 
@@ -275,40 +276,51 @@ boost::asio::awaitable<std::shared_ptr<SseStream>> ResponseWriter::start_sse(Sse
         throw std::system_error(make_error_code(NetErrc::too_many_connections));
     }
 
-    impl_->sent = true;
-    impl_->chunked = true;
-    Headers headers;
-    headers.set("Content-Type", "text/event-stream; charset=utf-8");
-    headers.set("Cache-Control", "no-cache, no-transform");
-    headers.set("X-Accel-Buffering", "no");
-    co_await impl_->session->send_head(200, headers, true, true, 0, false);
+    try {
+        impl_->sent = true;
+        impl_->chunked = true;
+        Headers headers;
+        headers.set("Content-Type", "text/event-stream; charset=utf-8");
+        headers.set("Cache-Control", "no-cache, no-transform");
+        headers.set("X-Accel-Buffering", "no");
+        co_await impl_->session->send_head(200, headers, true, true, 0, false);
 
-    const auto session = impl_->session;
-    const std::weak_ptr<Session> weak_session = session;
-    SseStream::Transport transport{[weak_session](std::string_view frame) -> boost::asio::awaitable<void> {
-                                       const auto locked = weak_session.lock();
-                                       if (!locked) {
-                                           throw std::system_error(make_error_code(NetErrc::stream_closed));
-                                       }
-                                       co_await locked->write_chunk(frame);
-                                   },
-                                   [weak_session](std::string_view frame) -> boost::asio::awaitable<void> {
-                                       const auto locked = weak_session.lock();
-                                       if (!locked) {
-                                           throw std::system_error(make_error_code(NetErrc::stream_closed));
-                                       }
-                                       co_await locked->write_raw(frame);
-                                   },
-                                   [weak_session] {
-                                       if (const auto locked = weak_session.lock()) {
-                                           locked->force_close();
-                                       }
-                                   }};
-    auto stream = SseStream::create(session->server_->io, std::move(options), std::move(transport));
-    impl_->sse = stream;
-    impl_->session->set_active_sse(stream);
-    impl_->session->start_sse_watcher(stream);
-    co_return stream;
+        const auto session = impl_->session;
+        const std::weak_ptr<Session> weak_session = session;
+        SseStream::Transport transport{
+            .write = [weak_session](std::string_view frame) -> boost::asio::awaitable<void> {
+                const auto locked = weak_session.lock();
+                if (!locked) {
+                    throw std::system_error(make_error_code(NetErrc::stream_closed));
+                }
+                co_await locked->write_chunk(frame);
+            },
+            .raw_write = [weak_session](std::string_view frame) -> boost::asio::awaitable<void> {
+                const auto locked = weak_session.lock();
+                if (!locked) {
+                    throw std::system_error(make_error_code(NetErrc::stream_closed));
+                }
+                co_await locked->write_raw(frame);
+            },
+            .abort =
+                [weak_session] {
+                    if (const auto locked = weak_session.lock()) {
+                        locked->force_close();
+                    }
+                }};
+        auto stream = SseStream::create(session->server_->io, std::move(options), std::move(transport));
+        impl_->sse = stream;
+        impl_->session->set_active_sse(stream);
+        impl_->session->start_sse_watcher(stream);
+        co_return stream;
+    } catch (...) {
+        if (impl_->sse) {
+            impl_->sse->abort();
+            impl_->sse.reset();
+        }
+        impl_->session->end_sse();
+        throw;
+    }
 }
 
 void ResponseWriter::abort() { impl_->session->force_close(); }
@@ -692,24 +704,30 @@ void Session::force_close() {
     if (active_sse_) {
         active_sse_->abort();
     }
+    end_sse();
     boost::system::error_code ec;
     stream_.socket().shutdown(tcp::socket::shutdown_both, ec);
     stream_.socket().close(ec);
 }
 
 bool Session::begin_sse() {
-    if (server_->stats.active_streams >= server_->config.max_event_streams) {
+    if (sse_slot_ || server_->stats.active_streams >= server_->config.max_event_streams) {
         return false;
     }
     ++server_->stats.active_streams;
+    sse_slot_ = true;
     return true;
 }
 
 void Session::end_sse() {
+    if (!sse_slot_) {
+        return;
+    }
+    sse_slot_ = false;
+    active_sse_.reset();
     if (server_->stats.active_streams > 0) {
         --server_->stats.active_streams;
     }
-    active_sse_.reset();
 }
 
 void Session::set_active_sse(std::shared_ptr<SseStream> stream) { active_sse_ = std::move(stream); }

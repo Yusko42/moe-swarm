@@ -2,6 +2,7 @@
 
 #include <boost/asio/error.hpp>
 #include <boost/beast/core/error.hpp>
+#include <boost/beast/http/error.hpp>
 
 namespace swarm::net {
 namespace {
@@ -81,6 +82,23 @@ std::error_code from_boost(const boost::system::error_code& error) noexcept {
     }
     if (error == boost::asio::error::access_denied) {
         return make_error_code(NetErrc::permission_denied);
+    }
+    if (error == boost::beast::http::error::body_limit) {
+        return make_error_code(NetErrc::body_too_large);
+    }
+    if (error == boost::beast::http::error::header_limit ||
+        error == boost::beast::http::error::header_field_name_too_large) {
+        return make_error_code(NetErrc::header_too_large);
+    }
+    if (error == boost::beast::http::error::bad_line_ending || error == boost::beast::http::error::bad_method ||
+        error == boost::beast::http::error::bad_target || error == boost::beast::http::error::bad_version ||
+        error == boost::beast::http::error::bad_status || error == boost::beast::http::error::bad_reason ||
+        error == boost::beast::http::error::bad_field || error == boost::beast::http::error::bad_value ||
+        error == boost::beast::http::error::bad_content_length ||
+        error == boost::beast::http::error::bad_transfer_encoding || error == boost::beast::http::error::bad_chunk ||
+        error == boost::beast::http::error::bad_chunk_extension || error == boost::beast::http::error::bad_obs_fold ||
+        error == boost::beast::http::error::multiple_content_length) {
+        return make_error_code(NetErrc::malformed_message);
     }
     return {error.value(), std::system_category()};
 }

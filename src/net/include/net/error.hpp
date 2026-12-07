@@ -6,9 +6,10 @@
 
 namespace swarm::net {
 
-// Transport-level errors.
+// Transport-level errors. Values start at 1: std::error_code with value 0 is
+// always falsy, even for a custom category, so timeout must not be zero.
 enum class NetErrc : std::uint8_t {
-    timeout,
+    timeout = 1,
     closed,
     cancelled,
     resolve_failed,
@@ -27,6 +28,8 @@ enum class NetErrc : std::uint8_t {
     sse_too_large,
     backpressure_overflow,
 };
+
+static_assert(static_cast<int>(NetErrc::timeout) != 0);
 
 [[nodiscard]] std::error_code make_error_code(NetErrc error) noexcept;
 [[nodiscard]] const std::error_category& net_category() noexcept;

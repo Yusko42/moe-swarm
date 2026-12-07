@@ -31,8 +31,8 @@ struct ClientConfig {
 
 struct RequestOptions {
     ServiceClass service = ServiceClass::control;
-    std::chrono::milliseconds connect_timeout{1'000};
-    std::chrono::milliseconds response_timeout{2'000};
+    std::optional<std::chrono::milliseconds> connect_timeout;   // nullopt: ClientConfig::connect_timeout
+    std::optional<std::chrono::milliseconds> response_timeout;  // nullopt: ClientConfig::response_timeout
     bool keep_alive = true;
     boost::asio::cancellation_slot cancel;
 };

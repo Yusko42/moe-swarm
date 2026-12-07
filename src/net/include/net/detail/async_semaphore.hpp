@@ -5,6 +5,7 @@
 #include <boost/asio/redirect_error.hpp>
 #include <boost/asio/steady_timer.hpp>
 #include <boost/asio/use_awaitable.hpp>
+#include <chrono>
 #include <cstddef>
 #include <deque>
 #include <memory>
@@ -33,6 +34,7 @@ class AsyncSemaphore {
         }
 
         auto waiter = std::make_shared<Waiter>(io_);
+        waiter->timer.expires_at(std::chrono::steady_clock::time_point::max());
         waiters_.push_back(waiter);
         boost::system::error_code ec;
         co_await waiter->timer.async_wait(boost::asio::redirect_error(boost::asio::use_awaitable, ec));

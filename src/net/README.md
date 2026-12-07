@@ -66,16 +66,18 @@ asio::awaitable<ResponseStream> HttpClient::stream(const Endpoint&, const Reques
 - SSE-кадры проходят через одну очередь и одного писателя; пинг — комментарий `: ping` каждые 10 с (настраивается).
 - Обрыв клиента обнаруживается отдельным чтением сокета; вызывается `SseOptions::on_disconnect`.
 - Переполнение очереди SSE закрывает поток и вызывает `on_disconnect`.
+- Слот SSE освобождается ровно один раз на всех путях: нормальное закрытие, исключение обработчика, ошибка записи заголовков, обрыв и `stop()`.
 - `stop()` закрывает acceptor, ждёт завершения активных запросов не дольше `shutdown_drain` (2 с), затем закрывает сокеты.
 
 ### Поведение клиента
 
 - Пул соединений по `(host, port, ServiceClass)`, не более 4 активных и 2 idle на endpoint.
 - Отдельные классы обслуживания: `control` (CS6, keep-alive), `interactive` (EF), `bulk`.
-- `connect_timeout` — 1 с; `response_timeout` задаётся вызывающим.
+- `connect_timeout` и `response_timeout` берутся из `ClientConfig`, если `RequestOptions` не переопределяет их для конкретного запроса.
+- `request()` и `stream()` пропускают промежуточные ответы `1xx`; `101 Switching Protocols` завершается `NetErrc::unsupported_version`.
 - `ResponseStream` читает тело частями; `close()` аварийно закрывает соединение.
-- Отмена через `RequestOptions::cancel` (`asio::cancellation_slot`) возвращает `NetErrc::cancelled`.
-- Тайм-ауты и обрывы маппятся на `NetErrc` через `from_boost`.
+- Отмена через `RequestOptions::cancel` (`asio::cancellation_slot`) прерывает подключение, запись, ожидание заголовков и `ResponseStream::read_chunk()` с `NetErrc::cancelled`. Сигнал отмены должен жить, пока жив поток и его чтения.
+- Тайм-ауты и обрывы маппятся на `NetErrc` через `from_boost`; `http::error::body_limit`/`header_limit` дают `body_too_large`/`header_too_large`.
 - `probe_listen_port` проверяет занятость порта до `systemd-run`.
 
 ### Ошибки

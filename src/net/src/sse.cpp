@@ -267,11 +267,12 @@ bool SseParser::next(SseEvent& out, std::error_code& ec) {
         if (newline == std::string_view::npos) {
             return false;
         }
-        if (view[newline] == '\r' && newline + 1 == view.size()) {
-            return false;  // possible CRLF split across feeds
+        if (view[newline] == '\r' && newline + 1 == view.size() && newline > 0) {
+            return false;  // possible CRLF split across feeds after a non-empty line
         }
 
-        const std::size_t ending = view[newline] == '\r' && view[newline + 1] == '\n' ? 2 : 1;
+        const bool crlf = view[newline] == '\r' && newline + 1 < view.size() && view[newline + 1] == '\n';
+        const std::size_t ending = crlf ? 2 : 1;
         if (static_cast<types::Bytes>(newline) > limits_.max_line_bytes) {
             ec = make_error_code(NetErrc::sse_too_large);
             return false;

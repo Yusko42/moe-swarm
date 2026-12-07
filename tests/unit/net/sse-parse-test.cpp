@@ -202,4 +202,81 @@ TEST(SseParse, ResetClearsState) {
     EXPECT_EQ(event.data, "b");
 }
 
+TEST(SseParse, AcceptsDoubleCrTerminator) {
+    SseParser parser;
+    SseEvent event;
+    std::error_code ec;
+
+    ASSERT_FALSE(parser.feed("data: example\r\r"));
+    ASSERT_TRUE(parser.next(event, ec));
+    EXPECT_FALSE(ec);
+    EXPECT_EQ(event.data, "example");
+}
+
+TEST(SseParse, HandlesTwoEventsWithBareCr) {
+    SseParser parser;
+    SseEvent event;
+    std::error_code ec;
+
+    ASSERT_FALSE(parser.feed("data: a\r\rdata: b\r\r"));
+    ASSERT_TRUE(parser.next(event, ec));
+    EXPECT_EQ(event.data, "a");
+    ASSERT_TRUE(parser.next(event, ec));
+    EXPECT_EQ(event.data, "b");
+    EXPECT_FALSE(parser.next(event, ec));
+}
+
+TEST(SseParse, KeepsCrlfAcrossMultilineData) {
+    SseParser parser;
+    SseEvent event;
+    std::error_code ec;
+
+    ASSERT_FALSE(parser.feed("data: a\r"));
+    EXPECT_FALSE(parser.next(event, ec));
+    ASSERT_FALSE(parser.feed("\ndata: b\r\n\r\n"));
+    ASSERT_TRUE(parser.next(event, ec));
+    EXPECT_EQ(event.data, "a\nb");
+}
+
+TEST(SseParse, ByteByByteCrTerminators) {
+    const std::string text = "data: x\r\r";
+    SseParser parser;
+    SseEvent event;
+    std::error_code ec;
+    bool received = false;
+
+    for (const char ch : text) {
+        ASSERT_FALSE(parser.feed(std::string_view{&ch, 1}));
+        if (parser.next(event, ec)) {
+            received = true;
+        }
+    }
+
+    EXPECT_TRUE(received);
+    EXPECT_EQ(event.data, "x");
+    EXPECT_FALSE(ec);
+}
+
+TEST(SseParse, LoneCrIsIgnoredWithoutData) {
+    SseParser parser;
+    SseEvent event;
+    std::error_code ec;
+
+    ASSERT_FALSE(parser.feed("\r"));
+    EXPECT_FALSE(parser.next(event, ec));
+    EXPECT_FALSE(ec);
+}
+
+TEST(SseParse, KeepsSplitCrlfSupport) {
+    SseParser parser;
+    SseEvent event;
+    std::error_code ec;
+
+    ASSERT_FALSE(parser.feed("data: x\r"));
+    EXPECT_FALSE(parser.next(event, ec));
+    ASSERT_FALSE(parser.feed("\n\n"));
+    ASSERT_TRUE(parser.next(event, ec));
+    EXPECT_EQ(event.data, "x");
+}
+
 }  // namespace

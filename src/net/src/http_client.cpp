@@ -37,6 +37,42 @@ namespace beast = boost::beast;
 namespace http = beast::http;
 using tcp = asio::ip::tcp;
 
+struct EffectiveTimeouts {
+    std::chrono::milliseconds connect;
+    std::chrono::milliseconds response;
+};
+
+[[nodiscard]] EffectiveTimeouts resolve_timeouts(const ClientConfig& config, const RequestOptions& options) {
+    return {.connect = options.connect_timeout.value_or(config.connect_timeout),
+            .response = options.response_timeout.value_or(config.response_timeout)};
+}
+
+struct CancelState {
+    boost::asio::cancellation_signal signal;
+    bool cancelled = false;
+};
+
+[[nodiscard]] std::shared_ptr<CancelState> make_cancel_state(const RequestOptions& options) {
+    auto state = std::make_shared<CancelState>();
+    auto slot = options.cancel;
+    if (slot.is_connected()) {
+        const std::weak_ptr<CancelState> weak = state;
+        slot.assign([weak](boost::asio::cancellation_type type) {
+            if (const auto locked = weak.lock()) {
+                locked->cancelled = true;
+                locked->signal.emit(type);
+            }
+        });
+    }
+    return state;
+}
+
+void throw_if_cancelled(const std::shared_ptr<CancelState>& state) {
+    if (state->cancelled) {
+        throw std::system_error(make_error_code(NetErrc::cancelled));
+    }
+}
+
 struct Connection {
     explicit Connection(asio::io_context& io) : stream(io.get_executor()), idle_timer(io) {}
 
@@ -134,18 +170,55 @@ struct Connection {
     throw std::system_error(from_boost(ec), "net client");
 }
 
+// Reads response headers until a final (non-1xx) response arrives. Each interim
+// response needs a fresh parser; Beast treats a 1xx head as a complete message.
+template <class Body>
+[[nodiscard]] boost::asio::awaitable<std::shared_ptr<http::response_parser<Body>>> read_final_head(
+    beast::tcp_stream& stream, beast::flat_buffer& buffer, std::chrono::milliseconds timeout, std::uint64_t body_limit,
+    const std::shared_ptr<CancelState>& cancel) {
+    constexpr int kMaxInterimResponses = 8;
+    for (int attempt = 0; attempt < kMaxInterimResponses; ++attempt) {
+        throw_if_cancelled(cancel);
+
+        auto parser = std::make_shared<http::response_parser<Body>>();
+        parser->body_limit(body_limit);
+        stream.expires_after(timeout);
+
+        boost::system::error_code ec;
+        co_await http::async_read_header(
+            stream, buffer, *parser,
+            asio::bind_cancellation_slot(cancel->signal.slot(), asio::redirect_error(asio::use_awaitable, ec)));
+        if (ec) {
+            throw_net(ec);
+        }
+
+        const auto status = static_cast<std::uint16_t>(parser->get().result_int());
+        if (status == 101U) {
+            throw std::system_error(make_error_code(NetErrc::unsupported_version));
+        }
+        if (status >= 100U && status < 200U) {
+            continue;
+        }
+        co_return parser;
+    }
+    throw std::system_error(make_error_code(NetErrc::malformed_message));
+}
+
 }  // namespace
 
 struct HttpClient::Impl : std::enable_shared_from_this<HttpClient::Impl> {
     Impl(asio::io_context& io_context, ClientConfig client_config) : io(io_context), config(client_config) {}
 
-    boost::asio::awaitable<std::shared_ptr<Connection>> acquire(const Endpoint& endpoint,
-                                                                const RequestOptions& options);
-    boost::asio::awaitable<std::shared_ptr<Connection>> connect(const Endpoint& endpoint,
-                                                                const RequestOptions& options);
+    boost::asio::awaitable<std::shared_ptr<Connection>> acquire(const Endpoint& endpoint, const RequestOptions& options,
+                                                                const EffectiveTimeouts& timeouts,
+                                                                const std::shared_ptr<CancelState>& cancel);
+    boost::asio::awaitable<std::shared_ptr<Connection>> connect(const Endpoint& endpoint, const RequestOptions& options,
+                                                                std::chrono::milliseconds connect_timeout,
+                                                                const std::shared_ptr<CancelState>& cancel);
     boost::asio::awaitable<void> send_request(const std::shared_ptr<Connection>& connection,
                                               const http::request<http::string_body>& request,
-                                              const RequestOptions& options);
+                                              std::chrono::milliseconds response_timeout,
+                                              const std::shared_ptr<CancelState>& cancel);
 
     void release(const std::shared_ptr<Connection>& connection, bool reusable);
     void expire_idle(const std::shared_ptr<Connection>& connection);
@@ -164,8 +237,11 @@ struct HttpClient::Impl : std::enable_shared_from_this<HttpClient::Impl> {
 struct ResponseStream::Impl {
     // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
     Impl(std::shared_ptr<HttpClient::Impl> client_impl, std::shared_ptr<Connection> connection,
-         std::shared_ptr<http::response_parser<http::buffer_body>> parser)
-        : client(std::move(client_impl)), conn(std::move(connection)), response_parser(std::move(parser)) {
+         std::shared_ptr<http::response_parser<http::buffer_body>> parser, std::shared_ptr<CancelState> cancel_state)
+        : client(std::move(client_impl)),
+          conn(std::move(connection)),
+          response_parser(std::move(parser)),
+          cancel(std::move(cancel_state)) {
         head = make_head(response_parser->get());
     }
 
@@ -180,12 +256,16 @@ struct ResponseStream::Impl {
     std::shared_ptr<HttpClient::Impl> client;
     std::shared_ptr<Connection> conn;
     std::shared_ptr<http::response_parser<http::buffer_body>> response_parser;
+    std::shared_ptr<CancelState> cancel;
     Response head;
     bool done = false;
 };
 
-boost::asio::awaitable<std::shared_ptr<Connection>> HttpClient::Impl::connect(const Endpoint& endpoint,
-                                                                              const RequestOptions& options) {
+boost::asio::awaitable<std::shared_ptr<Connection>> HttpClient::Impl::connect(
+    const Endpoint& endpoint, const RequestOptions& options, std::chrono::milliseconds connect_timeout,
+    const std::shared_ptr<CancelState>& cancel) {
+    throw_if_cancelled(cancel);
+
     boost::system::error_code ec;
     const auto address = asio::ip::make_address(endpoint.host, ec);
     if (ec || !address.is_v4()) {
@@ -197,10 +277,10 @@ boost::asio::awaitable<std::shared_ptr<Connection>> HttpClient::Impl::connect(co
     connection->port = endpoint.port;
     connection->key = make_key(endpoint, options.service);
 
-    connection->stream.expires_after(options.connect_timeout);
+    connection->stream.expires_after(connect_timeout);
     const tcp::endpoint remote{address.to_v4(), endpoint.port};
     co_await connection->stream.async_connect(
-        remote, asio::bind_cancellation_slot(options.cancel, asio::redirect_error(asio::use_awaitable, ec)));
+        remote, asio::bind_cancellation_slot(cancel->signal.slot(), asio::redirect_error(asio::use_awaitable, ec)));
     if (ec) {
         throw_net(ec);
     }
@@ -211,11 +291,13 @@ boost::asio::awaitable<std::shared_ptr<Connection>> HttpClient::Impl::connect(co
     co_return connection;
 }
 
-boost::asio::awaitable<std::shared_ptr<Connection>> HttpClient::Impl::acquire(const Endpoint& endpoint,
-                                                                              const RequestOptions& options) {
+boost::asio::awaitable<std::shared_ptr<Connection>> HttpClient::Impl::acquire(
+    const Endpoint& endpoint, const RequestOptions& options, const EffectiveTimeouts& timeouts,
+    const std::shared_ptr<CancelState>& cancel) {
     if (closing) {
         throw std::system_error(make_error_code(NetErrc::cancelled));
     }
+    throw_if_cancelled(cancel);
 
     const auto key = make_key(endpoint, options.service);
     auto& semaphore = semaphores[key];
@@ -223,6 +305,10 @@ boost::asio::awaitable<std::shared_ptr<Connection>> HttpClient::Impl::acquire(co
         semaphore = std::make_shared<detail::AsyncSemaphore>(io, config.max_connections_per_endpoint);
     }
     if (!co_await semaphore->acquire()) {
+        throw std::system_error(make_error_code(NetErrc::cancelled));
+    }
+    if (cancel->cancelled) {
+        semaphore->release();
         throw std::system_error(make_error_code(NetErrc::cancelled));
     }
 
@@ -239,7 +325,7 @@ boost::asio::awaitable<std::shared_ptr<Connection>> HttpClient::Impl::acquire(co
     }
 
     try {
-        co_return co_await connect(endpoint, options);
+        co_return co_await connect(endpoint, options, timeouts.connect, cancel);
     } catch (...) {
         semaphore->release();
         throw;
@@ -249,12 +335,15 @@ boost::asio::awaitable<std::shared_ptr<Connection>> HttpClient::Impl::acquire(co
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 boost::asio::awaitable<void> HttpClient::Impl::send_request(const std::shared_ptr<Connection>& connection,
                                                             const http::request<http::string_body>& request,
-                                                            const RequestOptions& options) {
-    connection->stream.expires_after(options.response_timeout);
+                                                            std::chrono::milliseconds response_timeout,
+                                                            const std::shared_ptr<CancelState>& cancel) {
+    throw_if_cancelled(cancel);
+
+    connection->stream.expires_after(response_timeout);
     boost::system::error_code ec;
     co_await http::async_write(
         connection->stream, request,
-        asio::bind_cancellation_slot(options.cancel, asio::redirect_error(asio::use_awaitable, ec)));
+        asio::bind_cancellation_slot(cancel->signal.slot(), asio::redirect_error(asio::use_awaitable, ec)));
     if (ec) {
         throw_net(ec);
     }
@@ -354,6 +443,11 @@ boost::asio::awaitable<std::optional<std::string>> ResponseStream::read_chunk() 
     if (impl_->done) {
         co_return std::nullopt;
     }
+    if (impl_->cancel->cancelled) {
+        impl_->done = true;
+        impl_->client->release(impl_->conn, false);
+        throw std::system_error(make_error_code(NetErrc::cancelled));
+    }
     if (impl_->response_parser->is_done()) {
         impl_->done = true;
         impl_->client->release(impl_->conn, false);
@@ -367,8 +461,9 @@ boost::asio::awaitable<std::optional<std::string>> ResponseStream::read_chunk() 
         impl_->conn->stream.expires_after(impl_->client->config.idle_timeout);
 
         boost::system::error_code ec;
-        co_await http::async_read_some(impl_->conn->stream, impl_->conn->buffer, *impl_->response_parser,
-                                       asio::redirect_error(asio::use_awaitable, ec));
+        co_await http::async_read_some(
+            impl_->conn->stream, impl_->conn->buffer, *impl_->response_parser,
+            asio::bind_cancellation_slot(impl_->cancel->signal.slot(), asio::redirect_error(asio::use_awaitable, ec)));
 
         const auto produced = buffer.size() - impl_->response_parser->get().body().size;
         impl_->client->stats.bytes_read += produced;
@@ -377,6 +472,9 @@ boost::asio::awaitable<std::optional<std::string>> ResponseStream::read_chunk() 
             impl_->client->release(impl_->conn, false);
             if (ec == http::error::end_of_stream || ec == asio::error::eof) {
                 co_return std::nullopt;
+            }
+            if (impl_->cancel->cancelled) {
+                throw std::system_error(make_error_code(NetErrc::cancelled));
             }
             throw_net(ec);
         }
@@ -414,23 +512,26 @@ HttpClient::~HttpClient() noexcept {
 boost::asio::awaitable<Response> HttpClient::request(const Endpoint& endpoint, const Request& request,
                                                      const RequestOptions& options) {
     auto message = make_http_request(endpoint, request, options);
-    auto connection = co_await impl_->acquire(endpoint, options);
+    const auto timeouts = resolve_timeouts(impl_->config, options);
+    const auto cancel = make_cancel_state(options);
+    auto connection = co_await impl_->acquire(endpoint, options, timeouts, cancel);
     try {
-        co_await impl_->send_request(connection, message, options);
-        http::response_parser<http::string_body> parser;
-        parser.body_limit(impl_->config.max_body_bytes);
-        connection->stream.expires_after(options.response_timeout);
+        co_await impl_->send_request(connection, message, timeouts.response, cancel);
+        auto parser = co_await read_final_head<http::string_body>(
+            connection->stream, connection->buffer, timeouts.response, impl_->config.max_body_bytes, cancel);
+        throw_if_cancelled(cancel);
+        connection->stream.expires_after(timeouts.response);
         boost::system::error_code ec;
         co_await http::async_read(
-            connection->stream, connection->buffer, parser,
-            asio::bind_cancellation_slot(options.cancel, asio::redirect_error(asio::use_awaitable, ec)));
+            connection->stream, connection->buffer, *parser,
+            asio::bind_cancellation_slot(cancel->signal.slot(), asio::redirect_error(asio::use_awaitable, ec)));
         if (ec) {
             throw_net(ec);
         }
         ++impl_->stats.requests;
-        impl_->stats.bytes_read += parser.get().payload_size().value_or(0);
-        auto response = make_response(parser.get());
-        impl_->release(connection, parser.get().keep_alive() && options.keep_alive);
+        impl_->stats.bytes_read += parser->get().payload_size().value_or(0);
+        auto response = make_response(parser->get());
+        impl_->release(connection, parser->get().keep_alive() && options.keep_alive);
         co_return response;
     } catch (const std::system_error& error) {
         ++impl_->stats.failures;
@@ -449,21 +550,16 @@ boost::asio::awaitable<Response> HttpClient::request(const Endpoint& endpoint, c
 boost::asio::awaitable<ResponseStream> HttpClient::stream(const Endpoint& endpoint, const Request& request,
                                                           const RequestOptions& options) {
     auto message = make_http_request(endpoint, request, options);
-    auto connection = co_await impl_->acquire(endpoint, options);
+    const auto timeouts = resolve_timeouts(impl_->config, options);
+    const auto cancel = make_cancel_state(options);
+    auto connection = co_await impl_->acquire(endpoint, options, timeouts, cancel);
     try {
-        co_await impl_->send_request(connection, message, options);
-        auto parser = std::make_shared<http::response_parser<http::buffer_body>>();
-        parser->body_limit(std::numeric_limits<std::uint64_t>::max());
-        connection->stream.expires_after(options.response_timeout);
-        boost::system::error_code ec;
-        co_await http::async_read_header(
-            connection->stream, connection->buffer, *parser,
-            asio::bind_cancellation_slot(options.cancel, asio::redirect_error(asio::use_awaitable, ec)));
-        if (ec) {
-            throw_net(ec);
-        }
+        co_await impl_->send_request(connection, message, timeouts.response, cancel);
+        auto parser =
+            co_await read_final_head<http::buffer_body>(connection->stream, connection->buffer, timeouts.response,
+                                                        std::numeric_limits<std::uint64_t>::max(), cancel);
         ++impl_->stats.requests;
-        auto stream_impl = std::make_shared<ResponseStream::Impl>(impl_, connection, std::move(parser));
+        auto stream_impl = std::make_shared<ResponseStream::Impl>(impl_, connection, std::move(parser), cancel);
         co_return ResponseStream{std::move(stream_impl)};
     } catch (const std::system_error& error) {
         ++impl_->stats.failures;

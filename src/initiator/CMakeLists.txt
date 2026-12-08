@@ -10,6 +10,7 @@ set(INITIATOR_SOURCES
     create_command.cpp
     registry/node_registry.cpp
     http/http_server.cpp
+    loop/timer_service.cpp
 )
 
 if(NOT WIN32)

@@ -15,43 +15,26 @@ namespace swarm::initiator {
 // Schedules events on the EventLoop's io_context using std::chrono::steady_clock
 // (monotonic, immune to NTP). No worker thread, no mutex — schedule() and
 // cancel() must be called from the io thread (typically from the dispatcher).
+//
+// Lifetime: pending async_wait handlers may run on the io_context thread after
+// ~TimerService; they hold a weak_ptr to the internal state and return early if
+// the service is gone.
 class TimerService {
    public:
-    explicit TimerService(EventLoop& loop) : loop_(loop) {}
-    ~TimerService() = default;
+    explicit TimerService(EventLoop& loop);
+    ~TimerService();
 
     TimerService(const TimerService&) = delete;
     TimerService& operator=(const TimerService&) = delete;
     TimerService(TimerService&&) = delete;
     TimerService& operator=(TimerService&&) = delete;
 
-    std::uint64_t schedule(std::chrono::steady_clock::duration delay, Event event) {
-        const auto id = next_id_++;
-        auto timer = std::make_shared<boost::asio::steady_timer>(loop_.ioc(), delay);
-        timer->async_wait([this, id, e = std::move(event)](const boost::system::error_code& ec) mutable {
-            timers_.erase(id);
-            if (!ec) {
-                loop_.post(std::move(e));
-            }
-        });
-        timers_.emplace(id, std::move(timer));
-        return id;
-    }
-
-    bool cancel(std::uint64_t timer_id) {
-        const auto it = timers_.find(timer_id);
-        if (it == timers_.end()) {
-            return false;
-        }
-        it->second->cancel();
-        timers_.erase(it);
-        return true;
-    }
+    std::uint64_t schedule(std::chrono::steady_clock::duration delay, Event event);
+    bool cancel(std::uint64_t timer_id);
 
    private:
-    EventLoop& loop_;
-    std::unordered_map<std::uint64_t, std::shared_ptr<boost::asio::steady_timer>> timers_;
-    std::uint64_t next_id_ = 1;
+    struct Context;
+    std::shared_ptr<Context> ctx_;
 };
 
 }  // namespace swarm::initiator

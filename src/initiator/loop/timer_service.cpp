@@ -8,9 +8,12 @@ namespace swarm::initiator {
 
 struct TimerService::Context {
     explicit Context(EventLoop* l) : loop(l) {}
+    // NOLINTBEGIN(misc-non-private-member-variables-in-classes)
+    // Private implementation detail of TimerService
     EventLoop* loop;
     std::unordered_map<std::uint64_t, std::shared_ptr<boost::asio::steady_timer>> timers;
     std::uint64_t next_id = 1;
+    // NOLINTEND(misc-non-private-member-variables-in-classes)
 };
 
 TimerService::TimerService(EventLoop& loop) : ctx_(std::make_shared<Context>(&loop)) {}

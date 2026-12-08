@@ -4,8 +4,6 @@
 #include <chrono>
 #include <cstdint>
 #include <memory>
-#include <unordered_map>
-#include <utility>
 
 // #include "loop/event.hpp"
 #include "loop/event_loop.hpp"

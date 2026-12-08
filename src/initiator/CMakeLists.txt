@@ -21,11 +21,11 @@ endif()
 add_library(initiator STATIC ${INITIATOR_SOURCES})
 target_include_directories(initiator PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(initiator
-    PUBLIC swarm::types
-    PRIVATE CLI11::CLI11
+    PUBLIC  swarm::types
             Boost::boost                    # header-only
-            nlohmann_json::nlohmann_json
             Threads::Threads
+    PRIVATE CLI11::CLI11
+            nlohmann_json::nlohmann_json
 )
 
 if(NOT WIN32)

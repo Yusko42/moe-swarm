@@ -71,3 +71,14 @@ Testing/
 .vscode/
 .venv/
 CMakeUserPresets.json
+
+# Model weights
+/models
+*.gguf
+!/tests/unit/data/gguf/*.gguf
+
+# Frontend dependencies, output and browser test reports
+node_modules/
+dist/
+playwright-report/
+test-results/

@@ -14,7 +14,6 @@ set(INITIATOR_SOURCES
 )
 
 if(NOT WIN32)
-    find_package(httplib CONFIG REQUIRED)
     list(APPEND INITIATOR_SOURCES http/http_server.cpp)
 endif()
 
@@ -28,7 +27,4 @@ target_link_libraries(initiator
             nlohmann_json::nlohmann_json
 )
 
-if(NOT WIN32)
-    target_link_libraries(initiator PRIVATE httplib::httplib)
-endif()
 add_subdirectory(model_profile)

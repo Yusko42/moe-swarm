@@ -1,9 +1,9 @@
+#include "registry/states.hpp"
+
 #include <gtest/gtest.h>
 
 #include <array>
 #include <string_view>
-
-#include "registry/states.hpp"
 
 namespace swarm::initiator {
 namespace {
@@ -67,11 +67,8 @@ TEST(ModelState, ToStringCoversAllValues) {
 
 TEST(ModelState, ParseRoundTrips) {
     constexpr std::array states{
-        ModelState::NotStarted,
-        ModelState::Placing,
-        ModelState::Ready,
-        ModelState::Responding,
-        ModelState::WaitingRebuild,
+        ModelState::NotStarted, ModelState::Placing,        ModelState::Ready,
+        ModelState::Responding, ModelState::WaitingRebuild,
     };
     for (const auto state : states) {
         const auto parsed = parse_model_state(to_string(state));

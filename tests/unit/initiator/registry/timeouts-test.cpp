@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <optional>
@@ -33,13 +34,13 @@ TEST(NodeRegistryTimeout, EffectiveTimeout_UsesPhaseBaseAndRtt) {
         std::uint32_t rtt_us;
         milliseconds expected;
     };
-    const Case cases[]{
+    const auto cases = std::to_array<Case>({
         {"join base", Phase::Join, 0, milliseconds{3000}},
         {"join + 10 ms rtt", Phase::Join, 10'000, milliseconds{3000 + 3 * 10}},
         {"heartbeat base", Phase::Heartbeat, 0, milliseconds{1000}},
         {"rpc_start + 50 ms rtt", Phase::RpcStart, 50'000, milliseconds{5000 + 4 * 50}},
         {"model_load + 100 ms rtt", Phase::ModelLoad, 100'000, milliseconds{30000 + 4 * 100}},
-    };
+    });
 
     for (const auto& tc : cases) {
         SCOPED_TRACE(tc.name);

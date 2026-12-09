@@ -15,13 +15,11 @@ NodeRegistry::NodeRegistry(Clock clock) : clock_(std::move(clock)) {
 
 NodeRecord NodeRegistry::join(const std::string& agent_instance_id, const std::string& name,
                               std::uint64_t memory_limit_bytes, const std::string& rpc_host) {
-    return join(agent_instance_id, name, NodeRole::Neighbor, memory_limit_bytes, 0, rpc_host);
+    return join(agent_instance_id, name, NodeRole::Neighbor, MemoryBudget{memory_limit_bytes, 0}, rpc_host);
 }
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): limit and available are distinct memory budgets.
 NodeRecord NodeRegistry::join(const std::string& agent_instance_id, const std::string& name, NodeRole role,
-                              std::uint64_t memory_limit_bytes, std::uint64_t memory_available_bytes,
-                              const std::string& rpc_host) {
+                              MemoryBudget memory, const std::string& rpc_host) {
     std::lock_guard lock{mu_};
 
     if (const auto it = agent_to_node_.find(agent_instance_id); it != agent_to_node_.end()) {
@@ -38,8 +36,8 @@ NodeRecord NodeRegistry::join(const std::string& agent_instance_id, const std::s
     rec.name = name;
     rec.role = role;
     rec.rpc_host = rpc_host;
-    rec.memory_limit_bytes = memory_limit_bytes;
-    rec.memory_available_bytes = memory_available_bytes;
+    rec.memory_limit_bytes = memory.limit_bytes;
+    rec.memory_available_bytes = memory.available_bytes;
     rec.observed.last_seen = clock_();
 
     by_node_id_.emplace(rec.node_id, rec);
@@ -47,10 +45,9 @@ NodeRecord NodeRegistry::join(const std::string& agent_instance_id, const std::s
     return rec;
 }
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): limit and available are distinct memory budgets.
 NodeRecord NodeRegistry::register_initiator(const std::string& agent_instance_id, const std::string& name,
-                                            std::uint64_t memory_limit_bytes, std::uint64_t memory_available_bytes) {
-    return join(agent_instance_id, name, NodeRole::Initiator, memory_limit_bytes, memory_available_bytes, "");
+                                            MemoryBudget memory) {
+    return join(agent_instance_id, name, NodeRole::Initiator, memory, "");
 }
 
 std::optional<NodeRecord> NodeRegistry::find(const std::string& node_id) const {
@@ -81,7 +78,7 @@ bool NodeRegistry::set_desired(const std::string& node_id, DesiredState desired)
     if (it == by_node_id_.end()) {
         return false;
     }
-    it->second.desired = std::move(desired);
+    it->second.desired = desired;
     return true;
 }
 
@@ -93,7 +90,7 @@ ObserveResult NodeRegistry::observe(const std::string& node_id, ObservedState ob
     }
 
     NodeRecord& n = it->second;
-    n.observed = std::move(observed);
+    n.observed = observed;
     n.observed.last_seen = clock_();
 
     //  Exit is terminal for this node_id, Unavailable is not.
@@ -128,6 +125,34 @@ bool NodeRegistry::mark_unavailable(const std::string& node_id) {
     return true;
 }
 
+bool NodeRegistry::mark_verified(const std::string& node_id, LayerRange verified) {
+    std::lock_guard lock{mu_};
+    const auto it = by_node_id_.find(node_id);
+    if (it == by_node_id_.end()) {
+        return false;
+    }
+    it->second.verified_layers = verified;
+    return true;
+}
+
+bool NodeRegistry::placement_mismatch(const std::string& node_id) const {
+    std::lock_guard lock{mu_};
+    const auto it = by_node_id_.find(node_id);
+    if (it == by_node_id_.end()) {
+        return false;
+    }
+
+    const auto& rec = it->second;
+    if (!rec.desired.layers.has_value() || !rec.verified_layers.has_value()) {
+        return false;
+    }
+
+    const auto desired_count = rec.desired.layers->count();
+    const auto verified_count = rec.verified_layers->count();
+    const auto diff = desired_count > verified_count ? desired_count - verified_count : verified_count - desired_count;
+    return diff > kPlacementMismatchLayerThreshold;
+}
+
 void NodeRegistry::set_model_state(ModelState state) {
     std::lock_guard lock{mu_};
     model_state_ = state;
@@ -143,7 +168,7 @@ bool NodeRegistry::set_base_measurement(BaseMeasurement measurement) {
     if (base_measurement_.has_value()) {
         return false;
     }
-    base_measurement_ = std::move(measurement);
+    base_measurement_ = measurement;
     return true;
 }
 

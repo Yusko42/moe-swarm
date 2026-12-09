@@ -41,13 +41,13 @@ TEST(NodeRegistryObserve, Observe_ReportsVersionMismatch) {
         std::uint64_t observed;
         ObserveResult expected;
     };
-    constexpr Case cases[]{
+    constexpr auto cases = std::to_array<Case>({
         {"no deployment desired", kNoDeployment, 5, ObserveResult::Ok},
         {"no deployment desired, empty observed", kNoDeployment, kNoDeployment, ObserveResult::Ok},
         {"matching deployment", 2, 2, ObserveResult::Ok},
         {"observed older than desired", 2, 1, ObserveResult::VersionMismatch},
         {"observed empty while desired is set", 2, kNoDeployment, ObserveResult::VersionMismatch},
-    };
+    });
 
     for (const auto& tc : cases) {
         SCOPED_TRACE(tc.name);
@@ -72,12 +72,12 @@ TEST(NodeRegistryObserve, Observe_DerivesNodeState) {
         std::optional<LayerRange> layers;
         NodeState expected;
     };
-    const Case cases[]{
+    const auto cases = std::to_array<Case>({
         {"running with layers is in composition", RpcState::Running, LayerRange{0, 24}, NodeState::InComposition},
         {"running without layers is connected", RpcState::Running, std::nullopt, NodeState::Connected},
         {"running with empty layers is connected", RpcState::Running, LayerRange{5, 5}, NodeState::Connected},
         {"stopped is connected", RpcState::Stopped, std::nullopt, NodeState::Connected},
-    };
+    });
 
     for (const auto& tc : cases) {
         SCOPED_TRACE(tc.name);
@@ -119,10 +119,13 @@ TEST(NodeRegistryObserve, ModelState_DefaultAndRoundTrip) {
     NodeRegistry registry;
     EXPECT_EQ(registry.model_state(), ModelState::NotStarted);
 
-    constexpr ModelState states[]{
-        ModelState::Placing,        ModelState::Ready,      ModelState::Responding,
-        ModelState::WaitingRebuild, ModelState::NotStarted,
-    };
+    constexpr auto states = std::to_array<ModelState>({
+        ModelState::Placing,
+        ModelState::Ready,
+        ModelState::Responding,
+        ModelState::WaitingRebuild,
+        ModelState::NotStarted,
+    });
     for (const auto state : states) {
         registry.set_model_state(state);
         EXPECT_EQ(registry.model_state(), state);

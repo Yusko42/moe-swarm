@@ -75,6 +75,15 @@ struct NodeRecord {
     std::optional<LayerRange> verified_layers;
 };
 
+// A node whose verified layer count differs from the desired count by more
+// than this threshold is considered mis-placed. See FT-2 / autopilot contract.
+inline constexpr std::uint32_t kPlacementMismatchLayerThreshold = 1;
+
+struct MemoryBudget {
+    std::uint64_t limit_bytes = 0;
+    std::uint64_t available_bytes = 0;
+};
+
 class NodeRegistry {
    public:
     using Clock = std::function<std::chrono::steady_clock::time_point()>;
@@ -91,11 +100,9 @@ class NodeRegistry {
 
     NodeRecord join(const std::string& agent_instance_id, const std::string& name, std::uint64_t memory_limit_bytes,
                     const std::string& rpc_host);
-    NodeRecord join(const std::string& agent_instance_id, const std::string& name, NodeRole role,
-                    std::uint64_t memory_limit_bytes, std::uint64_t memory_available_bytes,
+    NodeRecord join(const std::string& agent_instance_id, const std::string& name, NodeRole role, MemoryBudget memory,
                     const std::string& rpc_host);
-    NodeRecord register_initiator(const std::string& agent_instance_id, const std::string& name,
-                                  std::uint64_t memory_limit_bytes, std::uint64_t memory_available_bytes);
+    NodeRecord register_initiator(const std::string& agent_instance_id, const std::string& name, MemoryBudget memory);
 
     std::optional<NodeRecord> find(const std::string& node_id) const;
 
@@ -110,6 +117,12 @@ class NodeRegistry {
 
     // Not terminal: a subsequent observe() with running RPC and layers recovers it.
     bool mark_unavailable(const std::string& node_id);
+
+    // Does not touch the observed state; it records what
+    // autopilot confirmed was loaded on the node.
+    bool mark_verified(const std::string& node_id, LayerRange verified);
+
+    [[nodiscard]] bool placement_mismatch(const std::string& node_id) const;
 
     // Swarm-wide model state (FT-2.2).
     void set_model_state(ModelState state);

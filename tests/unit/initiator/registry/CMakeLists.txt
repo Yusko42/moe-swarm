@@ -21,3 +21,9 @@ swarm_add_test(
         SOURCES timeouts-test.cpp
         LIBS initiator
 )
+
+swarm_add_test(
+        NAME registry-placement-test
+        SOURCES placement-test.cpp
+        LIBS initiator
+)

@@ -3,38 +3,160 @@
 ## Ответственность
 Узлы, лимиты (`--memory`), замеры, пары «желаемое/наблюдаемое» состояние, адаптивные тайм-ауты по фазам, разграничение версий. Хранит последние замеры недоступных узлов для `/status`, проверенные диапазоны слоёв, кэш базового замера на время жизни роя.
 
+# Модуль swarm::registry
+
+## Ответственность
+
+Узлы роя, лимиты памяти (`--memory`), замеры, пары
+«желаемое/наблюдаемое» состояние, адаптивные тайм-ауты по фазам,
+разграничение версий развёртывания. Хранит последние замеры недоступных
+узлов для `/status` (ФТ-2 п.4.2), проверенные диапазоны слоёв (сверка
+после загрузки модели) и кэш базового замера «Скорость одного ПК» (S1,
+режим RAM / RAM+SSD) на время жизни роя.
+
+Единственный источник истины о составе роя. Все публичные методы
+thread-safe (внутренний `std::mutex`); сам реестр не запускает процессов
+и не выполняет сетевых операций — только хранит и агрегирует.
+
 ## Контракт
 
 ### Заголовки
-- `src/initiator/<header>.hpp` - описание.
+
+- `registry/node_registry.hpp` — `NodeRegistry`, `NodeRecord`,
+  `MemoryBudget`, `timeouts::*`, `kPlacementMismatchLayerThreshold`.
+- `registry/states.hpp` — доменные типы: `NodeRole`, `NodeState`,
+  `ModelState`, `Phase`, `BaseMeasurementMode`, `ObserveResult`,
+  `LayerRange`, `Measurements`, `DesiredState`, `ObservedState`,
+  `BaseMeasurement`, `kNoDeployment`.
+- `registry/rpc_state.hpp` — `RpcState` (состояние RPC-процесса на узле).
 
 ### Типы
-| Тип       | Описание |
-|-----------|----------|
-| `<TypeA>` |          |
+
+| Тип | Описание |
+|---|---|
+| `NodeRole` | `Initiator` / `Neighbor`. FT-2.3, колонка «Роль» |
+| `NodeState` | `Connected` / `InComposition` / `Exit` / `Unavailable`. FT-2.3.1 |
+| `ModelState` | `NotStarted` / `Placing` / `Ready` / `Responding` / `WaitingRebuild`. FT-2.2, один на рой |
+| `Phase` | `Join` / `Heartbeat` / `RpcStart` / `ModelLoad` — фаза для адаптивного тайм-аута |
+| `BaseMeasurementMode` | `RamOnly` / `RamAndSsd` — режим базового замера «Скорости одного ПК» |
+| `RpcState` | `Stopped` / `Running` / `Failed` — состояние rpc-server на узле |
+| `ObserveResult` | `Ok` / `VersionMismatch` / `UnknownNode` — результат `observe()` |
+| `LayerRange` | Контигуозный диапазон слоёв `[first, end)`. Пуст, если `first >= end` |
+| `Measurements` | `rtt_us` (0 = не измерено) и `work_share` (nullopt = выводить из слоёв) |
+| `DesiredState` | `deployment_id` + `layers` — что autopilot/planner хочет видеть на узле |
+| `ObservedState` | `deployment_id` + `rpc_state` + `layers` + `measurements` + `last_seen` — что узел репортит |
+| `BaseMeasurement` | `mode` + `prompt_tps` + `gen_tps` + `captured_at` |
+| `MemoryBudget` | `limit_bytes` + `available_bytes` — лимит `--memory` и `MemAvailable` на момент подключения |
+| `NodeRecord` | Запись узла: identity (`node_id`/`agent_instance_id`/`name`/`role`), сеть (`rpc_host`/`rpc_port`), память, `state`, `desired`, `observed`, `verified_layers` |
+| `NodeRegistry` | Контейнер записей, единственный источник истины |
+| `timeouts::PhaseConfig` | `base` + `rtt_multiplier` + `cap` для одной фазы |
+
+Константы:
+
+- `kNoDeployment = 0` — sentinel отсутствия развёртывания.
+- `kPlacementMismatchLayerThreshold = 1` — порог расхождения числа слоёв
+  между `desired` и `verified` для `placement_mismatch()`.
 
 ### Функции
+
 ```cpp
-void function(Type param) // Описание
+// Создание. Clock — подменяемые монотонные часы (дефолт: steady_clock::now).
+explicit NodeRegistry(Clock clock = {});
+
+// Identity. join() идемпотентен по agent_instance_id: повторный вызов
+// возвращает существующую запись, не перетирая поля, и обновляет last_seen.
+NodeRecord join(const std::string& agent_instance_id, const std::string& name,
+                std::uint64_t memory_limit_bytes, const std::string& rpc_host);
+NodeRecord join(const std::string& agent_instance_id, const std::string& name,
+                NodeRole role, MemoryBudget memory, const std::string& rpc_host);
+NodeRecord register_initiator(const std::string& agent_instance_id,
+                              const std::string& name, MemoryBudget memory);
+
+// Чтение.
+std::optional<NodeRecord> find(const std::string& node_id) const;
+std::vector<NodeRecord> snapshot() const;  // отсортировано по node_id
+
+// Желаемое / наблюдаемое.
+bool set_desired(const std::string& node_id, DesiredState desired);
+ObserveResult observe(const std::string& node_id, ObservedState observed);
+
+// Явные переходы состояния.
+bool mark_exit(const std::string& node_id);         // терминально для node_id
+bool mark_unavailable(const std::string& node_id);  // восстанавливается observe()
+bool mark_verified(const std::string& node_id, LayerRange verified);
+
+// Производные запросы.
+bool placement_mismatch(const std::string& node_id) const;
+
+// Model state (один на рой).
+void set_model_state(ModelState state);
+ModelState model_state() const;
+
+// Кэш базового замера (S1). Первый вызов выигрывает, второй возвращает false.
+bool set_base_measurement(BaseMeasurement measurement);
+std::optional<BaseMeasurement> base_measurement() const;
+
+// Адаптивные тайм-ауты и stale.
+std::chrono::milliseconds effective_timeout(Phase phase,
+                                             const std::string& node_id) const;
+bool is_stale(const std::string& node_id,
+              std::chrono::steady_clock::time_point now) const;
+
+// Compat-shim для текущего httplib http_server.cpp (заменяется на observe()
+// в ветке миграции на swarm::net).
+bool update_rpc_state(const std::string& node_id, RpcState state,
+                      const std::string& deployment_id, int port);
 ```
 
+Формула тайм-аута: `effective_timeout(phase, node)` =
+`clamp(base[phase] + k[phase] * RTT, base[phase], cap[phase])`.
+Значения `base/k/cap` — в `timeouts::for_phase()`, без магических чисел
+в вызывающем коде.
+
 ### Ошибки
-| Код           | Когда возникает | Реакция |
-|---------------|-----------------|---------|
-| `<Exception>` |                 |         |
+
+Реестр не бросает исключений. Результат сообщается через:
+
+| Результат | Когда возникает | Реакция |
+|---|---|---|
+| `bool false` | Неизвестный `node_id` в `set_desired` / `mark_*` / `update_rpc_state` | Вызывающий отличает «нет такого узла» от «изменение не применено» |
+| `ObserveResult::UnknownNode` | `observe()` для неизвестного `node_id` | Запись не создаётся |
+| `ObserveResult::VersionMismatch` | `desired.deployment_id` задан и не совпадает с `observed.deployment_id` | Запись всё равно сохраняется; autopilot принимает решение |
+| `set_base_measurement() == false` | Базовый замер уже зафиксирован | Кэш не перезаписывается |
+
+Исключения из `std::from_chars` внутри `update_rpc_state` не выходят —
+малформед `deployment_id` трактуется как `false` без изменения записи.
 
 ### Зависимости
-| Зависимость    | Описание      |
-|----------------|---------------|
-| `swarm::types` | основные типы |
 
+| Зависимость | Описание |
+|---|---|
+| `registry/states.hpp` | доменные типы |
+| `registry/rpc_state.hpp` | `RpcState` |
 
 ### Инварианты
-- ...
-- ...
-- ...
+
+- `node_id` уникален и монотонно возрастает (`n1`, `n2`, …); `agent_instance_id` уникален, повторный `join`/`register_initiator` с тем же `agent_instance_id` возвращает существующую запись.
+- `snapshot()` возвращает записи, отсортированные по `node_id` (детерминированный порядок для тестов и `/status`).
+- `observed.last_seen` всегда пишется реестром (`join`/`observe`/`update_rpc_state`) по `clock_()`, а не берётся из аргумента `ObservedState`. Иначе дефолтное epoch делало бы любой узел сразу stale.
+- `NodeState::Exit` терминально для `node_id`: `observe()` его не перетирает. `NodeState::Unavailable` не терминально: следующий `observe()` с `rpc_state == Running` и непустыми `layers` возвращает `InComposition`.
+- `NodeState::InComposition` ⇔ `observed.rpc_state == Running && observed.layers` непустой.
+- `observe()` сохраняет запись даже при `VersionMismatch`; mismatch — сигнал вызывающему, а не отказ.
+- `placement_mismatch()` возвращает `false`, если хотя бы одна из сторон (`desired.layers`, `verified_layers`) не задана.
+- `is_stale(node_id, now)` для неизвестного `node_id` — `false` (отсутствие узла проверяется через `find()`).
+- `effective_timeout(phase, node)` для неизвестного `node_id` — `base` фазы.
+- `set_base_measurement()` — «первый выигрывает»; второй вызов не перезаписывает зафиксированный режим.
+- `swarm_id_` в текущей версии — константа `"s1"` (TODO: сделать уникальным на LAN).
+- Все публичные методы берут `std::lock_guard` на `mu_`; безопасно вызывать из любого потока.
 
 ### Тесты
-- `tests/<test type>/<test name>.cpp` - что проверяет
 
+- `tests/unit/initiator/registry/states-test.cpp` — round-trip `to_string`/`parse_*` для всех enum'ов; `LayerRange::empty`/`count`/`operator==`; дефолты `DesiredState`/`ObservedState`/`BaseMeasurement`.
+- `tests/unit/initiator/registry/node-registry-test.cpp` — идемпотентность `join` по `agent_instance_id`, `register_initiator` (роль `Initiator`, `memory_available_bytes`), `find` для известного/неизвестного `node_id`, `snapshot` сортирует по `node_id`, `update_rpc_state` возвращает «meaningful» только на переходе в running / новом `deployment_id` / новом порту, отклоняет неизвестный `node_id` и малформед `deployment_id`.
+- `tests/unit/initiator/registry/observe-test.cpp` — `observe()` для неизвестного `node_id` не создаёт запись; `VersionMismatch` сигналится, но запись сохраняется; вывод `NodeState` из `rpc_state`+`layers`; `Exit` терминален; `set_desired`/`mark_exit` возвращают `false` для неизвестного `node_id`; `model_state` default + round-trip; `set_base_measurement` — «первый выигрывает».
+- `tests/unit/initiator/registry/timeouts-test.cpp` — `effective_timeout` = `base + k*RTT` на нескольких фазах; клампится к `cap`; `observe` пишет `last_seen` по `clock_()`; `is_stale` на границе `== timeout` (не stale) и `> timeout` (stale); `mark_unavailable` восстанавливается через `observe`.
+- `tests/unit/initiator/registry/placement-test.cpp` — `mark_verified` пишет `verified_layers`; `placement_mismatch` для совпадения, расхождения на 1 (не mismatch), расхождения > 1 (mismatch), отсутствия `desired`/`verified`, неизвестного `node_id`.
 
+## Ссылки
+
+- ФТ-2 (#19305): команда `/status`, состав роя, состояния узла.

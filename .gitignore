@@ -75,3 +75,4 @@ CMakeUserPresets.json
 # Model weights
 /models
 *.gguf
+!/tests/unit/data/gguf/*.gguf

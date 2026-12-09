@@ -50,29 +50,35 @@ class NodeRegistry {
 
     [[nodiscard]] const std::string& swarm_id() const { return swarm_id_; }
 
-    // Backward-compatible overload: neighbor with unknown available memory.
-    // Prefer the role-aware overload for new code.
     NodeRecord join(const std::string& agent_instance_id, const std::string& name, std::uint64_t memory_limit_bytes,
                     const std::string& rpc_host);
-
-    // Role-aware overload.
     NodeRecord join(const std::string& agent_instance_id, const std::string& name, NodeRole role,
                     std::uint64_t memory_limit_bytes, std::uint64_t memory_available_bytes,
                     const std::string& rpc_host);
-
-    // Register the initiator node. Idempotent per agent_instance_id, like join().
     NodeRecord register_initiator(const std::string& agent_instance_id, const std::string& name,
                                   std::uint64_t memory_limit_bytes, std::uint64_t memory_available_bytes);
 
     std::optional<NodeRecord> find(const std::string& node_id) const;
 
-    // Snapshot of all registered nodes for /status (FT-2).
     [[nodiscard]] std::vector<NodeRecord> snapshot() const;
 
+    // Desired / observed reconciliation.
+    bool set_desired(const std::string& node_id, DesiredState desired);
+    ObserveResult observe(const std::string& node_id, ObservedState observed);
+
+    // Node explicitly leaving the swarm (FT-2.3.1 "Выход").
+    bool mark_exit(const std::string& node_id);
+
+    // Swarm-wide model state (FT-2.2).
+    void set_model_state(ModelState state);
+    [[nodiscard]] ModelState model_state() const;
+
+    // Base measurement cache ("Скорость одного ПК", S1). One-shot per swarm:
+    // the first call wins, subsequent calls return false and do not overwrite.
+    bool set_base_measurement(BaseMeasurement measurement);
+    [[nodiscard]] std::optional<BaseMeasurement> base_measurement() const;
+
     // Compatibility shim until http_server.cpp migrates to observe().
-    // Returns true when the update is "meaningful" for logs (running,
-    // new deployment_id or new port). An empty deployment_id string means
-    // "no deployment"; malformed text is rejected with a false return.
     bool update_rpc_state(const std::string& node_id, RpcState state, const std::string& deployment_id, int port);
 
    private:
@@ -81,6 +87,8 @@ class NodeRegistry {
     std::unordered_map<std::string, std::string> agent_to_node_;
     std::string swarm_id_ = "s1";
     int next_id_ = 1;
+    ModelState model_state_ = ModelState::NotStarted;
+    std::optional<BaseMeasurement> base_measurement_;
 };
 
 }  // namespace swarm::initiator

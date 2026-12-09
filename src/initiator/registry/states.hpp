@@ -222,4 +222,14 @@ struct BaseMeasurement {
     std::chrono::steady_clock::time_point captured_at{};
 };
 
+// Result of NodeRegistry::observe(). Ok when the observation was stored
+// and matches the desired deployment (or no deployment is desired).
+// VersionMismatch when the observation was stored but its deployment_id
+// differs from desired; the registry keeps the record as reported.
+enum class ObserveResult : std::uint8_t {
+    Ok,
+    VersionMismatch,
+    UnknownNode,
+};
+
 }  // namespace swarm::initiator

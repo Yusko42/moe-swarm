@@ -1,6 +1,8 @@
 #pragma once  // NOLINT(llvm-header-guard)
 
+#include <chrono>
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -11,6 +13,41 @@
 #include "registry/states.hpp"
 
 namespace swarm::initiator {
+
+// Adaptive phase timeouts: timeout(phase) = clamp(base + k * RTT, base, cap).
+namespace timeouts {
+
+struct PhaseConfig {
+    std::chrono::milliseconds base;
+    std::uint32_t rtt_multiplier;
+    std::chrono::milliseconds cap;
+};
+
+[[nodiscard]] constexpr PhaseConfig for_phase(Phase phase) {
+    switch (phase) {
+        case Phase::Join:
+            return {std::chrono::milliseconds{3000}, 3, std::chrono::milliseconds{15000}};
+        case Phase::Heartbeat:
+            return {std::chrono::milliseconds{1000}, 3, std::chrono::milliseconds{10000}};
+        case Phase::RpcStart:
+            return {std::chrono::milliseconds{5000}, 4, std::chrono::milliseconds{30000}};
+        case Phase::ModelLoad:
+            return {std::chrono::milliseconds{30000}, 4, std::chrono::milliseconds{300000}};
+    }
+    return {std::chrono::milliseconds{3000}, 3,
+            std::chrono::milliseconds{15000}};  // unreachable; silences -Wreturn-type
+}
+
+[[nodiscard]] constexpr std::chrono::milliseconds compute(PhaseConfig cfg, std::uint32_t rtt_us) {
+    auto timeout =
+        cfg.base + std::chrono::milliseconds{(static_cast<std::int64_t>(rtt_us) * cfg.rtt_multiplier) / 1000};
+    if (timeout > cfg.cap) {
+        timeout = cfg.cap;
+    }
+    return timeout;
+}
+
+}  // namespace timeouts
 
 struct NodeRecord {
     // identity
@@ -40,7 +77,9 @@ struct NodeRecord {
 
 class NodeRegistry {
    public:
-    NodeRegistry() = default;
+    using Clock = std::function<std::chrono::steady_clock::time_point()>;
+
+    explicit NodeRegistry(Clock clock = {});
     ~NodeRegistry() = default;
 
     NodeRegistry(const NodeRegistry&) = delete;
@@ -69,6 +108,9 @@ class NodeRegistry {
     // Node explicitly leaving the swarm (FT-2.3.1 "Выход").
     bool mark_exit(const std::string& node_id);
 
+    // Not terminal: a subsequent observe() with running RPC and layers recovers it.
+    bool mark_unavailable(const std::string& node_id);
+
     // Swarm-wide model state (FT-2.2).
     void set_model_state(ModelState state);
     [[nodiscard]] ModelState model_state() const;
@@ -77,6 +119,13 @@ class NodeRegistry {
     // the first call wins, subsequent calls return false and do not overwrite.
     bool set_base_measurement(BaseMeasurement measurement);
     [[nodiscard]] std::optional<BaseMeasurement> base_measurement() const;
+
+    // Adaptive timeout for a phase. Unknown node: returns the phase base.
+    [[nodiscard]] std::chrono::milliseconds effective_timeout(Phase phase, const std::string& node_id) const;
+
+    // Stale = last observation older than effective_timeout(Heartbeat, node_id).
+    // Unknown node: false (the caller should distinguish via find()).
+    [[nodiscard]] bool is_stale(const std::string& node_id, std::chrono::steady_clock::time_point now) const;
 
     // Compatibility shim until http_server.cpp migrates to observe().
     bool update_rpc_state(const std::string& node_id, RpcState state, const std::string& deployment_id, int port);
@@ -89,6 +138,7 @@ class NodeRegistry {
     int next_id_ = 1;
     ModelState model_state_ = ModelState::NotStarted;
     std::optional<BaseMeasurement> base_measurement_;
+    Clock clock_;
 };
 
 }  // namespace swarm::initiator

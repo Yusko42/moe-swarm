@@ -11,7 +11,13 @@ swarm_add_test(
 )
 
 swarm_add_test(
-        NAME node-registry-observe-test
-        SOURCES node-registry-observe-test.cpp
+        NAME registry-observe-test
+        SOURCES observe-test.cpp
+        LIBS initiator
+)
+
+swarm_add_test(
+        NAME registry-timeouts-test
+        SOURCES timeouts-test.cpp
         LIBS initiator
 )

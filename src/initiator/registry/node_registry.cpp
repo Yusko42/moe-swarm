@@ -1,9 +1,17 @@
 #include "node_registry.hpp"
 
+#include <algorithm>
 #include <charconv>
 #include <system_error>
+#include <utility>
 
 namespace swarm::initiator {
+
+NodeRegistry::NodeRegistry(Clock clock) : clock_(std::move(clock)) {
+    if (!clock_) {
+        clock_ = [] { return std::chrono::steady_clock::now(); };
+    }
+}
 
 NodeRecord NodeRegistry::join(const std::string& agent_instance_id, const std::string& name,
                               std::uint64_t memory_limit_bytes, const std::string& rpc_host) {
@@ -17,7 +25,11 @@ NodeRecord NodeRegistry::join(const std::string& agent_instance_id, const std::s
     std::lock_guard lock{mu_};
 
     if (const auto it = agent_to_node_.find(agent_instance_id); it != agent_to_node_.end()) {
-        return by_node_id_.at(it->second);
+        auto& existing = by_node_id_.at(it->second);
+        // A repeat join is evidence that the node is still alive; keep the
+        // original identity but refresh last_seen.
+        existing.observed.last_seen = clock_();
+        return existing;
     }
 
     NodeRecord rec;
@@ -28,6 +40,7 @@ NodeRecord NodeRegistry::join(const std::string& agent_instance_id, const std::s
     rec.rpc_host = rpc_host;
     rec.memory_limit_bytes = memory_limit_bytes;
     rec.memory_available_bytes = memory_available_bytes;
+    rec.observed.last_seen = clock_();
 
     by_node_id_.emplace(rec.node_id, rec);
     agent_to_node_.emplace(agent_instance_id, rec.node_id);
@@ -81,16 +94,15 @@ ObserveResult NodeRegistry::observe(const std::string& node_id, ObservedState ob
 
     NodeRecord& n = it->second;
     n.observed = std::move(observed);
+    n.observed.last_seen = clock_();
 
-    // Exit is terminal for this node_id.
+    //  Exit is terminal for this node_id, Unavailable is not.
     if (n.state != NodeState::Exit) {
         const bool serving =
             n.observed.rpc_state == RpcState::Running && n.observed.layers.has_value() && !n.observed.layers->empty();
         n.state = serving ? NodeState::InComposition : NodeState::Connected;
     }
 
-    // Signal a version mismatch to the caller, but always store the
-    // observation so /status can still show what the node reported.
     const bool version_mismatch =
         n.desired.deployment_id != kNoDeployment && n.observed.deployment_id != n.desired.deployment_id;
     return version_mismatch ? ObserveResult::VersionMismatch : ObserveResult::Ok;
@@ -103,6 +115,16 @@ bool NodeRegistry::mark_exit(const std::string& node_id) {
         return false;
     }
     it->second.state = NodeState::Exit;
+    return true;
+}
+
+bool NodeRegistry::mark_unavailable(const std::string& node_id) {
+    std::lock_guard lock{mu_};
+    const auto it = by_node_id_.find(node_id);
+    if (it == by_node_id_.end()) {
+        return false;
+    }
+    it->second.state = NodeState::Unavailable;
     return true;
 }
 
@@ -128,6 +150,27 @@ bool NodeRegistry::set_base_measurement(BaseMeasurement measurement) {
 std::optional<BaseMeasurement> NodeRegistry::base_measurement() const {
     std::lock_guard lock{mu_};
     return base_measurement_;
+}
+
+std::chrono::milliseconds NodeRegistry::effective_timeout(Phase phase, const std::string& node_id) const {
+    const auto cfg = timeouts::for_phase(phase);
+    std::lock_guard lock{mu_};
+    const auto it = by_node_id_.find(node_id);
+    if (it == by_node_id_.end()) {
+        return cfg.base;
+    }
+    return timeouts::compute(cfg, it->second.observed.measurements.rtt_us);
+}
+
+bool NodeRegistry::is_stale(const std::string& node_id, std::chrono::steady_clock::time_point now) const {
+    const auto cfg = timeouts::for_phase(Phase::Heartbeat);
+    std::lock_guard lock{mu_};
+    const auto it = by_node_id_.find(node_id);
+    if (it == by_node_id_.end()) {
+        return false;
+    }
+    const auto timeout = timeouts::compute(cfg, it->second.observed.measurements.rtt_us);
+    return (now - it->second.observed.last_seen) > timeout;
 }
 
 bool NodeRegistry::update_rpc_state(const std::string& node_id, RpcState state, const std::string& deployment_id,
@@ -156,6 +199,7 @@ bool NodeRegistry::update_rpc_state(const std::string& node_id, RpcState state, 
 
     n.observed.rpc_state = state;
     n.observed.deployment_id = parsed_deployment_id;
+    n.observed.last_seen = clock_();
     if (port != 0) {
         n.rpc_port = port;
     }

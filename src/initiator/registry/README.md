@@ -37,7 +37,7 @@ thread-safe (внутренний `std::mutex`); сам реестр не зап
 | `NodeRole` | `Initiator` / `Neighbor`. FT-2.3, колонка «Роль» |
 | `NodeState` | `Connected` / `InComposition` / `Exit` / `Unavailable`. FT-2.3.1 |
 | `ModelState` | `NotStarted` / `Placing` / `Ready` / `Responding` / `WaitingRebuild`. FT-2.2, один на рой |
-| `Phase` | `Join` / `Heartbeat` / `RpcStart` / `ModelLoad` — фаза для адаптивного тайм-аута |
+| `Phase` | `Join` / `Heartbeat` / `RpcStart` / `ModelLoad` — фаза для адаптивного тайм-аута `timeouts::for_phase` |
 | `BaseMeasurementMode` | `RamOnly` / `RamAndSsd` — режим базового замера «Скорости одного ПК» |
 | `RpcState` | `Stopped` / `Running` / `Failed` — состояние rpc-server на узле |
 | `ObserveResult` | `Ok` / `VersionMismatch` / `UnknownNode` — результат `observe()` |
@@ -47,6 +47,7 @@ thread-safe (внутренний `std::mutex`); сам реестр не зап
 | `ObservedState` | `deployment_id` + `rpc_state` + `layers` + `measurements` + `last_seen` — что узел репортит |
 | `BaseMeasurement` | `mode` + `prompt_tps` + `gen_tps` + `captured_at` |
 | `MemoryBudget` | `limit_bytes` + `available_bytes` — лимит `--memory` и `MemAvailable` на момент подключения |
+| `AvailabilityContext` | `Ready` / `Deploying` — контекст детекта потери соседа (§8). В готовности — 3 с, при развёртывании — 15 с |
 | `NodeRecord` | Запись узла: identity (`node_id`/`agent_instance_id`/`name`/`role`), сеть (`rpc_host`/`rpc_port`), память, `state`, `desired`, `observed`, `verified_layers` |
 | `NodeRegistry` | Контейнер записей, единственный источник истины |
 | `timeouts::PhaseConfig` | `base` + `rtt_multiplier` + `cap` для одной фазы |
@@ -96,11 +97,15 @@ ModelState model_state() const;
 bool set_base_measurement(BaseMeasurement measurement);
 std::optional<BaseMeasurement> base_measurement() const;
 
-// Адаптивные тайм-ауты и stale.
-std::chrono::milliseconds effective_timeout(Phase phase,
-                                             const std::string& node_id) const;
+// Тайм-ауты сети и детект потери.
+// timeouts::for_phase(Phase) — PhaseTimeout{ready, deploying} для
+//   сетевых операций с узлом (Join, Heartbeat, RpcStart, ModelLoad).
 bool is_stale(const std::string& node_id,
-              std::chrono::steady_clock::time_point now) const;
+              std::chrono::steady_clock::time_point now,
+              AvailabilityContext ctx = AvailabilityContext::Ready) const;
+// timeouts::for_availability(ctx) — порог потери соседа: 3000 мс в
+//   готовности, 15000 мс при развёртывании.
+std::chrono::milliseconds for_availability(AvailabilityContext ctx)
 
 // Compat-shim для текущего httplib http_server.cpp (заменяется на observe()
 // в ветке миграции на swarm::net).
@@ -143,7 +148,7 @@ bool update_rpc_state(const std::string& node_id, RpcState state,
 - `NodeState::InComposition` ⇔ `observed.rpc_state == Running && observed.layers` непустой.
 - `observe()` сохраняет запись даже при `VersionMismatch`; mismatch — сигнал вызывающему, а не отказ.
 - `placement_mismatch()` возвращает `false`, если хотя бы одна из сторон (`desired.layers`, `verified_layers`) не задана.
-- `is_stale(node_id, now)` для неизвестного `node_id` — `false` (отсутствие узла проверяется через `find()`).
+- `is_stale(node_id, now, ctx)` сравнивает `now - observed.last_seen` с `timeouts::for_availability(ctx)` (3000 мс `Ready`, 15000 мс `Deploying`). RTT не участвует: §8 архитектуры задаёт фиксированные значения по контексту. Для неизвестного `node_id` — `false`.
 - `effective_timeout(phase, node)` для неизвестного `node_id` — `base` фазы.
 - `set_base_measurement()` — «первый выигрывает»; второй вызов не перезаписывает зафиксированный режим.
 - `swarm_id_` в текущей версии — константа `"s1"` (TODO: сделать уникальным на LAN).
@@ -154,7 +159,7 @@ bool update_rpc_state(const std::string& node_id, RpcState state,
 - `tests/unit/initiator/registry/states-test.cpp` — round-trip `to_string`/`parse_*` для всех enum'ов; `LayerRange::empty`/`count`/`operator==`; дефолты `DesiredState`/`ObservedState`/`BaseMeasurement`.
 - `tests/unit/initiator/registry/node-registry-test.cpp` — идемпотентность `join` по `agent_instance_id`, `register_initiator` (роль `Initiator`, `memory_available_bytes`), `find` для известного/неизвестного `node_id`, `snapshot` сортирует по `node_id`, `update_rpc_state` возвращает «meaningful» только на переходе в running / новом `deployment_id` / новом порту, отклоняет неизвестный `node_id` и малформед `deployment_id`.
 - `tests/unit/initiator/registry/observe-test.cpp` — `observe()` для неизвестного `node_id` не создаёт запись; `VersionMismatch` сигналится, но запись сохраняется; вывод `NodeState` из `rpc_state`+`layers`; `Exit` терминален для `observe()` и `mark_unavailable()` (регресс `MarkUnavailable_DoesNotOverrideExit`: запоздавший таймер потери не воскрешает вышедший узел, последующий `observe()` с running+layers тоже); переход `Connected → Unavailable → InComposition` через `mark_unavailable` + `observe` (`MarkUnavailable_TransitionsConnectedToUnavailable`); `set_desired`/`mark_exit` возвращают `false` для неизвестного `node_id`; `model_state` default + round-trip; `set_base_measurement` — «первый выигрывает».
-- `tests/unit/initiator/registry/timeouts-test.cpp` — `effective_timeout` = `base + k*RTT` на нескольких фазах; клампится к `cap`; `observe` пишет `last_seen` по `clock_()`; `is_stale` на границе `== timeout` (не stale) и `> timeout` (stale); `mark_unavailable` восстанавливается через `observe`.
+- `tests/unit/initiator/registry/timeouts-test.cpp` — `timeouts::for_phase` возвращает значения из §5.1/§6.1/§8; `timeouts::for_availability` = 3000/15000 мс; `is_stale` на границах обоих контекстов (строго больше, не ≥); `unknown node` — не `stale`; `observe`/повторный `join` обновляют `last_seen`; `is_stale` не читает RTT.
 - `tests/unit/initiator/registry/placement-test.cpp` — `mark_verified` пишет `verified_layers`; `placement_mismatch` для совпадения, расхождения на 1 (не mismatch), расхождения > 1 (mismatch), отсутствия `desired`/`verified`, неизвестного `node_id`.
 
 ## Ссылки

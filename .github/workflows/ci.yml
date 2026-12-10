@@ -24,6 +24,7 @@ env:
   CCACHE_BASEDIR: ${{ github.workspace }}
   CCACHE_COMPILERCHECK: content
   CCACHE_MAXSIZE: 500M
+  TIDY_JOBS: 0
 
 jobs:
   build:
@@ -196,6 +197,13 @@ jobs:
 
       - name: Run clang-tidy
         run: |
+          # Parallelism: honour TIDY_JOBS if > 0, otherwise use all available CPUs.
+          jobs="${TIDY_JOBS:-0}"
+          if [[ "$jobs" -le 0 ]]; then
+            jobs="$(nproc)"
+          fi
+          echo "clang-tidy: $jobs parallel process(es)"
           git ls-files -z -- 'src/*.cpp' 'src/*.cc' 'src/*.cxx' \
             'tests/*.cpp' 'tests/*.cc' 'tests/*.cxx' \
-            | xargs -0 -r clang-tidy-14 -p build --warnings-as-errors='*'
+            | xargs -0 -r -P "$jobs" -n1 \
+                clang-tidy-14 -p build --warnings-as-errors='*'

@@ -86,8 +86,7 @@ HttpServer::HttpServer(EventLoop& loop, int port)
       server_(loop.ioc(),
               net::ServerConfig{
                   .bind = net::Endpoint{"0.0.0.0", static_cast<std::uint16_t>(port)},
-              }),
-      requested_port_(port) {
+              }) {
     // Capture the EventLoop pointer, not `this`: HttpServer may be destroyed
     // before all session coroutines drain (they abort on io_context::stop).
     server_.post(

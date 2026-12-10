@@ -31,7 +31,6 @@ class HttpServer {
    private:
     EventLoop& loop_;
     swarm::net::HttpServer server_;
-    int requested_port_;
     int bound_port_ = 0;
     std::string address_;
 };

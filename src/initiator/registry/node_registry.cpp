@@ -177,25 +177,14 @@ std::optional<BaseMeasurement> NodeRegistry::base_measurement() const {
     return base_measurement_;
 }
 
-std::chrono::milliseconds NodeRegistry::effective_timeout(Phase phase, const std::string& node_id) const {
-    const auto cfg = timeouts::for_phase(phase);
-    std::lock_guard lock{mu_};
-    const auto it = by_node_id_.find(node_id);
-    if (it == by_node_id_.end()) {
-        return cfg.base;
-    }
-    return timeouts::compute(cfg, it->second.observed.measurements.rtt_us);
-}
-
-bool NodeRegistry::is_stale(const std::string& node_id, std::chrono::steady_clock::time_point now) const {
-    const auto cfg = timeouts::for_phase(Phase::Heartbeat);
+bool NodeRegistry::is_stale(const std::string& node_id, std::chrono::steady_clock::time_point now,
+                            AvailabilityContext ctx) const {
     std::lock_guard lock{mu_};
     const auto it = by_node_id_.find(node_id);
     if (it == by_node_id_.end()) {
         return false;
     }
-    const auto timeout = timeouts::compute(cfg, it->second.observed.measurements.rtt_us);
-    return (now - it->second.observed.last_seen) > timeout;
+    return (now - it->second.observed.last_seen) > timeouts::for_availability(ctx);
 }
 
 bool NodeRegistry::update_rpc_state(const std::string& node_id, RpcState state, const std::string& deployment_id,

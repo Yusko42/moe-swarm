@@ -160,11 +160,11 @@ TEST(NodeRegistryObserve, MarkUnavailable_DoesNotOverrideExit) {
     const auto rec = registry.join("agent-1", "pc-1", 6 * kGib, "192.168.1.10");
     ASSERT_TRUE(registry.mark_exit(rec.node_id));
 
-    // A delayed loss timer should not resurrect the failed node.
+    // A delayed loss timer must not revive the exited node.
     EXPECT_FALSE(registry.mark_unavailable(rec.node_id));
     EXPECT_EQ(registry.find(rec.node_id)->state, NodeState::Exit);
 
-    // And the subsequent observe with running+layers should not resurrect either.
+    // A subsequent observe() with running+layers must not revive it either.
     registry.observe(rec.node_id, make_observed(RpcState::Running, LayerRange{0, 24}));
     EXPECT_EQ(registry.find(rec.node_id)->state, NodeState::Exit);
 }
@@ -177,7 +177,7 @@ TEST(NodeRegistryObserve, MarkUnavailable_TransitionsConnectedToUnavailable) {
     EXPECT_TRUE(registry.mark_unavailable(rec.node_id));
     EXPECT_EQ(registry.find(rec.node_id)->state, NodeState::Unavailable);
 
-    // Unavailable is not terminal: the next observe with running+layers
+    // Unavailable is not terminal: the next observe() with running+layers
     // returns the node to the composition.
     registry.observe(rec.node_id, make_observed(RpcState::Running, LayerRange{0, 24}));
     EXPECT_EQ(registry.find(rec.node_id)->state, NodeState::InComposition);

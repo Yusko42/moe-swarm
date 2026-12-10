@@ -123,6 +123,12 @@ enum class Phase : std::uint8_t {
     ModelLoad,
 };
 
+// For for_availability
+enum class AvailabilityContext : std::uint8_t {
+    Ready,
+    Deploying,
+};
+
 [[nodiscard]] constexpr std::string_view to_string(Phase phase) {
     switch (phase) {
         case Phase::Join:

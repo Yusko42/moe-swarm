@@ -4,7 +4,6 @@
 #include <chrono>
 #include <cstdint>
 #include <optional>
-#include <string>
 
 #include "registry/node_registry.hpp"
 
@@ -17,105 +16,98 @@ using std::chrono::steady_clock;
 
 constexpr std::uint64_t kGib = 1024ULL * 1024ULL * 1024ULL;
 
-ObservedState make_observed(RpcState rpc, std::optional<LayerRange> layers, std::uint32_t rtt_us) {
+ObservedState make_observed(RpcState rpc, std::optional<LayerRange> layers = std::nullopt) {
     ObservedState state;
     state.rpc_state = rpc;
     state.layers = layers;
-    state.measurements.rtt_us = rtt_us;
     return state;
 }
 
 steady_clock::time_point t0() { return steady_clock::time_point{seconds{100}}; }
 
-TEST(NodeRegistryTimeout, EffectiveTimeout_UsesPhaseBaseAndRtt) {
+TEST(NodeRegistryTimeout, ForPhase_ReturnsReadyAndDeployingValues) {
     struct Case {
-        const char* name;
         Phase phase;
-        std::uint32_t rtt_us;
-        milliseconds expected;
+        milliseconds ready;
+        milliseconds deploying;
     };
-    const auto cases = std::to_array<Case>({
-        {"join base", Phase::Join, 0, milliseconds{3000}},
-        {"join + 10 ms rtt", Phase::Join, 10'000, milliseconds{3000 + 3 * 10}},
-        {"heartbeat base", Phase::Heartbeat, 0, milliseconds{1000}},
-        {"rpc_start + 50 ms rtt", Phase::RpcStart, 50'000, milliseconds{5000 + 4 * 50}},
-        {"model_load + 100 ms rtt", Phase::ModelLoad, 100'000, milliseconds{30000 + 4 * 100}},
-    });
-
+    const std::array cases{
+        Case{Phase::Join, milliseconds{1000}, milliseconds{1000}},
+        Case{Phase::Heartbeat, milliseconds{2000}, milliseconds{5000}},
+        Case{Phase::RpcStart, milliseconds{15000}, milliseconds{15000}},
+        Case{Phase::ModelLoad, milliseconds{60000}, milliseconds{60000}},
+    };
     for (const auto& tc : cases) {
-        SCOPED_TRACE(tc.name);
-        NodeRegistry registry;
-        const auto rec = registry.join("agent-1", "pc-1", 6 * kGib, "192.168.1.10");
-        registry.observe(rec.node_id, make_observed(RpcState::Running, std::nullopt, tc.rtt_us));
-        EXPECT_EQ(registry.effective_timeout(tc.phase, rec.node_id), tc.expected);
+        const auto cfg = timeouts::for_phase(tc.phase);
+        EXPECT_EQ(cfg.ready, tc.ready) << to_string(tc.phase) << " ready";
+        EXPECT_EQ(cfg.deploying, tc.deploying) << to_string(tc.phase) << " deploying";
     }
-
-    NodeRegistry registry;
-    EXPECT_EQ(registry.effective_timeout(Phase::Join, "n999"), milliseconds{3000});
 }
 
-TEST(NodeRegistryTimeout, EffectiveTimeout_ClampsToCap) {
-    NodeRegistry registry;
-    const auto rec = registry.join("agent-1", "pc-1", 6 * kGib, "192.168.1.10");
-
-    // 10 s RTT would give 5000 + 4*10000 = 45 s, clamped to 30 s.
-    registry.observe(rec.node_id, make_observed(RpcState::Running, std::nullopt, 10'000'000));
-    EXPECT_EQ(registry.effective_timeout(Phase::RpcStart, rec.node_id), milliseconds{30000});
-
-    // 100 s RTT would give 3000 + 3*100000 = 303 s, clamped to 15 s.
-    registry.observe(rec.node_id, make_observed(RpcState::Running, std::nullopt, 100'000'000));
-    EXPECT_EQ(registry.effective_timeout(Phase::Join, rec.node_id), milliseconds{15000});
+TEST(NodeRegistryTimeout, ForAvailability_MatchesArchitectureSection8) {
+    EXPECT_EQ(timeouts::for_availability(AvailabilityContext::Ready), milliseconds{3000});
+    EXPECT_EQ(timeouts::for_availability(AvailabilityContext::Deploying), milliseconds{15000});
 }
 
-TEST(NodeRegistryTimeout, Observe_SetsLastSeenFromClock) {
+TEST(NodeRegistryTimeout, IsStale_ReadyContextBoundary) {
     auto now = t0();
     NodeRegistry registry{[&now] { return now; }};
     const auto rec = registry.join("agent-1", "pc-1", 6 * kGib, "192.168.1.10");
 
-    {
-        const auto found = registry.find(rec.node_id);
-        ASSERT_TRUE(found.has_value());
-        EXPECT_EQ(found->observed.last_seen, now);
-    }
+    // Threshold is 3000 ms. Strictly greater — stale; exactly 3000 — not stale.
+    EXPECT_FALSE(registry.is_stale(rec.node_id, now));
+    EXPECT_FALSE(registry.is_stale(rec.node_id, now + milliseconds{2999}));
+    EXPECT_FALSE(registry.is_stale(rec.node_id, now + milliseconds{3000}));
+    EXPECT_TRUE(registry.is_stale(rec.node_id, now + milliseconds{3001}));
+    EXPECT_TRUE(registry.is_stale(rec.node_id, now + seconds{10}));
+}
+
+TEST(NodeRegistryTimeout, IsStale_DeployingContextBoundary) {
+    auto now = t0();
+    NodeRegistry registry{[&now] { return now; }};
+    const auto rec = registry.join("agent-1", "pc-1", 6 * kGib, "192.168.1.10");
+
+    // 3000 ms during deployment is NOT a loss (unlike the ready context).
+    EXPECT_FALSE(registry.is_stale(rec.node_id, now + milliseconds{3000}, AvailabilityContext::Deploying));
+    EXPECT_FALSE(registry.is_stale(rec.node_id, now + milliseconds{14999}, AvailabilityContext::Deploying));
+    EXPECT_FALSE(registry.is_stale(rec.node_id, now + milliseconds{15000}, AvailabilityContext::Deploying));
+    EXPECT_TRUE(registry.is_stale(rec.node_id, now + milliseconds{15001}, AvailabilityContext::Deploying));
+}
+
+TEST(NodeRegistryTimeout, IsStale_UnknownNodeIsNotStale) {
+    NodeRegistry registry;
+    const auto now = t0();
+    EXPECT_FALSE(registry.is_stale("n999", now + seconds{60}));
+    EXPECT_FALSE(registry.is_stale("n999", now + seconds{60}, AvailabilityContext::Deploying));
+}
+
+TEST(NodeRegistryTimeout, Observe_RefreshesLastSeen) {
+    auto now = t0();
+    NodeRegistry registry{[&now] { return now; }};
+    const auto rec = registry.join("agent-1", "pc-1", 6 * kGib, "192.168.1.10");
+    ASSERT_EQ(registry.find(rec.node_id)->observed.last_seen, now);
 
     now += seconds{5};
-    registry.observe(rec.node_id, make_observed(RpcState::Running, std::nullopt, 0));
+    registry.observe(rec.node_id, make_observed(RpcState::Running, LayerRange{0, 24}));
 
-    {
-        const auto found = registry.find(rec.node_id);
-        ASSERT_TRUE(found.has_value());
-        EXPECT_EQ(found->observed.last_seen, now);
-    }
+    ASSERT_EQ(registry.find(rec.node_id)->observed.last_seen, now);
+    EXPECT_FALSE(registry.is_stale(rec.node_id, now + milliseconds{2000}));
+    EXPECT_TRUE(registry.is_stale(rec.node_id, now + milliseconds{4000}));
 }
 
-TEST(NodeRegistryTimeout, IsStale_ComparesLastSeenWithHeartbeatTimeout) {
+TEST(NodeRegistryTimeout, IsStale_DoesNotDependOnRtt) {
     auto now = t0();
     NodeRegistry registry{[&now] { return now; }};
     const auto rec = registry.join("agent-1", "pc-1", 6 * kGib, "192.168.1.10");
 
-    EXPECT_FALSE(registry.is_stale(rec.node_id, now));
-    EXPECT_FALSE(registry.is_stale(rec.node_id, now + milliseconds{500}));
-    EXPECT_FALSE(registry.is_stale(rec.node_id, now + milliseconds{1000}));  // == timeout, not >
-    EXPECT_TRUE(registry.is_stale(rec.node_id, now + milliseconds{1001}));
-    EXPECT_TRUE(registry.is_stale(rec.node_id, now + seconds{2}));
+    ObservedState observed;
+    observed.rpc_state = RpcState::Running;
+    observed.measurements.rtt_us = 500'000;  // 500 ms RTT
+    registry.observe(rec.node_id, observed);
 
-    EXPECT_FALSE(registry.is_stale("n999", now + seconds{60}));
-}
-
-TEST(NodeRegistryTimeout, MarkUnavailable_SetsStateAndObserveRecovers) {
-    NodeRegistry registry;
-    EXPECT_FALSE(registry.mark_unavailable("n999"));
-
-    const auto rec = registry.join("agent-1", "pc-1", 6 * kGib, "192.168.1.10");
-    registry.observe(rec.node_id, make_observed(RpcState::Running, LayerRange{0, 24}, 0));
-    ASSERT_EQ(registry.find(rec.node_id)->state, NodeState::InComposition);
-
-    EXPECT_TRUE(registry.mark_unavailable(rec.node_id));
-    EXPECT_EQ(registry.find(rec.node_id)->state, NodeState::Unavailable);
-
-    // Unavailable is not terminal: a subsequent observation recovers the node.
-    registry.observe(rec.node_id, make_observed(RpcState::Running, LayerRange{0, 24}, 0));
-    EXPECT_EQ(registry.find(rec.node_id)->state, NodeState::InComposition);
+    // Threshhold 3000 ms, not 3000 + k*RTT.
+    EXPECT_FALSE(registry.is_stale(rec.node_id, now + milliseconds{2999}));
+    EXPECT_TRUE(registry.is_stale(rec.node_id, now + milliseconds{3001}));
 }
 
 }  // namespace

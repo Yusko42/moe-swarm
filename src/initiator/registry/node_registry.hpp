@@ -17,34 +17,27 @@ namespace swarm::initiator {
 // Adaptive phase timeouts: timeout(phase) = clamp(base + k * RTT, base, cap).
 namespace timeouts {
 
-struct PhaseConfig {
-    std::chrono::milliseconds base;
-    std::uint32_t rtt_multiplier;
-    std::chrono::milliseconds cap;
+struct PhaseTimeout {
+    std::chrono::milliseconds ready;
+    std::chrono::milliseconds deploying;
 };
 
-[[nodiscard]] constexpr PhaseConfig for_phase(Phase phase) {
+[[nodiscard]] constexpr PhaseTimeout for_phase(Phase phase) {
     switch (phase) {
         case Phase::Join:
-            return {std::chrono::milliseconds{3000}, 3, std::chrono::milliseconds{15000}};
+            return {std::chrono::milliseconds{1000}, std::chrono::milliseconds{1000}};
         case Phase::Heartbeat:
-            return {std::chrono::milliseconds{1000}, 3, std::chrono::milliseconds{10000}};
+            return {std::chrono::milliseconds{2000}, std::chrono::milliseconds{5000}};
         case Phase::RpcStart:
-            return {std::chrono::milliseconds{5000}, 4, std::chrono::milliseconds{30000}};
+            return {std::chrono::milliseconds{15000}, std::chrono::milliseconds{15000}};
         case Phase::ModelLoad:
-            return {std::chrono::milliseconds{30000}, 4, std::chrono::milliseconds{300000}};
+            return {std::chrono::milliseconds{60000}, std::chrono::milliseconds{60000}};
     }
-    return {std::chrono::milliseconds{3000}, 3,
-            std::chrono::milliseconds{15000}};  // unreachable; silences -Wreturn-type
+    return {std::chrono::milliseconds{15000}, std::chrono::milliseconds{15000}};  // unreachable; silences -Wreturn-type
 }
 
-[[nodiscard]] constexpr std::chrono::milliseconds compute(PhaseConfig cfg, std::uint32_t rtt_us) {
-    auto timeout =
-        cfg.base + std::chrono::milliseconds{(static_cast<std::int64_t>(rtt_us) * cfg.rtt_multiplier) / 1000};
-    if (timeout > cfg.cap) {
-        timeout = cfg.cap;
-    }
-    return timeout;
+[[nodiscard]] constexpr std::chrono::milliseconds for_availability(AvailabilityContext ctx) {
+    return ctx == AvailabilityContext::Ready ? std::chrono::milliseconds{3000} : std::chrono::milliseconds{15000};
 }
 
 }  // namespace timeouts
@@ -133,12 +126,11 @@ class NodeRegistry {
     bool set_base_measurement(BaseMeasurement measurement);
     [[nodiscard]] std::optional<BaseMeasurement> base_measurement() const;
 
-    // Adaptive timeout for a phase. Unknown node: returns the phase base.
-    [[nodiscard]] std::chrono::milliseconds effective_timeout(Phase phase, const std::string& node_id) const;
-
-    // Stale = last observation older than effective_timeout(Heartbeat, node_id).
-    // Unknown node: false (the caller should distinguish via find()).
-    [[nodiscard]] bool is_stale(const std::string& node_id, std::chrono::steady_clock::time_point now) const;
+    // Stale = now - last_seen > for_availability(ctx). Unknown node: false
+    // (absence is detected via find()). The default context is Ready; during
+    // deployment / weight loading autopilot passes AvailabilityContext::Deploying.
+    [[nodiscard]] bool is_stale(const std::string& node_id, std::chrono::steady_clock::time_point now,
+                                AvailabilityContext ctx = AvailabilityContext::Ready) const;
 
     // Compatibility shim until http_server.cpp migrates to observe().
     bool update_rpc_state(const std::string& node_id, RpcState state, const std::string& deployment_id, int port);

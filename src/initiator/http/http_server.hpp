@@ -1,13 +1,16 @@
 #pragma once  // NOLINT(llvm-header-guard)
 
-#include <boost/asio/ip/tcp.hpp>
 #include <string>
 
 #include "loop/event_loop.hpp"
-#include "registry/node_registry.hpp"
+#include "net/http_server.hpp"
 
 namespace swarm::initiator {
 
+// Initiator's HTTP server. Thin wrapper over swarm::net::HttpServer that
+// registers the agent routes (/agent/v1/join, /agent/v1/heartbeat) and
+// dispatches request bodies through EventLoop so that state mutation stays
+// on the io thread (see loop/README.md).
 class HttpServer {
    public:
     HttpServer(EventLoop& loop, int port);
@@ -18,21 +21,16 @@ class HttpServer {
     HttpServer(HttpServer&&) = delete;
     HttpServer& operator=(HttpServer&&) = delete;
 
-    // Binds and starts async_accept. Returns false if the port is busy or
-    // bind/listen fails (ФТ-1 п.5.3).
+    // Binds, starts accept loop, caches LAN address. Returns false if the
+    // port is busy or bind fails (ФТ-1 п.5.3).
     bool bind();
 
-    [[nodiscard]] std::string address() const { return address_; }
+    [[nodiscard]] const std::string& address() const { return address_; }
     [[nodiscard]] int port() const { return bound_port_; }
 
    private:
-    class Session;
-
-    void do_accept();
-
     EventLoop& loop_;
-    boost::asio::ip::tcp::acceptor acceptor_;
-    int requested_port_;
+    swarm::net::HttpServer server_;
     int bound_port_ = 0;
     std::string address_;
 };

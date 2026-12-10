@@ -134,16 +134,16 @@ TEST_F(HttpServerTest, RepeatedPostsAreDispatchedEachTime) {
     EXPECT_EQ(join_count_.load(), 5);
 }
 
-TEST_F(HttpServerTest, GetOnJoinReturns404) {
+TEST_F(HttpServerTest, GetOnJoinReturns405) {
     const auto response = send(http::verb::get, "/agent/v1/join", "");
-    EXPECT_EQ(response.status, 404);
-    EXPECT_EQ(join_count_.load(), 0);  // loop not touched
+    EXPECT_EQ(response.status, 405);
+    EXPECT_EQ(join_count_.load(), 0);
 }
 
 TEST_F(HttpServerTest, UnknownPathReturns404) {
     const auto response = send(http::verb::post, "/unknown", "{}");
     EXPECT_EQ(response.status, 404);
-    EXPECT_NE(response.body.find("not_found"), std::string::npos);
+    EXPECT_NE(response.body.find("protocol_error"), std::string::npos);
 }
 
 TEST_F(HttpServerTest, SecondBindOnSamePortFails) {

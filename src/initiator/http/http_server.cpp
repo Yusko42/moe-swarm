@@ -83,10 +83,9 @@ boost::asio::awaitable<void> handle_heartbeat(EventLoop& loop, const net::Reques
 
 HttpServer::HttpServer(EventLoop& loop, int port)
     : loop_(loop),
-      server_(loop.ioc(),
-              net::ServerConfig{
-                  .bind = net::Endpoint{"0.0.0.0", static_cast<std::uint16_t>(port)},
-              }) {
+      server_(loop.ioc(), net::ServerConfig{
+                              .bind = net::Endpoint{"0.0.0.0", static_cast<std::uint16_t>(port)},
+                          }) {
     // Capture the EventLoop pointer, not `this`: HttpServer may be destroyed
     // before all session coroutines drain (they abort on io_context::stop).
     server_.post(

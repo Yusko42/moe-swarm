@@ -15,11 +15,11 @@ NodeRegistry::NodeRegistry(Clock clock) : clock_(std::move(clock)) {
 
 NodeRecord NodeRegistry::join(const std::string& agent_instance_id, const std::string& name,
                               std::uint64_t memory_limit_bytes, const std::string& rpc_host) {
-    return join(agent_instance_id, name, NodeRole::Neighbor, MemoryBudget{memory_limit_bytes, 0}, rpc_host);
+    return join(agent_instance_id, name, NodeRole::Neighbor, MemoryBudget{memory_limit_bytes, 0}, NodeCaps{}, rpc_host);
 }
 
 NodeRecord NodeRegistry::join(const std::string& agent_instance_id, const std::string& name, NodeRole role,
-                              MemoryBudget memory, const std::string& rpc_host) {
+                              MemoryBudget memory, NodeCaps caps, const std::string& rpc_host) {
     std::lock_guard lock{mu_};
 
     if (const auto it = agent_to_node_.find(agent_instance_id); it != agent_to_node_.end()) {
@@ -38,6 +38,7 @@ NodeRecord NodeRegistry::join(const std::string& agent_instance_id, const std::s
     rec.rpc_host = rpc_host;
     rec.memory_limit_bytes = memory.limit_bytes;
     rec.memory_available_bytes = memory.available_bytes;
+    rec.caps = caps;
     rec.observed.last_seen = clock_();
 
     by_node_id_.emplace(rec.node_id, rec);
@@ -46,8 +47,8 @@ NodeRecord NodeRegistry::join(const std::string& agent_instance_id, const std::s
 }
 
 NodeRecord NodeRegistry::register_initiator(const std::string& agent_instance_id, const std::string& name,
-                                            MemoryBudget memory) {
-    return join(agent_instance_id, name, NodeRole::Initiator, memory, "");
+                                            MemoryBudget memory, NodeCaps caps) {
+    return join(agent_instance_id, name, NodeRole::Initiator, memory, caps, "");
 }
 
 std::optional<NodeRecord> NodeRegistry::find(const std::string& node_id) const {
@@ -155,6 +156,18 @@ bool NodeRegistry::placement_mismatch(const std::string& node_id) const {
     const auto verified_count = rec.verified_layers->range.count();
     const auto diff = desired_count > verified_count ? desired_count - verified_count : verified_count - desired_count;
     return diff > kPlacementMismatchLayerThreshold;
+}
+
+std::optional<double> NodeRegistry::work_share(const std::string& node_id, std::uint32_t total_layers) const {
+    if (total_layers == 0) {
+        return std::nullopt;
+    }
+    std::lock_guard lock{mu_};
+    const auto it = by_node_id_.find(node_id);
+    if (it == by_node_id_.end() || !it->second.verified_layers.has_value()) {
+        return std::nullopt;
+    }
+    return static_cast<double>(it->second.verified_layers->range.count()) / static_cast<double>(total_layers);
 }
 
 void NodeRegistry::set_model_state(ModelState state) {

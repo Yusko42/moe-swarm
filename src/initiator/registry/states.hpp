@@ -211,11 +211,19 @@ struct VerifiedLayers {
     friend constexpr bool operator==(const VerifiedLayers&, const VerifiedLayers&) = default;
 };
 
-// Agent-reported measurements. rtt_us == 0 means "not measured".
-// work_share == nullopt means "derive from verified layers at display time".
+// Agent-reported measurements (architecture §7.4). Zero means "not measured".
+// The "work share" column of FT-2.3 is derived from verified_layers via
+// NodeRegistry::work_share(), not stored here.
 struct Measurements {
     std::uint32_t rtt_us = 0;
-    std::optional<double> work_share;
+    std::uint64_t bandwidth_bps = 0;
+    double cpu_score = 0.0;
+};
+
+// Static, reported at registration (§6.1 caps).
+struct NodeCaps {
+    unsigned int cores = 0;
+    std::uint64_t memory_bandwidth_bps = 0;
 };
 
 struct DesiredState {

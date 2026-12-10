@@ -31,8 +31,8 @@ TEST(NodeRegistry, JoinIsIdempotentByAgentInstanceId) {
 
 TEST(NodeRegistry, JoinRoleAwareOverloadSetsRoleAndAvailableMemory) {
     NodeRegistry registry;
-    const auto rec =
-        registry.join("agent-1", "pc-1", NodeRole::Neighbor, MemoryBudget{6 * kGib, 5 * kGib}, "192.168.1.10");
+    const auto rec = registry.join("agent-1", "pc-1", NodeRole::Neighbor, MemoryBudget{6 * kGib, 5 * kGib}, NodeCaps{},
+                                   "192.168.1.10");
     EXPECT_EQ(rec.role, NodeRole::Neighbor);
     EXPECT_EQ(rec.memory_limit_bytes, 6 * kGib);
     EXPECT_EQ(rec.memory_available_bytes, 5 * kGib);
@@ -47,7 +47,7 @@ TEST(NodeRegistry, DifferentAgentsGetDistinctNodeIds) {
 
 TEST(NodeRegistry, RegisterInitiatorSetsRole) {
     NodeRegistry registry;
-    const auto rec = registry.register_initiator("init-agent", "pc-0", MemoryBudget{6 * kGib, 5 * kGib});
+    const auto rec = registry.register_initiator("init-agent", "pc-0", MemoryBudget{6 * kGib, 5 * kGib}, NodeCaps{});
     EXPECT_EQ(rec.role, NodeRole::Initiator);
     EXPECT_EQ(rec.name, "pc-0");
     EXPECT_EQ(rec.memory_available_bytes, 5 * kGib);
@@ -55,14 +55,14 @@ TEST(NodeRegistry, RegisterInitiatorSetsRole) {
 
 TEST(NodeRegistry, RegisterInitiatorIsIdempotent) {
     NodeRegistry registry;
-    const auto first = registry.register_initiator("init-agent", "pc-0", MemoryBudget{6 * kGib, 5 * kGib});
-    const auto second = registry.register_initiator("init-agent", "pc-0", MemoryBudget{6 * kGib, 5 * kGib});
+    const auto first = registry.register_initiator("init-agent", "pc-0", MemoryBudget{6 * kGib, 5 * kGib}, NodeCaps{});
+    const auto second = registry.register_initiator("init-agent", "pc-0", MemoryBudget{6 * kGib, 5 * kGib}, NodeCaps{});
     EXPECT_EQ(first.node_id, second.node_id);
 }
 
 TEST(NodeRegistry, SnapshotReturnsAllNodes) {
     NodeRegistry registry;
-    registry.register_initiator("init-agent", "pc-0", MemoryBudget{6 * kGib, 5 * kGib});
+    registry.register_initiator("init-agent", "pc-0", MemoryBudget{6 * kGib, 5 * kGib}, NodeCaps{});
     registry.join("agent-1", "pc-1", 6 * kGib, "192.168.1.10");
     registry.join("agent-2", "pc-2", 6 * kGib, "192.168.1.11");
     const auto all = registry.snapshot();

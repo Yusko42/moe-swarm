@@ -156,13 +156,11 @@ TEST(DesiredState, DefaultIsNoDeploymentAndNoLayers) {
     EXPECT_FALSE(state.layers.has_value());
 }
 
-TEST(ObservedState, DefaultIsStoppedWithoutMeasurements) {
+TEST(ObservedState, DefaultIsStoppedWithoutLayers) {
     const ObservedState state;
     EXPECT_EQ(state.deployment_id, kNoDeployment);
     EXPECT_EQ(state.rpc_state, RpcState::Stopped);
     EXPECT_FALSE(state.layers.has_value());
-    EXPECT_EQ(state.measurements.rtt_us, 0U);
-    EXPECT_FALSE(state.measurements.work_share.has_value());
 }
 
 TEST(BaseMeasurement, DefaultIsRamOnlyAndZeroRates) {

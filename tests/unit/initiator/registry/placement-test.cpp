@@ -117,5 +117,39 @@ TEST(NodeRegistryPlacement, PlacementMismatch_IgnoresVerificationForOtherDeploym
     EXPECT_EQ(found->verified_layers->deployment_id, 1U);  // not overwritten
 }
 
+TEST(NodeRegistryPlacement, WorkShare_DerivedFromVerifiedLayers) {
+    NodeRegistry registry;
+    const auto rec = registry.join("agent-1", "pc-1", 6 * kGib, "192.168.1.10");
+
+    // No verification yet: no share.
+    EXPECT_FALSE(registry.work_share(rec.node_id, 48).has_value());
+
+    // Verified 24 of 48 layers: 0.5.
+    ASSERT_TRUE(registry.set_desired(rec.node_id, make_desired(1, LayerRange{0, 24})));
+    ASSERT_TRUE(registry.mark_verified(rec.node_id, 1, LayerRange{0, 24}));
+    const auto share = registry.work_share(rec.node_id, 48);
+    ASSERT_TRUE(share.has_value());
+    EXPECT_DOUBLE_EQ(*share, 0.5);
+
+    // Zero total layers is invalid input.
+    EXPECT_FALSE(registry.work_share(rec.node_id, 0).has_value());
+
+    // Unknown node: nullopt.
+    EXPECT_FALSE(registry.work_share("n999", 48).has_value());
+
+    // The share is based on verified_layers only; a deployment change does not
+    // invalidate it here (display decides whether it is still relevant).
+    ASSERT_TRUE(registry.set_desired(rec.node_id, make_desired(2, LayerRange{0, 12})));
+    const auto stale_share = registry.work_share(rec.node_id, 48);
+    ASSERT_TRUE(stale_share.has_value());
+    EXPECT_DOUBLE_EQ(*stale_share, 0.5);
+
+    // After re-verification for the new deployment: 12/48 = 0.25.
+    ASSERT_TRUE(registry.mark_verified(rec.node_id, 2, LayerRange{0, 12}));
+    const auto new_share = registry.work_share(rec.node_id, 48);
+    ASSERT_TRUE(new_share.has_value());
+    EXPECT_DOUBLE_EQ(*new_share, 0.25);
+}
+
 }  // namespace
 }  // namespace swarm::initiator

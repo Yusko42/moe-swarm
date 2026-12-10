@@ -57,6 +57,9 @@ struct NodeRecord {
     std::uint64_t memory_limit_bytes = 0;
     std::uint64_t memory_available_bytes = 0;
 
+    // hardware caps reported at registration
+    NodeCaps caps;
+
     // lifecycle
     NodeState state = NodeState::Connected;
 
@@ -96,8 +99,9 @@ class NodeRegistry {
     NodeRecord join(const std::string& agent_instance_id, const std::string& name, std::uint64_t memory_limit_bytes,
                     const std::string& rpc_host);
     NodeRecord join(const std::string& agent_instance_id, const std::string& name, NodeRole role, MemoryBudget memory,
-                    const std::string& rpc_host);
-    NodeRecord register_initiator(const std::string& agent_instance_id, const std::string& name, MemoryBudget memory);
+                    NodeCaps caps, const std::string& rpc_host);
+    NodeRecord register_initiator(const std::string& agent_instance_id, const std::string& name, MemoryBudget memory,
+                                  NodeCaps caps);
 
     std::optional<NodeRecord> find(const std::string& node_id) const;
 
@@ -118,6 +122,13 @@ class NodeRegistry {
     bool mark_verified(const std::string& node_id, std::uint64_t deployment_id, LayerRange verified);
 
     [[nodiscard]] bool placement_mismatch(const std::string& node_id) const;
+
+    // Derived work share for /status (FT-2.3): range.count() / total_layers.
+    // Returns nullopt for an unknown node, when total_layers
+    // is zero, or when no verified placement exists. Does not check
+    // deployment_id: the caller decides whether the value is relevant (e.g.
+    // for an unavailable node showing its last verified placement).
+    [[nodiscard]] std::optional<double> work_share(const std::string& node_id, std::uint32_t total_layers) const;
 
     // Swarm-wide model state (FT-2.2).
     void set_model_state(ModelState state);

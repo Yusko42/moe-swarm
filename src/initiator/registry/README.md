@@ -42,7 +42,8 @@ thread-safe (внутренний `std::mutex`); сам реестр не зап
 | `RpcState` | `Stopped` / `Running` / `Failed` — состояние rpc-server на узле |
 | `ObserveResult` | `Ok` / `VersionMismatch` / `UnknownNode` — результат `observe()` |
 | `LayerRange` | Контигуозный диапазон слоёв `[first, end)`. Пуст, если `first >= end` |
-| `Measurements` | `rtt_us` (0 = не измерено) и `work_share` (nullopt = выводить из слоёв) |
+| `Measurements` | `rtt_us` (мкс, 0 = не измерено), `bandwidth_bps` (байт/с, 0 = не измерено), `cpu_score` (безразмерная). Источник — §7.4, реестр не измеряет, только хранит |
+| `NodeCaps` | `cores`, `memory_bandwidth_bps` — статические характеристики железа, §6.1 caps; используются `planner` для прогноза §11 |
 | `DesiredState` | `deployment_id` + `layers` — что autopilot/planner хочет видеть на узле |
 | `ObservedState` | `deployment_id` + `rpc_state` + `layers` + `measurements` + `last_seen` — что узел репортит |
 | `BaseMeasurement` | `mode` + `prompt_tps` + `gen_tps` + `captured_at` |
@@ -67,12 +68,21 @@ explicit NodeRegistry(Clock clock = {});
 
 // Identity. join() идемпотентен по agent_instance_id: повторный вызов
 // возвращает существующую запись, не перетирая поля, и обновляет last_seen.
-NodeRecord join(const std::string& agent_instance_id, const std::string& name,
+// join и register_initiator принимают NodeCaps — характеристики железа,
+// репортируемые при регистрации (§6.1 caps).
+NodeRecord join(const std::string& agent_instance_id, const std::string& name, 
                 std::uint64_t memory_limit_bytes, const std::string& rpc_host);
-NodeRecord join(const std::string& agent_instance_id, const std::string& name,
-                NodeRole role, MemoryBudget memory, const std::string& rpc_host);
-NodeRecord register_initiator(const std::string& agent_instance_id,
-                              const std::string& name, MemoryBudget memory);
+NodeRecord join(const std::string& agent_instance_id, const std::string& name, NodeRole role, 
+                MemoryBudget memory, NodeCaps caps, const std::string& rpc_host);
+NodeRecord register_initiator(const std::string& agent_instance_id, const std::string& name, 
+                              MemoryBudget memory, NodeCaps caps);
+
+// work share для /status (FT-2.3): verified_layers->count() / total_layers. 
+// nullopt для неизвестного узла, при total_layers == 0
+// или без verified_layers. Не сверяет deployment_id — решение «показывать
+// или нет» на стороне отображения (например, для недоступного узла
+// показываем последнюю сверку, ФТ-2 п.4.2).
+std::optional<double> work_share(node_id, std::uint32_t total_layers) const;
 
 // Чтение.
 std::optional<NodeRecord> find(const std::string& node_id) const;
@@ -157,6 +167,7 @@ bool update_rpc_state(const std::string& node_id, RpcState state,
 - `set_base_measurement()` — «первый выигрывает»; второй вызов не перезаписывает зафиксированный режим.
 - `swarm_id_` в текущей версии — константа `"s1"` (TODO: сделать уникальным на LAN).
 - Все публичные методы берут `std::lock_guard` на `mu_`; безопасно вызывать из любого потока.
+- `work_share()` = `verified_layers->range.count() / total_layers`. Не хранится в `Measurements` (§7.4); `cpu.stat` — забота display/autopilot, не реестра.
 
 ### Тесты
 

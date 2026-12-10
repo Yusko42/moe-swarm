@@ -155,5 +155,33 @@ TEST(NodeRegistryObserve, BaseMeasurement_FirstWins) {
     EXPECT_DOUBLE_EQ(cached->gen_tps, 10.0);
 }
 
+TEST(NodeRegistryObserve, MarkUnavailable_DoesNotOverrideExit) {
+    NodeRegistry registry;
+    const auto rec = registry.join("agent-1", "pc-1", 6 * kGib, "192.168.1.10");
+    ASSERT_TRUE(registry.mark_exit(rec.node_id));
+
+    // A delayed loss timer should not resurrect the failed node.
+    EXPECT_FALSE(registry.mark_unavailable(rec.node_id));
+    EXPECT_EQ(registry.find(rec.node_id)->state, NodeState::Exit);
+
+    // And the subsequent observe with running+layers should not resurrect either.
+    registry.observe(rec.node_id, make_observed(RpcState::Running, LayerRange{0, 24}));
+    EXPECT_EQ(registry.find(rec.node_id)->state, NodeState::Exit);
+}
+
+TEST(NodeRegistryObserve, MarkUnavailable_TransitionsConnectedToUnavailable) {
+    NodeRegistry registry;
+    const auto rec = registry.join("agent-1", "pc-1", 6 * kGib, "192.168.1.10");
+    ASSERT_EQ(registry.find(rec.node_id)->state, NodeState::Connected);
+
+    EXPECT_TRUE(registry.mark_unavailable(rec.node_id));
+    EXPECT_EQ(registry.find(rec.node_id)->state, NodeState::Unavailable);
+
+    // Unavailable is not terminal: the next observe with running+layers
+    // returns the node to the composition.
+    registry.observe(rec.node_id, make_observed(RpcState::Running, LayerRange{0, 24}));
+    EXPECT_EQ(registry.find(rec.node_id)->state, NodeState::InComposition);
+}
+
 }  // namespace
 }  // namespace swarm::initiator

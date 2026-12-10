@@ -118,7 +118,7 @@ bool NodeRegistry::mark_exit(const std::string& node_id) {
 bool NodeRegistry::mark_unavailable(const std::string& node_id) {
     std::lock_guard lock{mu_};
     const auto it = by_node_id_.find(node_id);
-    if (it == by_node_id_.end()) {
+    if (it == by_node_id_.end() || it->second.state == NodeState::Exit) {
         return false;
     }
     it->second.state = NodeState::Unavailable;

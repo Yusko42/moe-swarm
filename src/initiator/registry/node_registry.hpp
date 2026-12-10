@@ -64,8 +64,10 @@ struct NodeRecord {
     DesiredState desired{};
     ObservedState observed{};
 
-    // verified by autopilot after deployment (nullopt = not yet verified)
-    std::optional<LayerRange> verified_layers;
+    // Placement verification recorded by autopilot for a specific deployment_id
+    // (nullopt = this deployment has not been verified yet). A value from an
+    // old deployment_id is not valid for a new one.
+    std::optional<VerifiedLayers> verified_layers;
 };
 
 // A node whose verified layer count differs from the desired count by more
@@ -111,9 +113,9 @@ class NodeRegistry {
     // Not terminal: a subsequent observe() with running RPC and layers recovers it.
     bool mark_unavailable(const std::string& node_id);
 
-    // Does not touch the observed state; it records what
-    // autopilot confirmed was loaded on the node.
-    bool mark_verified(const std::string& node_id, LayerRange verified);
+    // Does not touch observed. A repeat call with the same deployment_id
+    // updates the result (e.g. after a placement fix).
+    bool mark_verified(const std::string& node_id, std::uint64_t deployment_id, LayerRange verified);
 
     [[nodiscard]] bool placement_mismatch(const std::string& node_id) const;
 

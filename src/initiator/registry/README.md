@@ -49,6 +49,7 @@ thread-safe (внутренний `std::mutex`); сам реестр не зап
 | `MemoryBudget` | `limit_bytes` + `available_bytes` — лимит `--memory` и `MemAvailable` на момент подключения |
 | `AvailabilityContext` | `Ready` / `Deploying` — контекст детекта потери соседа (§8). В готовности — 3 с, при развёртывании — 15 с |
 | `NodeRecord` | Запись узла: identity (`node_id`/`agent_instance_id`/`name`/`role`), сеть (`rpc_host`/`rpc_port`), память, `state`, `desired`, `observed`, `verified_layers` |
+| `VerifiedLayers` | `deployment_id` + `range` — результат сверки autopilot'ом для конкретного развёртывания. Проверка от старого `deployment_id` недействительна для нового |
 | `NodeRegistry` | Контейнер записей, единственный источник истины |
 | `timeouts::PhaseConfig` | `base` + `rtt_multiplier` + `cap` для одной фазы |
 
@@ -84,7 +85,10 @@ ObserveResult observe(const std::string& node_id, ObservedState observed);
 // Явные переходы состояния.
 bool mark_exit(const std::string& node_id);         // терминально для node_id
 bool mark_unavailable(const std::string& node_id);  // восстанавливается observe()
-bool mark_verified(const std::string& node_id, LayerRange verified);
+// Записывает результат сверки раскладки для конкретного deployment_id.
+// Не трогает observed. Возвращает false для неизвестного node_id или
+// для узла в состоянии Exit (вышедший узел не сверяется с новым деплоем).
+bool mark_verified(const std::string& node_id, std::uint64_t deployment_id, LayerRange verified);
 
 // Производные запросы.
 bool placement_mismatch(const std::string& node_id) const;
@@ -147,7 +151,7 @@ bool update_rpc_state(const std::string& node_id, RpcState state,
 - `NodeState::Exit` терминально для node_id: ни observe(), ни mark_unavailable() его не перетирают. Возврат mark_unavailable() = false для вышедшего узла означает «операция не применена» (запоздавший таймер потери на узле, который уже покинул рой); loop должен это игнорировать. `NodeState::Unavailable` не терминально: следующий `observe()` с `rpc_state == Running` и непустыми `layers` возвращает `InComposition`.
 - `NodeState::InComposition` ⇔ `observed.rpc_state == Running && observed.layers` непустой.
 - `observe()` сохраняет запись даже при `VersionMismatch`; mismatch — сигнал вызывающему, а не отказ.
-- `placement_mismatch()` возвращает `false`, если хотя бы одна из сторон (`desired.layers`, `verified_layers`) не задана.
+- `placement_mismatch()` возвращает `false`, если хотя бы одна из сторон (`desired.layers`, `verified_layers`) не задана, **либо** `verified_layers->deployment_id != desired.deployment_id` (§5.1: проверка одного развёртывания недействительна для другого; после `set_desired` с новым `deployment_id` до `mark_verified` нового результата `placement_mismatch` не сигналит).
 - `is_stale(node_id, now, ctx)` сравнивает `now - observed.last_seen` с `timeouts::for_availability(ctx)` (3000 мс `Ready`, 15000 мс `Deploying`). RTT не участвует: §8 архитектуры задаёт фиксированные значения по контексту. Для неизвестного `node_id` — `false`.
 - `effective_timeout(phase, node)` для неизвестного `node_id` — `base` фазы.
 - `set_base_measurement()` — «первый выигрывает»; второй вызов не перезаписывает зафиксированный режим.
@@ -160,7 +164,7 @@ bool update_rpc_state(const std::string& node_id, RpcState state,
 - `tests/unit/initiator/registry/node-registry-test.cpp` — идемпотентность `join` по `agent_instance_id`, `register_initiator` (роль `Initiator`, `memory_available_bytes`), `find` для известного/неизвестного `node_id`, `snapshot` сортирует по `node_id`, `update_rpc_state` возвращает «meaningful» только на переходе в running / новом `deployment_id` / новом порту, отклоняет неизвестный `node_id` и малформед `deployment_id`.
 - `tests/unit/initiator/registry/observe-test.cpp` — `observe()` для неизвестного `node_id` не создаёт запись; `VersionMismatch` сигналится, но запись сохраняется; вывод `NodeState` из `rpc_state`+`layers`; `Exit` терминален для `observe()` и `mark_unavailable()` (регресс `MarkUnavailable_DoesNotOverrideExit`: запоздавший таймер потери не воскрешает вышедший узел, последующий `observe()` с running+layers тоже); переход `Connected → Unavailable → InComposition` через `mark_unavailable` + `observe` (`MarkUnavailable_TransitionsConnectedToUnavailable`); `set_desired`/`mark_exit` возвращают `false` для неизвестного `node_id`; `model_state` default + round-trip; `set_base_measurement` — «первый выигрывает».
 - `tests/unit/initiator/registry/timeouts-test.cpp` — `timeouts::for_phase` возвращает значения из §5.1/§6.1/§8; `timeouts::for_availability` = 3000/15000 мс; `is_stale` на границах обоих контекстов (строго больше, не ≥); `unknown node` — не `stale`; `observe`/повторный `join` обновляют `last_seen`; `is_stale` не читает RTT.
-- `tests/unit/initiator/registry/placement-test.cpp` — `mark_verified` пишет `verified_layers`; `placement_mismatch` для совпадения, расхождения на 1 (не mismatch), расхождения > 1 (mismatch), отсутствия `desired`/`verified`, неизвестного `node_id`.
+- `tests/unit/initiator/registry/placement-test.cpp` — `mark_verified` записывает `deployment_id` и `range`, отклоняет `Exit`-узлы; `placement_mismatch` для совпадения / расхождения на 1 (не mismatch) / расхождения > 1 (mismatch) / отсутствия `desired` или `verified` / неизвестного `node_id`; регресс `OldVerificationDoesNotApplyToNewDeployment` — после перестройки старая сверка не используется для нового `deployment_id`; `IgnoresVerificationForOtherDeployment` — сверка с чужим `deployment_id` не трактуется как совпадение и не перетирается.
 
 ## Ссылки
 

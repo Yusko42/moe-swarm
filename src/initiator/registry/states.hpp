@@ -200,6 +200,17 @@ struct LayerRange {
 // Sentinel value for DesiredState/ObservedState.deployment_id: no deployment.
 inline constexpr std::uint64_t kNoDeployment = 0;
 
+// Placement verification result recorded after model load (autopilot).
+// Bound to a deployment_id: a verification from one deployment is not valid
+// for another (§5.1: verification runs on every attempt, deployment_id is
+// incremented each time).
+struct VerifiedLayers {
+    std::uint64_t deployment_id = kNoDeployment;
+    LayerRange range;
+
+    friend constexpr bool operator==(const VerifiedLayers&, const VerifiedLayers&) = default;
+};
+
 // Agent-reported measurements. rtt_us == 0 means "not measured".
 // work_share == nullopt means "derive from verified layers at display time".
 struct Measurements {

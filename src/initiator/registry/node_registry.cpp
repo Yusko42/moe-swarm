@@ -125,13 +125,13 @@ bool NodeRegistry::mark_unavailable(const std::string& node_id) {
     return true;
 }
 
-bool NodeRegistry::mark_verified(const std::string& node_id, LayerRange verified) {
+bool NodeRegistry::mark_verified(const std::string& node_id, std::uint64_t deployment_id, LayerRange verified) {
     std::lock_guard lock{mu_};
     const auto it = by_node_id_.find(node_id);
-    if (it == by_node_id_.end()) {
+    if (it == by_node_id_.end() || it->second.state == NodeState::Exit) {
         return false;
     }
-    it->second.verified_layers = verified;
+    it->second.verified_layers = VerifiedLayers{.deployment_id = deployment_id, .range = verified};
     return true;
 }
 
@@ -146,9 +146,13 @@ bool NodeRegistry::placement_mismatch(const std::string& node_id) const {
     if (!rec.desired.layers.has_value() || !rec.verified_layers.has_value()) {
         return false;
     }
+    // Verification from old deployment_id is not valid for the new one (§5.1)
+    if (rec.verified_layers->deployment_id != rec.desired.deployment_id) {
+        return false;
+    }
 
     const auto desired_count = rec.desired.layers->count();
-    const auto verified_count = rec.verified_layers->count();
+    const auto verified_count = rec.verified_layers->range.count();
     const auto diff = desired_count > verified_count ? desired_count - verified_count : verified_count - desired_count;
     return diff > kPlacementMismatchLayerThreshold;
 }

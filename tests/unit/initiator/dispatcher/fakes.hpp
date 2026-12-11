@@ -92,6 +92,7 @@ class FakeGeneration : public GenerationHandle {
     std::function<void()> on_cancel;
 };
 
+// NOLINTNEXTLINE(bugprone-exception-escape): test aggregate intentionally owns nlohmann::json.
 struct FakeStart {
     GenerationRequest request;
     nlohmann::json payload;

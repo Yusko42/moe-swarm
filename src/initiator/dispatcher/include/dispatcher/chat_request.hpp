@@ -45,6 +45,7 @@ enum class ParseStatus : std::uint8_t {
     return {};
 }
 
+// NOLINTNEXTLINE(bugprone-exception-escape): nlohmann::json is intentionally stored by value.
 struct ChatRequest {
     types::RequestId id{};
     std::string id_text;
@@ -52,6 +53,7 @@ struct ChatRequest {
     nlohmann::json payload;
 };
 
+// NOLINTNEXTLINE(bugprone-exception-escape): aggregates ChatRequest by value.
 struct ParseResult {
     ParseStatus status = ParseStatus::Ok;
     ChatRequest request;

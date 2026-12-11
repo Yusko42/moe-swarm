@@ -15,3 +15,5 @@ swarm_add_test(
     SOURCES http_server-test.cpp
     LIBS    initiator
 )
+
+add_subdirectory(dispatcher)

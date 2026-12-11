@@ -38,7 +38,8 @@ TEST(DispatcherGenerationTest, StreamsStartedTokensAndDone) {
                                .output_tokens = 2,
                                .context_tokens = 14,
                                .predicted_tok_s = 4.0,
-                               .timings = std::nullopt, .generation_epoch = 0,
+                               .timings = std::nullopt,
+                               .generation_epoch = 0,
                            });
 
     ASSERT_EQ(sink->events.size(), 5U);
@@ -145,7 +146,8 @@ TEST(DispatcherGenerationTest, EngineErrorFreesSlot) {
                                 .code = types::ErrorCode::EngineCrashed,
                                 .message = "crash",
                                 .input_tokens = std::nullopt,
-                                .limit = std::nullopt, .generation_epoch = 0,
+                                .limit = std::nullopt,
+                                .generation_epoch = 0,
                             });
 
     ASSERT_EQ(sink->events.size(), 2U);

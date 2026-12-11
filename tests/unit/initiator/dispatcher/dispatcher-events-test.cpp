@@ -35,7 +35,8 @@ TEST(DispatcherEventsTest, AttachesAfterTerminalAndClosesExactlyOnce) {
                                .output_tokens = 1,
                                .context_tokens = 11,
                                .predicted_tok_s = 4.0,
-                               .timings = std::nullopt, .generation_epoch = 0,
+                               .timings = std::nullopt,
+                               .generation_epoch = 0,
                            });
 
     auto first = std::make_shared<RecordingSink>();
@@ -70,7 +71,8 @@ TEST(DispatcherEventsTest, SecondAttachWhileStreamIsOpenIsRejected) {
                                .output_tokens = 1,
                                .context_tokens = 11,
                                .predicted_tok_s = 4.0,
-                               .timings = std::nullopt, .generation_epoch = 0,
+                               .timings = std::nullopt,
+                               .generation_epoch = 0,
                            });
 
     auto third = std::make_shared<RecordingSink>();

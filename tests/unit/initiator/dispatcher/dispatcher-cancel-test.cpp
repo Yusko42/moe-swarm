@@ -67,7 +67,8 @@ TEST(DispatcherCancelTest, CancelsActiveRequestAndWaitsForEngine) {
                                .output_tokens = 1,
                                .context_tokens = 5,
                                .predicted_tok_s = 0.0,
-                               .timings = std::nullopt, .generation_epoch = 0,
+                               .timings = std::nullopt,
+                               .generation_epoch = 0,
                            });
     EXPECT_EQ(harness.dispatcher.snapshot().active, 0U);
     EXPECT_EQ(sink->events.size(), 3U);
@@ -161,7 +162,8 @@ TEST(DispatcherCancelTest, LateEngineCallbacksAfterCancelAreIgnored) {
                                 .code = types::ErrorCode::EngineCrashed,
                                 .message = "late",
                                 .input_tokens = std::nullopt,
-                                .limit = std::nullopt, .generation_epoch = 0,
+                                .limit = std::nullopt,
+                                .generation_epoch = 0,
                             });
 
     EXPECT_EQ(sink->events.size(), events_before);

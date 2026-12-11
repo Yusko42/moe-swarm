@@ -45,7 +45,8 @@ TEST(DispatcherRecoveryTest, DrainActiveWaitsForAnswerAndKeepsQueue) {
                                .output_tokens = 1,
                                .context_tokens = 11,
                                .predicted_tok_s = 4.0,
-                               .timings = std::nullopt, .generation_epoch = 0,
+                               .timings = std::nullopt,
+                               .generation_epoch = 0,
                            });
 
     EXPECT_TRUE(drained);
@@ -96,7 +97,8 @@ TEST(DispatcherRecoveryTest, RestartActiveRetriesWithOriginalPayload) {
                                .output_tokens = 1,
                                .context_tokens = 11,
                                .predicted_tok_s = 4.0,
-                               .timings = std::nullopt, .generation_epoch = 0,
+                               .timings = std::nullopt,
+                               .generation_epoch = 0,
                            });
 
     const auto names = [&sink] {
@@ -140,13 +142,13 @@ TEST(DispatcherRecoveryTest, StalePublicEngineDoneAfterResetIsIgnored) {
     ASSERT_EQ(harness.engine.starts.size(), 2U);
 
     harness.dispatcher.on_engine_done(submitted.request_id, GenerationDone{
-                                                               .reason = types::DoneReason::Eos,
-                                                               .output_tokens = 1,
-                                                               .context_tokens = 11,
-                                                               .predicted_tok_s = 4.0,
-                                                               .timings = std::nullopt,
-                                                               .generation_epoch = 1,
-                                                           });
+                                                                .reason = types::DoneReason::Eos,
+                                                                .output_tokens = 1,
+                                                                .context_tokens = 11,
+                                                                .predicted_tok_s = 4.0,
+                                                                .timings = std::nullopt,
+                                                                .generation_epoch = 1,
+                                                            });
 
     EXPECT_EQ(harness.dispatcher.snapshot().active, 1U);
     EXPECT_EQ(harness.engine.starts.size(), 2U);

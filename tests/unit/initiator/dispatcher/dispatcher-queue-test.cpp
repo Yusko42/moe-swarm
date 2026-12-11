@@ -57,7 +57,8 @@ TEST(DispatcherQueueTest, StartsNextAfterDone) {
                                .output_tokens = 5,
                                .context_tokens = 15,
                                .predicted_tok_s = 4.5,
-                               .timings = std::nullopt, .generation_epoch = 0,
+                               .timings = std::nullopt,
+                               .generation_epoch = 0,
                            });
 
     const auto snapshot = harness.dispatcher.snapshot();

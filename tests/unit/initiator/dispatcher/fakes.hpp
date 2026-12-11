@@ -136,7 +136,8 @@ class FakeEngineGateway : public EngineGateway {
             start.callbacks.on_started(EngineStartedInfo{
                 .request_id = start.request.request_id,
                 .input_tokens = input_tokens,
-                .deployment_id = deployment_id, .generation_epoch = 0,
+                .deployment_id = deployment_id,
+                .generation_epoch = 0,
             });
         }
     }

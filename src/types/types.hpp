@@ -70,15 +70,15 @@ template <typename Enum, std::size_t Size>
 }  // namespace detail
 
 // Only the string names below are part of the wire contract; enum ordinals are not serialized.
-enum class SwarmState { Idle, Deploying, Ready, Disbanding, Failed };
-enum class ModelState { NotStarted, Placing, Ready, Answering, RebuildPending };
-enum class DeployPhase { Baseline, Measure, Plan, RpcStart, LoadingWeights, Warmup, Verify };
-enum class NodeState { Joining, Measuring, Idle, Assigned, Leaving, Left, Lost, Rejected };
-enum class RpcState { Absent, Starting, Loading, Running, Stopping, Stopped, Failed };
-enum class Action { Noop, Measure, RpcRunning, RpcStopped, LeaveAllowed, Disband };
-enum class QueueReason { Busy, Placing, Rebuild };
-enum class DoneReason { Eos, ContextLimit, Stopped };
-enum class NoticeCode { RebuildPending, Rebuilding, WeightsTransfer, NodeLost, SwarmRebuilt };
+enum class SwarmState : std::uint8_t { Idle, Deploying, Ready, Disbanding, Failed };
+enum class ModelState : std::uint8_t { NotStarted, Placing, Ready, Answering, RebuildPending };
+enum class DeployPhase : std::uint8_t { Baseline, Measure, Plan, RpcStart, LoadingWeights, Warmup, Verify };
+enum class NodeState : std::uint8_t { Joining, Measuring, Idle, Assigned, Leaving, Left, Lost, Rejected };
+enum class RpcState : std::uint8_t { Absent, Starting, Loading, Running, Stopping, Stopped, Failed };
+enum class Action : std::uint8_t { Noop, Measure, RpcRunning, RpcStopped, LeaveAllowed, Disband };
+enum class QueueReason : std::uint8_t { Busy, Placing, Rebuild };
+enum class DoneReason : std::uint8_t { Eos, ContextLimit, Stopped };
+enum class NoticeCode : std::uint8_t { RebuildPending, Rebuilding, WeightsTransfer, NodeLost, SwarmRebuilt };
 
 namespace detail {
 
@@ -215,7 +215,7 @@ inline constexpr std::array<std::pair<NoticeCode, std::string_view>, 5> kNoticeC
 }
 
 // Error codes shared by protocol participants.
-enum class ErrorCode {
+enum class ErrorCode : std::uint8_t {
     TooLong,
     QueueFull,
     ModelNotStarted,

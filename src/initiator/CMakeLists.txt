@@ -3,6 +3,8 @@ find_package(nlohmann_json CONFIG REQUIRED)
 find_package(Boost REQUIRED)
 find_package(Threads REQUIRED)
 
+add_subdirectory(dispatcher)
+
 add_library(initiator STATIC
     create_options.cpp
     create_command.cpp
@@ -15,6 +17,7 @@ target_link_libraries(initiator
     PUBLIC
         swarm::types
         swarm::net
+        swarm::dispatcher
         Boost::boost
         Threads::Threads
     PRIVATE

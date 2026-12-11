@@ -75,3 +75,7 @@ CMakeUserPresets.json
 # Model weights
 /models
 *.gguf
+
+# Frontend files
+/dist/
+/web/dist/

@@ -1,7 +1,10 @@
 #include "create_command.hpp"
 
+#ifndef _WIN32
 #include "http/http_server.hpp"
+#include "loop/event_loop.hpp"
 #include "registry/node_registry.hpp"
+#endif
 
 #ifdef _WIN32
 #include <windows.h>
@@ -13,6 +16,7 @@
 #include <CLI/CLI.hpp>
 #include <cstdlib>
 #include <iostream>
+#include <nlohmann/json.hpp>
 #include <stdexcept>
 
 #include "create_options.hpp"
@@ -47,6 +51,60 @@ std::uint64_t available_ram_bytes() {
     throw std::runtime_error("Не удалось определить объём доступной оперативной памяти");
 }
 
+EventLoop::Dispatcher make_dispatcher(NodeRegistry& registry) {
+    return [&registry](const Event& event) {
+        if (const auto* req = std::get_if<HttpJoinRequest>(&event)) {
+            HttpResponse resp;
+            const auto body = nlohmann::json::parse(req->body, nullptr, false);
+            if (body.is_discarded() || !body.is_object()) {
+                resp.status = 400;
+                resp.body = R"({"error":{"code":"bad_json"}})";
+            } else {
+                const auto agent_instance_id = body.value("agent_instance_id", "");
+                const auto name = body.value("name", "");
+                const auto rpc_host = body.value("rpc_host", "");
+                const auto memory = body.value("memory_limit_bytes", 0ULL);
+                if (agent_instance_id.empty() || name.empty()) {
+                    resp.status = 400;
+                    resp.body = R"({"error":{"code":"missing_fields"}})";
+                } else {
+                    const auto rec = registry.join(agent_instance_id, name, memory, rpc_host);
+                    const auto gib = rec.memory_limit_bytes / (1024ULL * 1024ULL * 1024ULL);
+                    std::cout << "Подключился узел " << rec.name << ": " << gib << " ГБ" << std::endl;
+                    nlohmann::json reply{{"swarm_id", registry.swarm_id()},
+                                         {"node_id", rec.node_id},
+                                         {"heartbeat_interval_ms", 1000},
+                                         {"node_timeout_ms", 3000},
+                                         {"model_state", "idle"}};
+                    resp.body = reply.dump();
+                }
+            }
+            req->reply(std::move(resp));
+        } else if (const auto* req = std::get_if<HttpHeartbeatRequest>(&event)) {
+            HttpResponse resp;
+            const auto body = nlohmann::json::parse(req->body, nullptr, false);
+            if (body.is_discarded() || !body.is_object()) {
+                resp.status = 400;
+                resp.body = R"({"error":{"code":"bad_json"}})";
+            } else {
+                const auto node_id = body.value("node_id", "");
+                if (node_id.empty()) {
+                    resp.status = 400;
+                    resp.body = R"({"error":{"code":"missing_node_id"}})";
+                } else if (!registry.find(node_id).has_value()) {
+                    resp.status = 404;
+                    resp.body = R"({"error":{"code":"unknown_node"}})";
+                } else {
+                    nlohmann::json reply{
+                        {"node_state", "connected"}, {"model_state", "idle"}, {"commands", nlohmann::json::array()}};
+                    resp.body = reply.dump();
+                }
+            }
+            req->reply(std::move(resp));
+        }
+    };
+}
+
 }  // namespace
 
 CLI::App& add_create_command(CLI::App& app, CreateCliArguments& args) {
@@ -68,6 +126,7 @@ int run_create(const CreateCliArguments& args) {
     }
 
     const auto& options = std::get<CreateOptions>(result);
+    (void)options;
 
 #ifndef NDEBUG
     std::clog << "Файл модели: " << args.model << '\n';
@@ -75,16 +134,22 @@ int run_create(const CreateCliArguments& args) {
     std::clog << "Порт: " << options.port << '\n';
 #endif
 
+#ifdef _WIN32
+    std::cerr << "Режим create пока недоступен на Windows: HTTP-сервер инициатора реализован только для Linux\n";
+    return EXIT_FAILURE;
+#else
     swarm::initiator::NodeRegistry registry;
-    swarm::initiator::HttpServer server{registry, options.port};
+    EventLoop loop{make_dispatcher(registry)};
+    HttpServer server{loop, options.port};
     if (!server.bind()) {
         std::cerr << "Порт " << options.port << " занят. Укажите другой параметром --port\n";
         return EXIT_FAILURE;
     }
     std::cout << "Рой создан. Адрес: " << server.address() << std::endl;
-    server.run();
+    loop.run();
 
     return EXIT_SUCCESS;
+#endif
 }
 
 }  // namespace swarm::initiator

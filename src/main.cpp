@@ -4,6 +4,7 @@
 #include <iostream>
 #include <string>
 
+#include "create_command.hpp"
 #include "join_command.hpp"
 #include "model_profile_cli.hpp"
 
@@ -11,6 +12,9 @@ int main(int argc, char** argv) {
     try {
         std::string address;
         std::string memory;
+
+        swarm::initiator::CreateCliArguments create_args;
+
         CLI::App app{"Launch large language models on locally connected PCs", "swarm"};
         app.set_version_flag("-v,--version", "v0.0.1");
         app.require_subcommand(1);
@@ -19,8 +23,7 @@ int main(int argc, char** argv) {
         join->add_option("address", address, "Swarm address (IPv4:port)");
         join->add_option("--memory", memory, "Available memory to share (GiB)");
 
-        auto* create = app.add_subcommand("create", "Create a swarm");
-        create->allow_extras();
+        const auto& create = swarm::initiator::add_create_command(app, create_args);
 
         swarm::ProfileOptions options;
         auto* profile = app.add_subcommand("model-profile", "Inspect GGUF headers and estimate node RAM (F16 KV)");
@@ -59,6 +62,10 @@ int main(int argc, char** argv) {
 
         if (join->parsed()) {
             return swarm::neighbor::run_join({address, memory});
+        }
+
+        if (create.parsed()) {
+            return swarm::initiator::run_create(create_args);
         }
 
         std::cerr << "create не реализована\n";

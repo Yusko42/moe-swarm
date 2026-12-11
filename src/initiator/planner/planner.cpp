@@ -334,6 +334,7 @@ tl::expected<Placement, PlanError> plan(const ModelProfile& model, const NodeSet
                                                            compute->second.rpc_bytes, settings)});
         result.tensor_split.push_back(layers);
     }
+    result.main_gpu = 0;
     return result;
 }
 

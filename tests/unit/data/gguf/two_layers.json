@@ -1,0 +1,64 @@
+{
+  "version": 3,
+  "metadata": {
+    "general.architecture": "qwen3moe",
+    "general.alignment": 32,
+    "general.file_type": 12,
+    "qwen3moe.block_count": 2,
+    "qwen3moe.embedding_length": 32,
+    "qwen3moe.attention.head_count": 4,
+    "qwen3moe.attention.head_count_kv": 2,
+    "qwen3moe.attention.key_length": 8,
+    "qwen3moe.attention.value_length": 8,
+    "qwen3moe.expert_count": 4,
+    "qwen3moe.expert_used_count": 2,
+    "qwen3moe.expert_feed_forward_length": 16,
+    "tokenizer.ggml.tokens": [
+      "<unk>",
+      "hello",
+      "world",
+      "!"
+    ]
+  },
+  "tensors": [
+    {
+      "name": "blk.0.attn_q.weight",
+      "type": 0,
+      "shape": [
+        8,
+        2
+      ],
+      "size_bytes": 64
+    },
+    {
+      "name": "blk.0.attn_norm.weight",
+      "type": 1,
+      "shape": [
+        8
+      ],
+      "size_bytes": 16
+    },
+    {
+      "name": "blk.1.attn_q.weight",
+      "type": 8,
+      "shape": [
+        32,
+        2
+      ],
+      "size_bytes": 68
+    },
+    {
+      "name": "blk.1.attn_norm.weight",
+      "type": 1,
+      "shape": [
+        8
+      ],
+      "size_bytes": 16
+    }
+  ],
+  "layer_bytes": [
+    80,
+    84
+  ],
+  "pinned_bytes": 0
+}

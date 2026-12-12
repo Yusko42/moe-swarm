@@ -2,44 +2,37 @@
 
 #include <string>
 
-#include "registry/node_registry.hpp"
-
-namespace httplib {
-class Server;
-}  // namespace httplib
+#include "loop/event_loop.hpp"
+#include "net/http_server.hpp"
 
 namespace swarm::initiator {
 
+// Initiator's HTTP server. Thin wrapper over swarm::net::HttpServer that
+// registers the agent routes (/agent/v1/join, /agent/v1/heartbeat) and
+// dispatches request bodies through EventLoop so that state mutation stays
+// on the io thread (see loop/README.md).
 class HttpServer {
    public:
-    explicit HttpServer(NodeRegistry& registry, int port);
-    ~HttpServer();
+    HttpServer(EventLoop& loop, int port);
+    ~HttpServer() = default;
 
     HttpServer(const HttpServer&) = delete;
     HttpServer& operator=(const HttpServer&) = delete;
     HttpServer(HttpServer&&) = delete;
     HttpServer& operator=(HttpServer&&) = delete;
 
-    // Пытается занять порт. Если port == 0 — ОС выберет свободный (для тестов).
-    // Возвращает false, если порт занят или произошла ошибка bind.
+    // Binds, starts accept loop, caches LAN address. Returns false if the
+    // port is busy or bind fails (ФТ-1 п.5.3).
     bool bind();
 
-    [[nodiscard]] std::string address() const;
-
-    [[nodiscard]] int port() const { return port_; }
-
-    void run();
-
-    void stop();
+    [[nodiscard]] const std::string& address() const { return address_; }
+    [[nodiscard]] int port() const { return bound_port_; }
 
    private:
-    void setup_routes();
-
-    NodeRegistry& registry_;
-    int port_;            // запрошенный порт (может быть 0)
-    int bound_port_ = 0;  // фактический после bind()
+    EventLoop& loop_;
+    swarm::net::HttpServer server_;
+    int bound_port_ = 0;
     std::string address_;
-    httplib::Server* srv_;
 };
 
 }  // namespace swarm::initiator

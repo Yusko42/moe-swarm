@@ -29,81 +29,27 @@ TEST(NodeRole, ParseRejectsUnknownText) {
     }
 }
 
-TEST(NodeState, ToStringCoversAllValues) {
-    EXPECT_EQ(to_string(NodeState::Connected), "connected");
-    EXPECT_EQ(to_string(NodeState::InComposition), "in_composition");
-    EXPECT_EQ(to_string(NodeState::Exit), "exit");
-    EXPECT_EQ(to_string(NodeState::Unavailable), "unavailable");
+TEST(OperationPhase, ToStringCoversAllValues) {
+    EXPECT_EQ(to_string(OperationPhase::Join), "join");
+    EXPECT_EQ(to_string(OperationPhase::Heartbeat), "heartbeat");
+    EXPECT_EQ(to_string(OperationPhase::RpcStart), "rpc_start");
+    EXPECT_EQ(to_string(OperationPhase::ModelLoad), "model_load");
 }
 
-TEST(NodeState, ParseRoundTrips) {
-    constexpr std::array states{
-        NodeState::Connected,
-        NodeState::InComposition,
-        NodeState::Exit,
-        NodeState::Unavailable,
-    };
-    for (const auto state : states) {
-        const auto parsed = parse_node_state(to_string(state));
-        ASSERT_TRUE(parsed.has_value());
-        EXPECT_EQ(*parsed, state);
-    }
-}
-
-TEST(NodeState, ParseRejectsUnknownText) {
-    constexpr std::array<std::string_view, 3> texts{"", "Connected", "in-composition"};
-    for (const auto text : texts) {
-        EXPECT_FALSE(parse_node_state(text).has_value()) << text;
-    }
-}
-
-TEST(ModelState, ToStringCoversAllValues) {
-    EXPECT_EQ(to_string(ModelState::NotStarted), "not_started");
-    EXPECT_EQ(to_string(ModelState::Placing), "placing");
-    EXPECT_EQ(to_string(ModelState::Ready), "ready");
-    EXPECT_EQ(to_string(ModelState::Responding), "responding");
-    EXPECT_EQ(to_string(ModelState::WaitingRebuild), "waiting_rebuild");
-}
-
-TEST(ModelState, ParseRoundTrips) {
-    constexpr std::array states{
-        ModelState::NotStarted, ModelState::Placing,        ModelState::Ready,
-        ModelState::Responding, ModelState::WaitingRebuild,
-    };
-    for (const auto state : states) {
-        const auto parsed = parse_model_state(to_string(state));
-        ASSERT_TRUE(parsed.has_value());
-        EXPECT_EQ(*parsed, state);
-    }
-}
-
-TEST(ModelState, ParseRejectsUnknownText) {
-    constexpr std::array<std::string_view, 3> texts{"", "READY", "rebuild"};
-    for (const auto text : texts) {
-        EXPECT_FALSE(parse_model_state(text).has_value()) << text;
-    }
-}
-
-TEST(Phase, ToStringCoversAllValues) {
-    EXPECT_EQ(to_string(Phase::Join), "join");
-    EXPECT_EQ(to_string(Phase::Heartbeat), "heartbeat");
-    EXPECT_EQ(to_string(Phase::RpcStart), "rpc_start");
-    EXPECT_EQ(to_string(Phase::ModelLoad), "model_load");
-}
-
-TEST(Phase, ParseRoundTrips) {
-    constexpr std::array phases{Phase::Join, Phase::Heartbeat, Phase::RpcStart, Phase::ModelLoad};
+TEST(OperationPhase, ParseRoundTrips) {
+    constexpr std::array phases{OperationPhase::Join, OperationPhase::Heartbeat, OperationPhase::RpcStart,
+                                OperationPhase::ModelLoad};
     for (const auto phase : phases) {
-        const auto parsed = parse_phase(to_string(phase));
+        const auto parsed = parse_operation_phase(to_string(phase));
         ASSERT_TRUE(parsed.has_value());
         EXPECT_EQ(*parsed, phase);
     }
 }
 
-TEST(Phase, ParseRejectsUnknownText) {
+TEST(OperationPhase, ParseRejectsUnknownText) {
     constexpr std::array<std::string_view, 3> texts{"", "JOIN", "load"};
     for (const auto text : texts) {
-        EXPECT_FALSE(parse_phase(text).has_value()) << text;
+        EXPECT_FALSE(parse_operation_phase(text).has_value()) << text;
     }
 }
 
@@ -156,11 +102,11 @@ TEST(DesiredState, DefaultIsNoDeploymentAndNoLayers) {
     EXPECT_FALSE(state.layers.has_value());
 }
 
-TEST(ObservedState, DefaultIsStoppedWithoutLayers) {
+TEST(ObservedState, DefaultIsStoppedWithoutPort) {
     const ObservedState state;
     EXPECT_EQ(state.deployment_id, kNoDeployment);
     EXPECT_EQ(state.rpc_state, RpcState::Stopped);
-    EXPECT_FALSE(state.layers.has_value());
+    EXPECT_EQ(state.rpc_port, 0);
 }
 
 TEST(BaseMeasurement, DefaultIsRamOnlyAndZeroRates) {

@@ -16,29 +16,28 @@ using std::chrono::steady_clock;
 
 constexpr std::uint64_t kGib = 1024ULL * 1024ULL * 1024ULL;
 
-ObservedState make_observed(RpcState rpc, std::optional<LayerRange> layers = std::nullopt) {
+ObservedState make_observed(RpcState rpc) {
     ObservedState state;
     state.rpc_state = rpc;
-    state.layers = layers;
     return state;
 }
 
 steady_clock::time_point t0() { return steady_clock::time_point{seconds{100}}; }
 
-TEST(NodeRegistryTimeout, ForPhase_ReturnsReadyAndDeployingValues) {
+TEST(NodeRegistryTimeout, ForOperationPhase_ReturnsReadyAndDeployingValues) {
     struct Case {
-        Phase phase;
+        OperationPhase phase;
         milliseconds ready;
         milliseconds deploying;
     };
     const std::array cases{
-        Case{Phase::Join, milliseconds{1000}, milliseconds{1000}},
-        Case{Phase::Heartbeat, milliseconds{2000}, milliseconds{5000}},
-        Case{Phase::RpcStart, milliseconds{15000}, milliseconds{15000}},
-        Case{Phase::ModelLoad, milliseconds{60000}, milliseconds{60000}},
+        Case{.phase = OperationPhase::Join, .ready = milliseconds{1000}, .deploying = milliseconds{1000}},
+        Case{.phase = OperationPhase::Heartbeat, .ready = milliseconds{2000}, .deploying = milliseconds{5000}},
+        Case{.phase = OperationPhase::RpcStart, .ready = milliseconds{15000}, .deploying = milliseconds{15000}},
+        Case{.phase = OperationPhase::ModelLoad, .ready = milliseconds{60000}, .deploying = milliseconds{60000}},
     };
     for (const auto& tc : cases) {
-        const auto cfg = timeouts::for_phase(tc.phase);
+        const auto cfg = timeouts::for_operation_phase(tc.phase);
         EXPECT_EQ(cfg.ready, tc.ready) << to_string(tc.phase) << " ready";
         EXPECT_EQ(cfg.deploying, tc.deploying) << to_string(tc.phase) << " deploying";
     }
@@ -88,7 +87,7 @@ TEST(NodeRegistryTimeout, Observe_RefreshesLastSeen) {
     ASSERT_EQ(registry.find(rec.node_id)->observed.last_seen, now);
 
     now += seconds{5};
-    registry.observe(rec.node_id, make_observed(RpcState::Running, LayerRange{0, 24}));
+    registry.observe(rec.node_id, make_observed(RpcState::Running));
 
     ASSERT_EQ(registry.find(rec.node_id)->observed.last_seen, now);
     EXPECT_FALSE(registry.is_stale(rec.node_id, now + milliseconds{2000}));
@@ -105,7 +104,7 @@ TEST(NodeRegistryTimeout, IsStale_DoesNotDependOnRtt) {
     observed.measurements.rtt_us = 500'000;  // 500 ms RTT
     registry.observe(rec.node_id, observed);
 
-    // Threshhold 3000 ms, not 3000 + k*RTT.
+    // Threshold 3000 ms, not 3000 + k*RTT.
     EXPECT_FALSE(registry.is_stale(rec.node_id, now + milliseconds{2999}));
     EXPECT_TRUE(registry.is_stale(rec.node_id, now + milliseconds{3001}));
 }

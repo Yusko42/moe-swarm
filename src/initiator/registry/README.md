@@ -1,18 +1,12 @@
 # Модуль swarm::registry
 
 ## Ответственность
-Узлы, лимиты (`--memory`), замеры, пары «желаемое/наблюдаемое» состояние, адаптивные тайм-ауты по фазам, разграничение версий. Хранит последние замеры недоступных узлов для `/status`, проверенные диапазоны слоёв, кэш базового замера на время жизни роя.
 
-# Модуль swarm::registry
-
-## Ответственность
-
-Узлы роя, лимиты памяти (`--memory`), замеры, пары
-«желаемое/наблюдаемое» состояние, адаптивные тайм-ауты по фазам,
-разграничение версий развёртывания. Хранит последние замеры недоступных
-узлов для `/status` (ФТ-2 п.4.2), проверенные диапазоны слоёв (сверка
-после загрузки модели) и кэш базового замера «Скорость одного ПК» (S1,
-режим RAM / RAM+SSD) на время жизни роя.
+Узлы роя, лимиты памяти (`--memory`), замеры, пары «желаемое/наблюдаемое»
+состояние, адаптивные тайм-ауты по фазам, разграничение версий развёртывания.
+Хранит последние замеры недоступных узлов для `/status` (ФТ-2 п.4.2),
+проверенные диапазоны слоёв (сверка после загрузки модели) и кэш базового
+замера «Скорость одного ПК» (S1, режим RAM / RAM+SSD) на время жизни роя.
 
 Единственный источник истины о составе роя. Все публичные методы
 thread-safe (внутренний `std::mutex`); сам реестр не запускает процессов
@@ -24,159 +18,145 @@ thread-safe (внутренний `std::mutex`); сам реестр не зап
 
 - `registry/node_registry.hpp` — `NodeRegistry`, `NodeRecord`,
   `MemoryBudget`, `timeouts::*`, `kPlacementMismatchLayerThreshold`.
-- `registry/states.hpp` — доменные типы: `NodeRole`, `NodeState`,
-  `ModelState`, `Phase`, `BaseMeasurementMode`, `ObserveResult`,
-  `LayerRange`, `Measurements`, `DesiredState`, `ObservedState`,
-  `BaseMeasurement`, `kNoDeployment`.
-- `registry/rpc_state.hpp` — `RpcState` (состояние RPC-процесса на узле).
+- `registry/states.hpp` — доменные типы: `NodeRole`, `OperationPhase`,
+  `AvailabilityContext`, `BaseMeasurementMode`, `ObserveResult`,
+  `LayerRange`, `Measurements`, `NodeCaps`, `DesiredState`,
+  `ObservedState`, `BaseMeasurement`, `VerifiedLayers`, `kNoDeployment`.
+
+Проводные перечисления (`NodeState`, `ModelState`, `RpcState`) импортируются
+из `swarm::types` (§7.3) — реестр их не дублирует:
+
+```cpp
+using types::NodeState;
+using types::ModelState;
+using types::RpcState;
+```
 
 ### Типы
 
-| Тип | Описание |
-|---|---|
-| `NodeRole` | `Initiator` / `Neighbor`. FT-2.3, колонка «Роль» |
-| `NodeState` | `Connected` / `InComposition` / `Exit` / `Unavailable`. FT-2.3.1 |
-| `ModelState` | `NotStarted` / `Placing` / `Ready` / `Responding` / `WaitingRebuild`. FT-2.2, один на рой |
-| `Phase` | `Join` / `Heartbeat` / `RpcStart` / `ModelLoad` — фаза для адаптивного тайм-аута `timeouts::for_phase` |
-| `BaseMeasurementMode` | `RamOnly` / `RamAndSsd` — режим базового замера «Скорости одного ПК» |
-| `RpcState` | `Stopped` / `Running` / `Failed` — состояние rpc-server на узле |
-| `ObserveResult` | `Ok` / `VersionMismatch` / `UnknownNode` — результат `observe()` |
-| `LayerRange` | Контигуозный диапазон слоёв `[first, end)`. Пуст, если `first >= end` |
-| `Measurements` | `rtt_us` (мкс, 0 = не измерено), `bandwidth_bps` (байт/с, 0 = не измерено), `cpu_score` (безразмерная). Источник — §7.4, реестр не измеряет, только хранит |
-| `NodeCaps` | `cores`, `memory_bandwidth_bps` — статические характеристики железа, §6.1 caps; используются `planner` для прогноза §11 |
-| `DesiredState` | `deployment_id` + `layers` — что autopilot/planner хочет видеть на узле |
-| `ObservedState` | `deployment_id` + `rpc_state` + `layers` + `measurements` + `last_seen` — что узел репортит |
-| `BaseMeasurement` | `mode` + `prompt_tps` + `gen_tps` + `captured_at` |
-| `MemoryBudget` | `limit_bytes` + `available_bytes` — лимит `--memory` и `MemAvailable` на момент подключения |
-| `AvailabilityContext` | `Ready` / `Deploying` — контекст детекта потери соседа (§8). В готовности — 3 с, при развёртывании — 15 с |
-| `NodeRecord` | Запись узла: identity (`node_id`/`agent_instance_id`/`name`/`role`), сеть (`rpc_host`/`rpc_port`), память, `state`, `desired`, `observed`, `verified_layers` |
-| `VerifiedLayers` | `deployment_id` + `range` — результат сверки autopilot'ом для конкретного развёртывания. Проверка от старого `deployment_id` недействительна для нового |
-| `NodeRegistry` | Контейнер записей, единственный источник истины |
-| `timeouts::PhaseConfig` | `base` + `rtt_multiplier` + `cap` для одной фазы |
+| Тип | Источник | Описание |
+|---|---|---|
+| `NodeState` | `swarm::types` | `Joining / Measuring / Idle / Assigned / Leaving / Left / Lost / Rejected` — §7.3 node_state. Соответствие FT-2.3.1: `Idle → «Подключен»`, `Assigned → «В составе»`, `Leaving/Left → «Выход»`, `Lost → «Недоступен»` |
+| `ModelState` | `swarm::types` | `NotStarted / Placing / Ready / Answering / RebuildPending` — §7.3 model_state. Один на рой |
+| `RpcState` | `swarm::types` | `Absent / Starting / Loading / Running / Stopping / Stopped / Failed` — §7.3 rpc_state. Только `Running` считается «serving» для `NodeState::Assigned` |
+| `NodeRole` | `initiator` | `Initiator / Neighbor` — FT-2.3, колонка «Роль» |
+| `OperationPhase` | `initiator` | `Join / Heartbeat / RpcStart / ModelLoad` — фаза сетевой операции для `timeouts::for_operation_phase`. **Не** `deploy_phase` §5.1 (baseline / measure / plan / rpc_start / loading_weights / warmup / verify); `deploy_phase` принадлежит `swarm::autopilot` |
+| `AvailabilityContext` | `initiator` | `Ready / Deploying` — контекст детекта потери соседа (§8): 3000 мс / 15000 мс |
+| `BaseMeasurementMode` | `initiator` | `RamOnly / RamAndSsd` — режим базового замера «Скорость одного ПК» |
+| `ObserveResult` | `initiator` | `Ok / VersionMismatch / UnknownNode` — результат `observe()` |
+| `LayerRange` | `initiator` | `[first, end)`, `empty()` при `first >= end` |
+| `Measurements` | `initiator` | `rtt_us` (0 = не измерено), `bandwidth_bps` (0 = не измерено), `cpu_score` — §7.4. Реестр хранит, не измеряет |
+| `NodeCaps` | `initiator` | `cores`, `memory_bandwidth_bps` — §6.1 caps; для `planner` |
+| `DesiredState` | `initiator` | `deployment_id` + `layers` — что autopilot/planner хочет видеть на узле |
+| `ObservedState` | `initiator` | `deployment_id` + `rpc_state` + `rpc_port` + `measurements` + `last_seen` — что узел репортит в heartbeat (§6.1). **Не содержит `layers`**: раскладка приходит отдельным `mark_verified()` от autopilot |
+| `VerifiedLayers` | `initiator` | `deployment_id` + `range` — результат сверки autopilot'ом. Недействителен для другого `deployment_id` |
+| `BaseMeasurement` | `initiator` | `mode` + `prompt_tps` + `gen_tps` + `captured_at` |
+| `MemoryBudget` | `initiator` | `limit_bytes` + `available_bytes` — лимит `--memory` и `MemAvailable` при подключении |
+| `NodeRecord` | `initiator` | Запись узла: identity (`node_id`, `agent_instance_id`, `name`, `role`), сеть (`rpc_host`), память, `state` (`types::NodeState`), `desired`, `observed`, `verified_layers` |
 
 Константы:
 
 - `kNoDeployment = 0` — sentinel отсутствия развёртывания.
-- `kPlacementMismatchLayerThreshold = 1` — порог расхождения числа слоёв
-  между `desired` и `verified` для `placement_mismatch()`.
+- `kPlacementMismatchLayerThreshold = 1` — порог расхождения слоёв между `desired` и `verified` для `placement_mismatch()`.
 
 ### Функции
 
 ```cpp
-// Создание. Clock — подменяемые монотонные часы (дефолт: steady_clock::now).
 explicit NodeRegistry(Clock clock = {});
 
-// Identity. join() идемпотентен по agent_instance_id: повторный вызов
-// возвращает существующую запись, не перетирая поля, и обновляет last_seen.
-// join и register_initiator принимают NodeCaps — характеристики железа,
-// репортируемые при регистрации (§6.1 caps).
-NodeRecord join(const std::string& agent_instance_id, const std::string& name, 
-                std::uint64_t memory_limit_bytes, const std::string& rpc_host);
-NodeRecord join(const std::string& agent_instance_id, const std::string& name, NodeRole role, 
-                MemoryBudget memory, NodeCaps caps, const std::string& rpc_host);
-NodeRecord register_initiator(const std::string& agent_instance_id, const std::string& name, 
-                              MemoryBudget memory, NodeCaps caps);
-
-// work share для /status (FT-2.3): verified_layers->count() / total_layers. 
-// nullopt для неизвестного узла, при total_layers == 0
-// или без verified_layers. Не сверяет deployment_id — решение «показывать
-// или нет» на стороне отображения (например, для недоступного узла
-// показываем последнюю сверку, ФТ-2 п.4.2).
-std::optional<double> work_share(node_id, std::uint32_t total_layers) const;
+// Identity. join/register_initiator идемпотентны по agent_instance_id:
+// повторный вызов возвращает existing запись, обновляет last_seen,
+// не перетирает поля. Join принимает NodeCaps (§6.1).
+NodeRecord join(agent_instance_id, name, memory_limit_bytes, rpc_host);
+NodeRecord join(agent_instance_id, name, NodeRole, MemoryBudget, NodeCaps, rpc_host);
+NodeRecord register_initiator(agent_instance_id, name, MemoryBudget, NodeCaps);
 
 // Чтение.
-std::optional<NodeRecord> find(const std::string& node_id) const;
-std::vector<NodeRecord> snapshot() const;  // отсортировано по node_id
+std::optional<NodeRecord> find(node_id) const;
+std::vector<NodeRecord> snapshot() const;   // сортировка лексикографическая по node_id
 
 // Желаемое / наблюдаемое.
-bool set_desired(const std::string& node_id, DesiredState desired);
-ObserveResult observe(const std::string& node_id, ObservedState observed);
+bool set_desired(node_id, DesiredState);
+ObserveResult observe(node_id, ObservedState);
 
-// Явные переходы состояния.
-bool mark_exit(const std::string& node_id);         // терминально для node_id
-bool mark_unavailable(const std::string& node_id);  // восстанавливается observe()
-// Записывает результат сверки раскладки для конкретного deployment_id.
-// Не трогает observed. Возвращает false для неизвестного node_id или
-// для узла в состоянии Exit (вышедший узел не сверяется с новым деплоем).
-bool mark_verified(const std::string& node_id, std::uint64_t deployment_id, LayerRange verified);
+// Явные переходы.
+bool mark_left(node_id);      // терминально: observe()/mark_lost() его не перетирают
+bool mark_lost(node_id);      // не терминально: следующий observe() восстанавливает
+bool mark_verified(node_id, deployment_id, LayerRange);  // отклоняет Left-узлы
 
-// Производные запросы.
-bool placement_mismatch(const std::string& node_id) const;
+// Производные.
+bool placement_mismatch(node_id) const;
+std::optional<double> work_share(node_id, total_layers) const;
 
-// Model state (один на рой).
-void set_model_state(ModelState state);
+// Model state.
+void set_model_state(ModelState);
 ModelState model_state() const;
 
-// Кэш базового замера (S1). Первый вызов выигрывает, второй возвращает false.
-bool set_base_measurement(BaseMeasurement measurement);
+// Base measurement (S1): «первый выигрывает».
+bool set_base_measurement(BaseMeasurement);
 std::optional<BaseMeasurement> base_measurement() const;
 
-// Тайм-ауты сети и детект потери.
-// timeouts::for_phase(Phase) — PhaseTimeout{ready, deploying} для
-//   сетевых операций с узлом (Join, Heartbeat, RpcStart, ModelLoad).
-bool is_stale(const std::string& node_id,
-              std::chrono::steady_clock::time_point now,
-              AvailabilityContext ctx = AvailabilityContext::Ready) const;
-// timeouts::for_availability(ctx) — порог потери соседа: 3000 мс в
-//   готовности, 15000 мс при развёртывании.
-std::chrono::milliseconds for_availability(AvailabilityContext ctx)
-
-// Compat-shim для текущего httplib http_server.cpp (заменяется на observe()
-// в ветке миграции на swarm::net).
-bool update_rpc_state(const std::string& node_id, RpcState state,
-                      const std::string& deployment_id, int port);
+// Детект потери.
+bool is_stale(node_id, steady_clock::time_point now, AvailabilityContext = Ready) const;
 ```
 
-Формула тайм-аута: `effective_timeout(phase, node)` =
-`clamp(base[phase] + k[phase] * RTT, base[phase], cap[phase])`.
-Значения `base/k/cap` — в `timeouts::for_phase()`, без магических чисел
-в вызывающем коде.
+Тайм-ауты (`namespace timeouts`):
+
+- `for_operation_phase(OperationPhase)` — `{ready, deploying}` для сетевых операций (Join, Heartbeat, RpcStart, ModelLoad). Возвращает **фиксированные** значения; RTT-адаптация — TODO, после MVP (§13.3).
+- `for_availability(AvailabilityContext)` — 3000 мс `Ready` / 15000 мс `Deploying` (§8).
 
 ### Ошибки
 
-Реестр не бросает исключений. Результат сообщается через:
+Реестр не бросает исключений. Результат — через возвращаемое значение:
 
-| Результат | Когда возникает | Реакция |
+| Результат | Когда | Реакция |
 |---|---|---|
-| `bool false` | Неизвестный `node_id` в `set_desired` / `mark_*` / `update_rpc_state` | Вызывающий отличает «нет такого узла» от «изменение не применено» |
+| `bool false` | Неизвестный `node_id` в `set_desired` / `mark_*` | Отличить «нет узла» от «не применилось» |
 | `ObserveResult::UnknownNode` | `observe()` для неизвестного `node_id` | Запись не создаётся |
-| `ObserveResult::VersionMismatch` | `desired.deployment_id` задан и не совпадает с `observed.deployment_id` | Запись всё равно сохраняется; autopilot принимает решение |
-| `set_base_measurement() == false` | Базовый замер уже зафиксирован | Кэш не перезаписывается |
-
-Исключения из `std::from_chars` внутри `update_rpc_state` не выходят —
-малформед `deployment_id` трактуется как `false` без изменения записи.
+| `ObserveResult::VersionMismatch` | `desired.deployment_id != kNoDeployment` и не совпадает с `observed.deployment_id` | Запись сохраняется; autopilot решает |
+| `set_base_measurement() == false` | Базовый замер уже зафиксирован | Не перезаписывается |
 
 ### Зависимости
 
 | Зависимость | Описание |
 |---|---|
-| `registry/states.hpp` | доменные типы |
-| `registry/rpc_state.hpp` | `RpcState` |
+| `types/types.hpp` | `NodeState`, `ModelState`, `RpcState`, `Bytes`, `NodeId`, `DeploymentId`, `to_string`, `parse_*` (§7.3 — единственный источник проводных значений) |
 
 ### Инварианты
 
-- `node_id` уникален и монотонно возрастает (`n1`, `n2`, …); `agent_instance_id` уникален, повторный `join`/`register_initiator` с тем же `agent_instance_id` возвращает существующую запись.
-- `snapshot()` возвращает записи, отсортированные по `node_id` (детерминированный порядок для тестов и `/status`).
-- `observed.last_seen` всегда пишется реестром (`join`/`observe`/`update_rpc_state`) по `clock_()`, а не берётся из аргумента `ObservedState`. Иначе дефолтное epoch делало бы любой узел сразу stale.
-- `NodeState::Exit` терминально для node_id: ни observe(), ни mark_unavailable() его не перетирают. Возврат mark_unavailable() = false для вышедшего узла означает «операция не применена» (запоздавший таймер потери на узле, который уже покинул рой); loop должен это игнорировать. `NodeState::Unavailable` не терминально: следующий `observe()` с `rpc_state == Running` и непустыми `layers` возвращает `InComposition`.
-- `NodeState::InComposition` ⇔ `observed.rpc_state == Running && observed.layers` непустой.
-- `observe()` сохраняет запись даже при `VersionMismatch`; mismatch — сигнал вызывающему, а не отказ.
-- `placement_mismatch()` возвращает `false`, если хотя бы одна из сторон (`desired.layers`, `verified_layers`) не задана, **либо** `verified_layers->deployment_id != desired.deployment_id` (§5.1: проверка одного развёртывания недействительна для другого; после `set_desired` с новым `deployment_id` до `mark_verified` нового результата `placement_mismatch` не сигналит).
-- `is_stale(node_id, now, ctx)` сравнивает `now - observed.last_seen` с `timeouts::for_availability(ctx)` (3000 мс `Ready`, 15000 мс `Deploying`). RTT не участвует: §8 архитектуры задаёт фиксированные значения по контексту. Для неизвестного `node_id` — `false`.
-- `effective_timeout(phase, node)` для неизвестного `node_id` — `base` фазы.
-- `set_base_measurement()` — «первый выигрывает»; второй вызов не перезаписывает зафиксированный режим.
-- `swarm_id_` в текущей версии — константа `"s1"` (TODO: сделать уникальным на LAN).
-- Все публичные методы берут `std::lock_guard` на `mu_`; безопасно вызывать из любого потока.
-- `work_share()` = `verified_layers->range.count() / total_layers`. Не хранится в `Measurements` (§7.4); `cpu.stat` — забота display/autopilot, не реестра.
+- `node_id` уникален и монотонно возрастает (`n1`, `n2`, …). `agent_instance_id` уникален; повторный `join`/`register_initiator` возвращает существующую запись, обновляя только `last_seen`.
+- `snapshot()` сортирует записи по `node_id` (лексикографически — детерминированный порядок).
+- `observed.last_seen` всегда пишется реестром (`join`/`observe`) по `clock_()`. Аргумент `ObservedState::last_seen` игнорируется — иначе дефолтное epoch делало бы любой узел stale.
+- `NodeState::Left` терминально для `node_id`: `observe()` и `mark_lost()` не перетирают его. `mark_lost()` возвращает `false` для `Left`-узла — вызывающий (loop) должен это игнорировать (запоздавший таймер потери на покинувшем рой узле).
+- `NodeState::Lost` не терминально: следующий `observe()` с `rpc_state == Running` и **валидным** `verified_layers` для текущего `deployment_id` возвращает `NodeState::Assigned`.
+- `NodeState::Assigned` ⇔ `observed.rpc_state == Running` **и** `verified_layers.has_value()` **и** `verified_layers->deployment_id == observed.deployment_id` **и** `verified_layers->range.count() > 0`. Всё остальное — `NodeState::Idle`. `observed.layers` не существует: раскладка приходит только от autopilot через `mark_verified()` (§5.1 verify phase).
+- `observe()` сохраняет запись даже при `VersionMismatch`; mismatch — сигнал вызывающему, не отказ.
+- `placement_mismatch()` возвращает `false`, если `desired.layers` или `verified_layers` не заданы, **или** `verified_layers->deployment_id != desired.deployment_id` (§5.1: сверка от старого деплоймента недействительна для нового).
+- `is_stale(node_id, now, ctx)` сравнивает `now - last_seen > for_availability(ctx)`. Строго больше (не ≥). RTT не участвует: §8 задаёт фиксированные значения по контексту. Неизвестный `node_id` — `false`.
+- `set_base_measurement()` — «первый выигрывает».
+- `swarm_id_` — константа `"s1"` (TODO: сделать уникальным).
+- Все публичные методы берут `std::lock_guard` на `mu_`.
+- `work_share()` = `verified_layers->range.count() / total_layers`. `nullopt` для неизвестного узла, `total_layers == 0` или без `verified_layers`. Не сверяет `deployment_id` — решение «показывать или нет» за display-уровнем (для `Unavailable`-узла показываем последнюю сверку, ФТ-2 п.4.2).
 
 ### Тесты
 
-- `tests/unit/initiator/registry/states-test.cpp` — round-trip `to_string`/`parse_*` для всех enum'ов; `LayerRange::empty`/`count`/`operator==`; дефолты `DesiredState`/`ObservedState`/`BaseMeasurement`.
-- `tests/unit/initiator/registry/node-registry-test.cpp` — идемпотентность `join` по `agent_instance_id`, `register_initiator` (роль `Initiator`, `memory_available_bytes`), `find` для известного/неизвестного `node_id`, `snapshot` сортирует по `node_id`, `update_rpc_state` возвращает «meaningful» только на переходе в running / новом `deployment_id` / новом порту, отклоняет неизвестный `node_id` и малформед `deployment_id`.
-- `tests/unit/initiator/registry/observe-test.cpp` — `observe()` для неизвестного `node_id` не создаёт запись; `VersionMismatch` сигналится, но запись сохраняется; вывод `NodeState` из `rpc_state`+`layers`; `Exit` терминален для `observe()` и `mark_unavailable()` (регресс `MarkUnavailable_DoesNotOverrideExit`: запоздавший таймер потери не воскрешает вышедший узел, последующий `observe()` с running+layers тоже); переход `Connected → Unavailable → InComposition` через `mark_unavailable` + `observe` (`MarkUnavailable_TransitionsConnectedToUnavailable`); `set_desired`/`mark_exit` возвращают `false` для неизвестного `node_id`; `model_state` default + round-trip; `set_base_measurement` — «первый выигрывает».
-- `tests/unit/initiator/registry/timeouts-test.cpp` — `timeouts::for_phase` возвращает значения из §5.1/§6.1/§8; `timeouts::for_availability` = 3000/15000 мс; `is_stale` на границах обоих контекстов (строго больше, не ≥); `unknown node` — не `stale`; `observe`/повторный `join` обновляют `last_seen`; `is_stale` не читает RTT.
-- `tests/unit/initiator/registry/placement-test.cpp` — `mark_verified` записывает `deployment_id` и `range`, отклоняет `Exit`-узлы; `placement_mismatch` для совпадения / расхождения на 1 (не mismatch) / расхождения > 1 (mismatch) / отсутствия `desired` или `verified` / неизвестного `node_id`; регресс `OldVerificationDoesNotApplyToNewDeployment` — после перестройки старая сверка не используется для нового `deployment_id`; `IgnoresVerificationForOtherDeployment` — сверка с чужим `deployment_id` не трактуется как совпадение и не перетирается.
+`tests/unit/initiator/registry/`:
+
+- **`states-test.cpp`** — round-trip `to_string`/`parse_*` для `NodeRole`, `OperationPhase`, `BaseMeasurementMode`; `LayerRange::empty`/`count`/`operator==`; дефолты `DesiredState`/`ObservedState`/`BaseMeasurement`. `types::NodeState/ModelState/RpcState` покрыты в `types-test.cpp` — здесь не дублируются.
+- **`node-registry-test.cpp`** — идемпотентность `join`/`register_initiator`, `find`/`snapshot`, `observe` для известного/неизвестного узла, обновление `rpc_state`/`deployment_id`/`rpc_port`, `kNoDeployment` для пустого deployment.
+- **`observe-test.cpp`** — `Observe_UnknownNode_DoesNotStore`; `Observe_ReportsVersionMismatch` (запись сохраняется); `Observe_DerivesNodeState` (Idle ↔ Assigned по `verified_layers` для текущего `deployment_id`); `Observe_LeftIsTerminal`; `MarkLost_DoesNotOverrideLeft`; `MarkLost_TransitionsIdleToLostAndBack`; `set_desired`/`mark_left` возвращают `false` для неизвестного; `model_state` round-trip; `set_base_measurement` «первый выигрывает».
+- **`timeouts-test.cpp`** — `for_operation_phase` значения из §5.1/§6.1/§8; `for_availability` = 3000/15000 мс; `is_stale` на границах (строго больше); неизвестный узел — не stale; `observe`/повторный `join` обновляют `last_seen`; RTT не участвует.
+- **`placement-test.cpp`** — `mark_verified` записывает deployment/range, отклоняет `Left`-узлы; `placement_mismatch` для совпадения / расхождения на 1 / >1 / отсутствия одной стороны / неизвестного узла; `OldVerificationDoesNotApplyToNewDeployment`; `IgnoresVerificationForOtherDeployment`; `work_share` по `verified_layers`.
+
+## Известные ограничения
+
+- **`swarm_id_` — константа `"s1"`.** В одной LAN два роя будут неразличимы. До MVP не блокер, после — сделать UUID v4 при `swarm create`.
+- **`snapshot()` — лексикографическая сортировка.** Для `n1, n10, n11, n2, …` порядок не числовой. При большом рое (10+ узлов) — исправить на числовую сортировку по `node_id` или хранить `numeric_id` рядом с `next_id_`.
+- **`for_operation_phase` — фиксированные значения.** RTT-адаптация (§8, формула `clamp(base + k*RTT, base, cap)`) не реализована. Это не дефект — зафиксированный MVP, расширение в §13.3.
+- **`mark_verified` не пишет в `observed`.** Он обновляет только `verified_layers`. `observe()` сам пересчитывает `NodeState` из пары `(observed.rpc_state, verified_layers)`. Это позволяет `observe()` вызываться и до `mark_verified`, и после — без потери данных.
+- **Парсинг `deployment_id` из heartbeat — молча игнорирует malformed.** `"not-a-number"` не вызывает 400; `observed.deployment_id` остаётся прежним. Для MVP допустимо; строгая валидация — задача `dispatcher`.
 
 ## Ссылки
 
 - ФТ-2 (#19305): команда `/status`, состав роя, состояния узла.
+- Архитектура §5.1 (фазы развёртывания), §6.1 (heartbeat), §7.3 (проводные значения), §7.4 (замеры), §8 (тайм-ауты).

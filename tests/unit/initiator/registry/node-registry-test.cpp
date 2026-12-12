@@ -14,7 +14,7 @@ TEST(NodeRegistry, JoinCreatesNeighborByDefault) {
     EXPECT_EQ(rec.name, "pc-1");
     EXPECT_EQ(rec.memory_limit_bytes, 6 * kGib);
     EXPECT_EQ(rec.rpc_host, "192.168.1.10");
-    EXPECT_EQ(rec.state, NodeState::Connected);
+    EXPECT_EQ(rec.state, types::NodeState::Idle);
     EXPECT_FALSE(rec.node_id.empty());
     EXPECT_FALSE(rec.desired.layers.has_value());
     EXPECT_EQ(rec.observed.rpc_state, RpcState::Stopped);
@@ -83,52 +83,34 @@ TEST(NodeRegistry, FindReturnsNulloptForUnknownNode) {
     EXPECT_FALSE(registry.find("n999").has_value());
 }
 
-TEST(NodeRegistry, UpdateRpcStateReturnsFalseForUnknownNode) {
-    NodeRegistry registry;
-    EXPECT_FALSE(registry.update_rpc_state("n999", RpcState::Running, "1", 50052));
-}
-
-TEST(NodeRegistry, UpdateRpcStateTransitionsFromStopped) {
+TEST(NodeRegistryObserve, UpdatesRpcStateDeploymentAndPort) {
     NodeRegistry registry;
     const auto rec = registry.join("agent-1", "pc-1", 6 * kGib, "192.168.1.10");
-    EXPECT_TRUE(registry.update_rpc_state(rec.node_id, RpcState::Running, "1", 50052));
+
+    ObservedState observed;
+    observed.rpc_state = RpcState::Running;
+    observed.deployment_id = 1;
+    observed.rpc_port = 50052;
+
+    EXPECT_EQ(registry.observe(rec.node_id, observed), ObserveResult::Ok);
+
     const auto found = registry.find(rec.node_id);
     ASSERT_TRUE(found.has_value());
     EXPECT_EQ(found->observed.rpc_state, RpcState::Running);
     EXPECT_EQ(found->observed.deployment_id, 1U);
-    EXPECT_EQ(found->rpc_port, 50052);
+    EXPECT_EQ(found->observed.rpc_port, 50052);
 }
 
-TEST(NodeRegistry, UpdateRpcStateRepeatedRunningIsNotMeaningful) {
+TEST(NodeRegistryObserve, EmptyDeploymentMapsToNoDeployment) {
     NodeRegistry registry;
     const auto rec = registry.join("agent-1", "pc-1", 6 * kGib, "192.168.1.10");
-    EXPECT_TRUE(registry.update_rpc_state(rec.node_id, RpcState::Running, "1", 50052));
-    EXPECT_FALSE(registry.update_rpc_state(rec.node_id, RpcState::Running, "1", 50052));
-}
 
-TEST(NodeRegistry, UpdateRpcStateNewDeploymentIsMeaningful) {
-    NodeRegistry registry;
-    const auto rec = registry.join("agent-1", "pc-1", 6 * kGib, "192.168.1.10");
-    EXPECT_TRUE(registry.update_rpc_state(rec.node_id, RpcState::Running, "1", 50052));
-    EXPECT_TRUE(registry.update_rpc_state(rec.node_id, RpcState::Running, "2", 50052));
-}
+    ObservedState observed;  // deployment_id = kNoDeployment by default
+    EXPECT_EQ(registry.observe(rec.node_id, observed), ObserveResult::Ok);
 
-TEST(NodeRegistry, UpdateRpcStateEmptyDeploymentMeansNoDeployment) {
-    NodeRegistry registry;
-    const auto rec = registry.join("agent-1", "pc-1", 6 * kGib, "192.168.1.10");
-    EXPECT_TRUE(registry.update_rpc_state(rec.node_id, RpcState::Running, "", 50052));
     const auto found = registry.find(rec.node_id);
     ASSERT_TRUE(found.has_value());
     EXPECT_EQ(found->observed.deployment_id, kNoDeployment);
-}
-
-TEST(NodeRegistry, UpdateRpcStateRejectsMalformedDeploymentId) {
-    NodeRegistry registry;
-    const auto rec = registry.join("agent-1", "pc-1", 6 * kGib, "192.168.1.10");
-    EXPECT_FALSE(registry.update_rpc_state(rec.node_id, RpcState::Running, "not-a-number", 50052));
-    const auto found = registry.find(rec.node_id);
-    ASSERT_TRUE(found.has_value());
-    EXPECT_EQ(found->observed.rpc_state, RpcState::Stopped);  // unchanged
 }
 
 }  // namespace

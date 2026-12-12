@@ -1,8 +1,6 @@
 #include "node_registry.hpp"
 
 #include <algorithm>
-#include <charconv>
-#include <system_error>
 #include <utility>
 
 namespace swarm::initiator {
@@ -94,11 +92,12 @@ ObserveResult NodeRegistry::observe(const std::string& node_id, ObservedState ob
     n.observed = observed;
     n.observed.last_seen = clock_();
 
-    //  Exit is terminal for this node_id, Unavailable is not.
-    if (n.state != NodeState::Exit) {
-        const bool serving =
-            n.observed.rpc_state == RpcState::Running && n.observed.layers.has_value() && !n.observed.layers->empty();
-        n.state = serving ? NodeState::InComposition : NodeState::Connected;
+    // Left is terminal; Lost is not (a subsequent observe() recovers it).
+    if (n.state != types::NodeState::Left) {
+        const bool serving = n.observed.rpc_state == RpcState::Running && n.verified_layers.has_value() &&
+                             n.verified_layers->deployment_id == n.observed.deployment_id &&
+                             n.verified_layers->range.count() > 0;
+        n.state = serving ? types::NodeState::Assigned : types::NodeState::Idle;
     }
 
     const bool version_mismatch =
@@ -106,30 +105,30 @@ ObserveResult NodeRegistry::observe(const std::string& node_id, ObservedState ob
     return version_mismatch ? ObserveResult::VersionMismatch : ObserveResult::Ok;
 }
 
-bool NodeRegistry::mark_exit(const std::string& node_id) {
+bool NodeRegistry::mark_left(const std::string& node_id) {
     std::lock_guard lock{mu_};
     const auto it = by_node_id_.find(node_id);
     if (it == by_node_id_.end()) {
         return false;
     }
-    it->second.state = NodeState::Exit;
+    it->second.state = types::NodeState::Left;
     return true;
 }
 
-bool NodeRegistry::mark_unavailable(const std::string& node_id) {
+bool NodeRegistry::mark_lost(const std::string& node_id) {
     std::lock_guard lock{mu_};
     const auto it = by_node_id_.find(node_id);
-    if (it == by_node_id_.end() || it->second.state == NodeState::Exit) {
+    if (it == by_node_id_.end() || it->second.state == types::NodeState::Left) {
         return false;
     }
-    it->second.state = NodeState::Unavailable;
+    it->second.state = types::NodeState::Lost;
     return true;
 }
 
 bool NodeRegistry::mark_verified(const std::string& node_id, std::uint64_t deployment_id, LayerRange verified) {
     std::lock_guard lock{mu_};
     const auto it = by_node_id_.find(node_id);
-    if (it == by_node_id_.end() || it->second.state == NodeState::Exit) {
+    if (it == by_node_id_.end() || it->second.state == types::NodeState::Left) {
         return false;
     }
     it->second.verified_layers = VerifiedLayers{.deployment_id = deployment_id, .range = verified};
@@ -202,39 +201,6 @@ bool NodeRegistry::is_stale(const std::string& node_id, std::chrono::steady_cloc
         return false;
     }
     return (now - it->second.observed.last_seen) > timeouts::for_availability(ctx);
-}
-
-bool NodeRegistry::update_rpc_state(const std::string& node_id, RpcState state, const std::string& deployment_id,
-                                    int port) {
-    std::uint64_t parsed_deployment_id = kNoDeployment;
-    if (!deployment_id.empty()) {
-        const auto* first = deployment_id.data();
-        const auto* last = first + deployment_id.size();
-        const auto result = std::from_chars(first, last, parsed_deployment_id);
-        if (result.ec != std::errc{} || result.ptr != last) {
-            return false;
-        }
-    }
-
-    std::lock_guard lock{mu_};
-    const auto it = by_node_id_.find(node_id);
-    if (it == by_node_id_.end()) {
-        return false;
-    }
-
-    NodeRecord& n = it->second;
-    const bool was_running = n.observed.rpc_state == RpcState::Running;
-    const bool is_running = state == RpcState::Running;
-    const bool meaningful_change = is_running && (!was_running || n.observed.deployment_id != parsed_deployment_id ||
-                                                  (port != 0 && n.rpc_port != port));
-
-    n.observed.rpc_state = state;
-    n.observed.deployment_id = parsed_deployment_id;
-    n.observed.last_seen = clock_();
-    if (port != 0) {
-        n.rpc_port = port;
-    }
-    return meaningful_change;
 }
 
 }  // namespace swarm::initiator

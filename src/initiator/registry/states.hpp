@@ -5,9 +5,13 @@
 #include <optional>
 #include <string_view>
 
-#include "registry/rpc_state.hpp"
+#include "types/types.hpp"
 
 namespace swarm::initiator {
+
+using types::ModelState;
+using types::NodeState;
+using types::RpcState;
 
 enum class NodeRole : std::uint8_t {
     Initiator,
@@ -34,89 +38,9 @@ enum class NodeRole : std::uint8_t {
     return std::nullopt;
 }
 
-// Node lifecycle state (FT-2.3.1 "Node states").
-enum class NodeState : std::uint8_t {
-    Connected,
-    InComposition,
-    Exit,
-    Unavailable,
-};
-
-[[nodiscard]] constexpr std::string_view to_string(NodeState state) {
-    switch (state) {
-        case NodeState::Connected:
-            return "connected";
-        case NodeState::InComposition:
-            return "in_composition";
-        case NodeState::Exit:
-            return "exit";
-        case NodeState::Unavailable:
-            return "unavailable";
-    }
-    return "unavailable";  // unreachable; silences -Wreturn-type
-}
-
-[[nodiscard]] constexpr std::optional<NodeState> parse_node_state(std::string_view text) {
-    if (text == "connected") {
-        return NodeState::Connected;
-    }
-    if (text == "in_composition") {
-        return NodeState::InComposition;
-    }
-    if (text == "exit") {
-        return NodeState::Exit;
-    }
-    if (text == "unavailable") {
-        return NodeState::Unavailable;
-    }
-    return std::nullopt;
-}
-
-// Model lifecycle state (FT-2.2 "Model state").
-enum class ModelState : std::uint8_t {
-    NotStarted,
-    Placing,
-    Ready,
-    Responding,
-    WaitingRebuild,
-};
-
-[[nodiscard]] constexpr std::string_view to_string(ModelState state) {
-    switch (state) {
-        case ModelState::NotStarted:
-            return "not_started";
-        case ModelState::Placing:
-            return "placing";
-        case ModelState::Ready:
-            return "ready";
-        case ModelState::Responding:
-            return "responding";
-        case ModelState::WaitingRebuild:
-            return "waiting_rebuild";
-    }
-    return "not_started";  // unreachable; silences -Wreturn-type
-}
-
-[[nodiscard]] constexpr std::optional<ModelState> parse_model_state(std::string_view text) {
-    if (text == "not_started") {
-        return ModelState::NotStarted;
-    }
-    if (text == "placing") {
-        return ModelState::Placing;
-    }
-    if (text == "ready") {
-        return ModelState::Ready;
-    }
-    if (text == "responding") {
-        return ModelState::Responding;
-    }
-    if (text == "waiting_rebuild") {
-        return ModelState::WaitingRebuild;
-    }
-    return std::nullopt;
-}
-
-enum class Phase : std::uint8_t {
+// OperationPhase of a network operation with a node, for adaptive timeouts.
+// Not deploy_phase of §5.1 (autopilot).
+enum class OperationPhase : std::uint8_t {
     Join,
     Heartbeat,
     RpcStart,
@@ -129,32 +53,32 @@ enum class AvailabilityContext : std::uint8_t {
     Deploying,
 };
 
-[[nodiscard]] constexpr std::string_view to_string(Phase phase) {
+[[nodiscard]] constexpr std::string_view to_string(OperationPhase phase) {
     switch (phase) {
-        case Phase::Join:
+        case OperationPhase::Join:
             return "join";
-        case Phase::Heartbeat:
+        case OperationPhase::Heartbeat:
             return "heartbeat";
-        case Phase::RpcStart:
+        case OperationPhase::RpcStart:
             return "rpc_start";
-        case Phase::ModelLoad:
+        case OperationPhase::ModelLoad:
             return "model_load";
     }
     return "join";  // unreachable; silences -Wreturn-type
 }
 
-[[nodiscard]] constexpr std::optional<Phase> parse_phase(std::string_view text) {
+[[nodiscard]] constexpr std::optional<OperationPhase> parse_operation_phase(std::string_view text) {
     if (text == "join") {
-        return Phase::Join;
+        return OperationPhase::Join;
     }
     if (text == "heartbeat") {
-        return Phase::Heartbeat;
+        return OperationPhase::Heartbeat;
     }
     if (text == "rpc_start") {
-        return Phase::RpcStart;
+        return OperationPhase::RpcStart;
     }
     if (text == "model_load") {
-        return Phase::ModelLoad;
+        return OperationPhase::ModelLoad;
     }
     return std::nullopt;
 }
@@ -234,7 +158,7 @@ struct DesiredState {
 struct ObservedState {
     std::uint64_t deployment_id = kNoDeployment;
     RpcState rpc_state = RpcState::Stopped;
-    std::optional<LayerRange> layers;
+    std::uint16_t rpc_port = 0;
     Measurements measurements;
     std::chrono::steady_clock::time_point last_seen{};
 };

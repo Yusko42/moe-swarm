@@ -9,12 +9,11 @@
 #include <unordered_map>
 #include <vector>
 
-#include "registry/rpc_state.hpp"
 #include "registry/states.hpp"
 
 namespace swarm::initiator {
 
-// Adaptive phase timeouts: timeout(phase) = clamp(base + k * RTT, base, cap).
+// Adaptive phase timeouts by phase
 namespace timeouts {
 
 struct PhaseTimeout {
@@ -22,15 +21,15 @@ struct PhaseTimeout {
     std::chrono::milliseconds deploying;
 };
 
-[[nodiscard]] constexpr PhaseTimeout for_phase(Phase phase) {
+[[nodiscard]] constexpr PhaseTimeout for_operation_phase(OperationPhase phase) {
     switch (phase) {
-        case Phase::Join:
+        case OperationPhase::Join:
             return {std::chrono::milliseconds{1000}, std::chrono::milliseconds{1000}};
-        case Phase::Heartbeat:
+        case OperationPhase::Heartbeat:
             return {std::chrono::milliseconds{2000}, std::chrono::milliseconds{5000}};
-        case Phase::RpcStart:
+        case OperationPhase::RpcStart:
             return {std::chrono::milliseconds{15000}, std::chrono::milliseconds{15000}};
-        case Phase::ModelLoad:
+        case OperationPhase::ModelLoad:
             return {std::chrono::milliseconds{60000}, std::chrono::milliseconds{60000}};
     }
     return {std::chrono::milliseconds{15000}, std::chrono::milliseconds{15000}};  // unreachable; silences -Wreturn-type
@@ -51,7 +50,6 @@ struct NodeRecord {
 
     // network
     std::string rpc_host;
-    int rpc_port = 0;
 
     // memory
     std::uint64_t memory_limit_bytes = 0;
@@ -61,7 +59,7 @@ struct NodeRecord {
     NodeCaps caps;
 
     // lifecycle
-    NodeState state = NodeState::Connected;
+    NodeState state = NodeState::Idle;
 
     // desired / observed state
     DesiredState desired{};
@@ -112,10 +110,10 @@ class NodeRegistry {
     ObserveResult observe(const std::string& node_id, ObservedState observed);
 
     // Node explicitly leaving the swarm (FT-2.3.1 "Выход").
-    bool mark_exit(const std::string& node_id);
+    bool mark_left(const std::string& node_id);
 
     // Not terminal: a subsequent observe() with running RPC and layers recovers it.
-    bool mark_unavailable(const std::string& node_id);
+    bool mark_lost(const std::string& node_id);
 
     // Does not touch observed. A repeat call with the same deployment_id
     // updates the result (e.g. after a placement fix).
@@ -144,9 +142,6 @@ class NodeRegistry {
     // deployment / weight loading autopilot passes AvailabilityContext::Deploying.
     [[nodiscard]] bool is_stale(const std::string& node_id, std::chrono::steady_clock::time_point now,
                                 AvailabilityContext ctx = AvailabilityContext::Ready) const;
-
-    // Compatibility shim until http_server.cpp migrates to observe().
-    bool update_rpc_state(const std::string& node_id, RpcState state, const std::string& deployment_id, int port);
 
    private:
     mutable std::mutex mu_;

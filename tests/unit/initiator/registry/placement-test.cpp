@@ -36,7 +36,7 @@ TEST(NodeRegistryPlacement, MarkVerified_StoresDeploymentAndRange) {
 TEST(NodeRegistryPlacement, MarkVerified_RejectsExitedNode) {
     NodeRegistry registry;
     const auto rec = registry.join("agent-1", "pc-1", 6 * kGib, "192.168.1.10");
-    ASSERT_TRUE(registry.mark_exit(rec.node_id));
+    ASSERT_TRUE(registry.mark_left(rec.node_id));
 
     EXPECT_FALSE(registry.mark_verified(rec.node_id, 1, LayerRange{0, 24}));
     EXPECT_FALSE(registry.find(rec.node_id)->verified_layers.has_value());

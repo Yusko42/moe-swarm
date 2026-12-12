@@ -10,13 +10,10 @@ namespace {
 
 constexpr std::uint64_t kGib = 1024ULL * 1024ULL * 1024ULL;
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): each argument has a distinct type.
-ObservedState make_observed(RpcState rpc, std::optional<LayerRange> layers = std::nullopt,
-                            std::uint64_t deployment_id = kNoDeployment) {
+ObservedState make_observed(RpcState rpc, std::uint64_t deployment_id = kNoDeployment) {
     ObservedState state;
     state.deployment_id = deployment_id;
     state.rpc_state = rpc;
-    state.layers = layers;
     return state;
 }
 
@@ -55,8 +52,7 @@ TEST(NodeRegistryObserve, Observe_ReportsVersionMismatch) {
         const auto rec = registry.join("agent-1", "pc-1", 6 * kGib, "192.168.1.10");
         ASSERT_TRUE(registry.set_desired(rec.node_id, make_desired(tc.desired)));
 
-        EXPECT_EQ(registry.observe(rec.node_id, make_observed(RpcState::Running, std::nullopt, tc.observed)),
-                  tc.expected);
+        EXPECT_EQ(registry.observe(rec.node_id, make_observed(RpcState::Running, tc.observed)), tc.expected);
 
         // Contract: a version mismatch is reported but still stored.
         const auto found = registry.find(rec.node_id);
@@ -69,50 +65,50 @@ TEST(NodeRegistryObserve, Observe_DerivesNodeState) {
     struct Case {
         const char* name;
         RpcState rpc;
-        std::optional<LayerRange> layers;
-        NodeState expected;
+        bool verified;
+        std::uint64_t verified_deployment;
+        std::uint64_t observed_deployment;
+        types::NodeState expected;
     };
     const auto cases = std::to_array<Case>({
-        {"running with layers is in composition", RpcState::Running, LayerRange{0, 24}, NodeState::InComposition},
-        {"running without layers is connected", RpcState::Running, std::nullopt, NodeState::Connected},
-        {"running with empty layers is connected", RpcState::Running, LayerRange{5, 5}, NodeState::Connected},
-        {"stopped is connected", RpcState::Stopped, std::nullopt, NodeState::Connected},
+        {"running + verified → assigned", RpcState::Running, true, 1, 1, types::NodeState::Assigned},
+        {"running, not verified → idle", RpcState::Running, false, 0, 1, types::NodeState::Idle},
+        {"running + verified for another deployment → idle", RpcState::Running, true, 1, 2, types::NodeState::Idle},
+        {"stopped + verified → idle", RpcState::Stopped, true, 1, 1, types::NodeState::Idle},
     });
-
     for (const auto& tc : cases) {
         SCOPED_TRACE(tc.name);
         NodeRegistry registry;
         const auto rec = registry.join("agent-1", "pc-1", 6 * kGib, "192.168.1.10");
-
-        registry.observe(rec.node_id, make_observed(tc.rpc, tc.layers));
-
-        const auto found = registry.find(rec.node_id);
-        ASSERT_TRUE(found.has_value());
-        EXPECT_EQ(found->state, tc.expected);
+        if (tc.verified) {
+            ASSERT_TRUE(registry.mark_verified(rec.node_id, tc.verified_deployment, LayerRange{0, 24}));
+        }
+        registry.observe(rec.node_id, make_observed(tc.rpc, tc.observed_deployment));
+        EXPECT_EQ(registry.find(rec.node_id)->state, tc.expected);
     }
 }
 
-TEST(NodeRegistryObserve, Observe_ExitIsTerminal) {
+TEST(NodeRegistryObserve, Observe_LeftIsTerminal) {
     NodeRegistry registry;
     const auto rec = registry.join("agent-1", "pc-1", 6 * kGib, "192.168.1.10");
-    ASSERT_TRUE(registry.mark_exit(rec.node_id));
+    ASSERT_TRUE(registry.mark_left(rec.node_id));
 
-    registry.observe(rec.node_id, make_observed(RpcState::Running, LayerRange{0, 24}));
+    registry.observe(rec.node_id, make_observed(RpcState::Running, 1));
 
     const auto found = registry.find(rec.node_id);
     ASSERT_TRUE(found.has_value());
-    EXPECT_EQ(found->state, NodeState::Exit);
+    EXPECT_EQ(found->state, NodeState::Left);
 }
 
-TEST(NodeRegistryObserve, SetDesiredAndMarkExit_ReturnValues) {
+TEST(NodeRegistryObserve, SetDesiredAndMarkLeft_ReturnValues) {
     NodeRegistry registry;
     const auto rec = registry.join("agent-1", "pc-1", 6 * kGib, "192.168.1.10");
 
     EXPECT_TRUE(registry.set_desired(rec.node_id, make_desired(1)));
     EXPECT_FALSE(registry.set_desired("n999", make_desired(1)));
 
-    EXPECT_TRUE(registry.mark_exit(rec.node_id));
-    EXPECT_FALSE(registry.mark_exit("n999"));
+    EXPECT_TRUE(registry.mark_left(rec.node_id));
+    EXPECT_FALSE(registry.mark_left("n999"));
 }
 
 TEST(NodeRegistryObserve, ModelState_DefaultAndRoundTrip) {
@@ -122,8 +118,8 @@ TEST(NodeRegistryObserve, ModelState_DefaultAndRoundTrip) {
     constexpr auto states = std::to_array<ModelState>({
         ModelState::Placing,
         ModelState::Ready,
-        ModelState::Responding,
-        ModelState::WaitingRebuild,
+        ModelState::Answering,
+        ModelState::RebuildPending,
         ModelState::NotStarted,
     });
     for (const auto state : states) {
@@ -155,32 +151,32 @@ TEST(NodeRegistryObserve, BaseMeasurement_FirstWins) {
     EXPECT_DOUBLE_EQ(cached->gen_tps, 10.0);
 }
 
-TEST(NodeRegistryObserve, MarkUnavailable_DoesNotOverrideExit) {
+TEST(NodeRegistryObserve, MarkLost_DoesNotOverrideLeft) {
     NodeRegistry registry;
     const auto rec = registry.join("agent-1", "pc-1", 6 * kGib, "192.168.1.10");
-    ASSERT_TRUE(registry.mark_exit(rec.node_id));
+    ASSERT_TRUE(registry.mark_left(rec.node_id));
 
     // A delayed loss timer must not revive the exited node.
-    EXPECT_FALSE(registry.mark_unavailable(rec.node_id));
-    EXPECT_EQ(registry.find(rec.node_id)->state, NodeState::Exit);
+    EXPECT_FALSE(registry.mark_lost(rec.node_id));
+    EXPECT_EQ(registry.find(rec.node_id)->state, NodeState::Left);
 
-    // A subsequent observe() with running+layers must not revive it either.
-    registry.observe(rec.node_id, make_observed(RpcState::Running, LayerRange{0, 24}));
-    EXPECT_EQ(registry.find(rec.node_id)->state, NodeState::Exit);
+    // A subsequent observe() must not revive it either.
+    registry.observe(rec.node_id, make_observed(RpcState::Running, 1));
+    EXPECT_EQ(registry.find(rec.node_id)->state, NodeState::Left);
 }
 
-TEST(NodeRegistryObserve, MarkUnavailable_TransitionsConnectedToUnavailable) {
+TEST(NodeRegistryObserve, MarkLost_TransitionsIdleToLostAndBack) {
     NodeRegistry registry;
     const auto rec = registry.join("agent-1", "pc-1", 6 * kGib, "192.168.1.10");
-    ASSERT_EQ(registry.find(rec.node_id)->state, NodeState::Connected);
+    ASSERT_EQ(registry.find(rec.node_id)->state, NodeState::Idle);
 
-    EXPECT_TRUE(registry.mark_unavailable(rec.node_id));
-    EXPECT_EQ(registry.find(rec.node_id)->state, NodeState::Unavailable);
+    EXPECT_TRUE(registry.mark_lost(rec.node_id));
+    EXPECT_EQ(registry.find(rec.node_id)->state, NodeState::Lost);
 
-    // Unavailable is not terminal: the next observe() with running+layers
-    // returns the node to the composition.
-    registry.observe(rec.node_id, make_observed(RpcState::Running, LayerRange{0, 24}));
-    EXPECT_EQ(registry.find(rec.node_id)->state, NodeState::InComposition);
+    // Lost is not terminal: verified placement + running RPC brings it back.
+    ASSERT_TRUE(registry.mark_verified(rec.node_id, 1, LayerRange{0, 24}));
+    registry.observe(rec.node_id, make_observed(RpcState::Running, 1));
+    EXPECT_EQ(registry.find(rec.node_id)->state, NodeState::Assigned);
 }
 
 }  // namespace

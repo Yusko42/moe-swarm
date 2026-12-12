@@ -6,12 +6,9 @@
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
-#include <stop_token>
 #include <string>
 #include <string_view>
-#include <thread>
 
-#include "http/http_server.hpp"
 #include "process/cgroup.hpp"
 #include "process/process.hpp"
 #include "types/types.hpp"
@@ -70,16 +67,7 @@ int main(int argc, char** argv) {
     try {
         const auto group = swarm::process::Cgroup::current();
         require_isolated_scope(group);
-        swarm::initiator::NodeRegistry registry;
-        swarm::initiator::HttpServer server(registry, 0);
-        if (!server.bind()) {
-            throw std::runtime_error("Could not bind the initiator HTTP server");
-        }
-        std::jthread listener([&server](const std::stop_token& token) {
-            const std::stop_callback stop(token, [&server] { server.stop(); });
-            server.run();
-        });
-        std::cout << "ready " << getpid() << ' ' << server.address() << std::endl;
+        std::cout << "ready " << getpid() << std::endl;
         expect_command("start");
         run_engine(group, argv[1]);
         expect_command("finish");

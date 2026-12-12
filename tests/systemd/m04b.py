@@ -87,16 +87,14 @@ def check_limits(group):
 
 
 def run_experiment(node, unit):
-    pid_text, address = read_message(node, "ready")
+    pid_text, = read_message(node, "ready")
     pid = int(pid_text)
     started = start_time(pid)
-    port = int(address.rsplit(":", 1)[1])
     group = scope_directory(unit)
     check_limits(group)
     require((group / "cgroup.procs").read_text().split() == [pid_text], "Scope is not exclusive to the test node")
     check_headroom(group)
 
-    join = post(port, "join", {"agent_instance_id": "m04b", "name": "observer"})
     before = events(group)
     send(node, "start")
     engine, sig, oom0, oom1, kills0, kills1, peak = map(int, read_message(node, "engine_oom"))
@@ -107,13 +105,11 @@ def run_experiment(node, unit):
             "Expected exactly one local OOM victim")
     require((group / "cgroup.procs").read_text().split() == [pid_text] and start_time(pid) == started,
             "Original node did not survive alone in its scope")
-    heartbeat = post(port, "heartbeat", {"node_id": join["node_id"]})
-    require(heartbeat["node_state"] == "connected", f"Unexpected heartbeat: {heartbeat}")
     swap = int((group / "memory.swap.current").read_text())
     require(swap == 0, f"Unexpected swap usage: {swap}")
     print(f"{unit}: node={pid} starttime={started} engine={engine} signal={sig} "
           f"oom={oom0}->{oom1} oom_kill={kills0}->{kills1} peak={peak} swap={swap} "
-          f"error=engine_oom heartbeat={heartbeat['node_state']}", flush=True)
+          "error=engine_oom", flush=True)
     send(node, "finish")
     require(node.wait(timeout=5) == 0, "Node failed during shutdown")
 

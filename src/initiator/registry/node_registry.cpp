@@ -131,6 +131,15 @@ bool NodeRegistry::mark_verified(const std::string& node_id, std::uint64_t deplo
     if (it == by_node_id_.end() || it->second.state == types::NodeState::Left) {
         return false;
     }
+
+    if (it->second.verified_layers.has_value() && it->second.verified_layers->deployment_id > deployment_id) {
+        return false;
+    }
+    // A verification older than the currently desired deployment is stale
+    if (it->second.desired.deployment_id > deployment_id) {
+        return false;
+    }
+
     it->second.verified_layers = VerifiedLayers{.deployment_id = deployment_id, .range = verified};
     return true;
 }
@@ -146,7 +155,7 @@ bool NodeRegistry::placement_mismatch(const std::string& node_id) const {
     if (!rec.desired.layers.has_value() || !rec.verified_layers.has_value()) {
         return false;
     }
-    // Verification from old deployment_id is not valid for the new one (§5.1)
+    // Verification from old deployment_id is not valid for the new one
     if (rec.verified_layers->deployment_id != rec.desired.deployment_id) {
         return false;
     }

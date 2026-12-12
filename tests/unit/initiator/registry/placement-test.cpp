@@ -104,17 +104,32 @@ TEST(NodeRegistryPlacement, PlacementMismatch_IgnoresVerificationForOtherDeploym
     NodeRegistry registry;
     const auto rec = registry.join("agent-1", "pc-1", 6 * kGib, "192.168.1.10");
 
-    // Desired is deployment 2, verification is from deployment 1.
-    ASSERT_TRUE(registry.set_desired(rec.node_id, make_desired(2, LayerRange{0, 12})));
+    // Deployment 1 was verified before the rebuild starts.
+    ASSERT_TRUE(registry.set_desired(rec.node_id, make_desired(1, LayerRange{0, 24})));
     ASSERT_TRUE(registry.mark_verified(rec.node_id, 1, LayerRange{0, 24}));
 
-    // Different deployment_id: the verification is not applicable, no mismatch.
-    EXPECT_FALSE(registry.placement_mismatch(rec.node_id));
+    // Autopilot switches to deployment 2. The old verification is not erased
+    // by set_desired: a Lost node during a rebuild must still be shown with
+    // its last known placement.
+    ASSERT_TRUE(registry.set_desired(rec.node_id, make_desired(2, LayerRange{0, 12})));
 
     const auto found = registry.find(rec.node_id);
     ASSERT_TRUE(found.has_value());
     ASSERT_TRUE(found->verified_layers.has_value());
-    EXPECT_EQ(found->verified_layers->deployment_id, 1U);  // not overwritten
+    EXPECT_EQ(found->verified_layers->deployment_id, 1U);  // preserved for display
+
+    // Mismatch check: verification belongs to deployment 1, desired is 2 —
+    // not comparable, no mismatch.
+    EXPECT_FALSE(registry.placement_mismatch(rec.node_id));
+
+    // A late verification from deployment 1 after the switch is stale and
+    // must not touch the record.
+    EXPECT_FALSE(registry.mark_verified(rec.node_id, 1, LayerRange{0, 24}));
+    EXPECT_EQ(registry.find(rec.node_id)->verified_layers->deployment_id, 1U);
+
+    // After the new deployment is verified, the comparison becomes valid.
+    ASSERT_TRUE(registry.mark_verified(rec.node_id, 2, LayerRange{0, 12}));
+    EXPECT_FALSE(registry.placement_mismatch(rec.node_id));
 }
 
 TEST(NodeRegistryPlacement, WorkShare_DerivedFromVerifiedLayers) {
@@ -149,6 +164,38 @@ TEST(NodeRegistryPlacement, WorkShare_DerivedFromVerifiedLayers) {
     const auto new_share = registry.work_share(rec.node_id, 48);
     ASSERT_TRUE(new_share.has_value());
     EXPECT_DOUBLE_EQ(*new_share, 0.25);
+}
+
+TEST(NodeRegistryPlacement, MarkVerified_RejectsLateVerificationFromOlderDeployment) {
+    NodeRegistry registry;
+    const auto rec = registry.join("agent-1", "pc-1", 6 * kGib, "192.168.1.10");
+
+    // Deployment 7 verified.
+    ASSERT_TRUE(registry.set_desired(rec.node_id, make_desired(7, LayerRange{0, 24})));
+    ASSERT_TRUE(registry.mark_verified(rec.node_id, 7, LayerRange{0, 24}));
+
+    // Deployment 8 desired and verified.
+    ASSERT_TRUE(registry.set_desired(rec.node_id, make_desired(8, LayerRange{0, 12})));
+    ASSERT_TRUE(registry.mark_verified(rec.node_id, 8, LayerRange{0, 12}));
+
+    // Late verification from deployment 7 arrives: must be rejected.
+    EXPECT_FALSE(registry.mark_verified(rec.node_id, 7, LayerRange{0, 24}));
+
+    const auto found = registry.find(rec.node_id);
+    ASSERT_TRUE(found.has_value());
+    ASSERT_TRUE(found->verified_layers.has_value());
+    EXPECT_EQ(found->verified_layers->deployment_id, 8U);
+    EXPECT_EQ(found->verified_layers->range.end, 12U);
+}
+
+TEST(NodeRegistryPlacement, MarkVerified_RejectsVerificationOlderThanDesired) {
+    NodeRegistry registry;
+    const auto rec = registry.join("agent-1", "pc-1", 6 * kGib, "192.168.1.10");
+
+    ASSERT_TRUE(registry.set_desired(rec.node_id, make_desired(8, LayerRange{0, 12})));
+    // Verification from deployment 7 arrives while desired is 8: irrelevant.
+    EXPECT_FALSE(registry.mark_verified(rec.node_id, 7, LayerRange{0, 24}));
+    EXPECT_FALSE(registry.find(rec.node_id)->verified_layers.has_value());
 }
 
 }  // namespace

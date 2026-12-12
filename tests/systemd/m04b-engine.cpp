@@ -1,5 +1,6 @@
 #include <unistd.h>
 
+#include <array>
 #include <cstddef>
 #include <cstdlib>
 #include <exception>
@@ -45,9 +46,10 @@ int main(int argc, char** argv) {
         std::cerr << "engine_pid=" << getpid() << " ppid=" << getppid() << " oom_score_adj=" << adjustment
                   << " cgroup=" << group.directory().string() << '\n';
         constexpr std::size_t kAllocation = 96 * kMiB;
-        const auto pages = std::make_unique_for_overwrite<volatile std::byte[]>(kAllocation);
+        using Pages = std::array<volatile std::byte, kAllocation>;
+        const auto pages = std::make_unique_for_overwrite<Pages>();
         for (std::size_t offset = 0; offset < kAllocation; offset += static_cast<std::size_t>(page_size)) {
-            pages[offset] = std::byte{1};
+            (*pages)[offset] = std::byte{1};
         }
         std::cerr << "Engine touched 96 MiB without being killed\n";
     } catch (const std::exception& error) {

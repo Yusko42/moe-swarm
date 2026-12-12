@@ -52,7 +52,7 @@ using types::RpcState;
 | `VerifiedLayers` | `initiator` | `deployment_id` + `range` — результат сверки autopilot'ом. Недействителен для другого `deployment_id` |
 | `BaseMeasurement` | `initiator` | `mode` + `prompt_tps` + `gen_tps` + `captured_at` |
 | `MemoryBudget` | `initiator` | `limit_bytes` + `available_bytes` — лимит `--memory` и `MemAvailable` при подключении |
-| `NodeRecord` | `initiator` | Запись узла: identity (`node_id`, `agent_instance_id`, `name`, `role`), сеть (`rpc_host`), память, `state` (`types::NodeState`), `desired`, `observed`, `verified_layers` |
+| `NodeRecord` | `initiator` | Запись узла: identity (`node_id`, `agent_instance_id`, `name`, `role`), сеть (`rpc_host`), память, `caps` (`NodeCaps` — §6.1), `state` (`types::NodeState`), `desired`, `observed` (содержит `rpc_port`), `verified_layers` |
 
 Константы:
 
@@ -112,6 +112,7 @@ bool is_stale(node_id, steady_clock::time_point now, AvailabilityContext = Ready
 | Результат | Когда | Реакция |
 |---|---|---|
 | `bool false` | Неизвестный `node_id` в `set_desired` / `mark_*` | Отличить «нет узла» от «не применилось» |
+| `bool false` | `Left`-узел в `mark_lost` / `mark_verified` | Терминальное состояние: операция не применяется; вызывающий (loop, autopilot) игнорирует |
 | `ObserveResult::UnknownNode` | `observe()` для неизвестного `node_id` | Запись не создаётся |
 | `ObserveResult::VersionMismatch` | `desired.deployment_id != kNoDeployment` и не совпадает с `observed.deployment_id` | Запись сохраняется; autopilot решает |
 | `set_base_measurement() == false` | Базовый замер уже зафиксирован | Не перезаписывается |
@@ -136,7 +137,7 @@ bool is_stale(node_id, steady_clock::time_point now, AvailabilityContext = Ready
 - `set_base_measurement()` — «первый выигрывает».
 - `swarm_id_` — константа `"s1"` (TODO: сделать уникальным).
 - Все публичные методы берут `std::lock_guard` на `mu_`.
-- `work_share()` = `verified_layers->range.count() / total_layers`. `nullopt` для неизвестного узла, `total_layers == 0` или без `verified_layers`. Не сверяет `deployment_id` — решение «показывать или нет» за display-уровнем (для `Unavailable`-узла показываем последнюю сверку, ФТ-2 п.4.2).
+- `work_share()` = `verified_layers->range.count() / total_layers`. `nullopt` для неизвестного узла, `total_layers == 0` или без `verified_layers`. Не сверяет `deployment_id` — решение «показывать или нет» за display-уровнем (для `Lost`-узла показываем последнюю сверку, ФТ-2 п.4.2).
 
 ### Тесты
 

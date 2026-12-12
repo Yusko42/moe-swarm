@@ -11,6 +11,7 @@
 #include <csignal>
 #include <cstring>
 #include <stdexcept>
+#include <string_view>
 #include <system_error>
 
 #include "process.hpp"
@@ -18,16 +19,15 @@
 namespace swarm::process {
 namespace {
 
+using Operation = std::array<char, 40>;
+
 struct LaunchError {
     int number;
-    char operation[40];
+    Operation operation;
 };
 
-template <std::size_t N>
-[[noreturn]] void fail_child(int socket, const char (&operation)[N]) noexcept {
-    LaunchError failure{errno, {}};
-    static_assert(N <= sizeof(failure.operation));
-    std::memcpy(failure.operation, operation, N);
+[[noreturn]] void fail_child(int socket, const Operation& operation) noexcept {
+    const LaunchError failure{errno, operation};
     TEMP_FAILURE_RETRY(send(socket, &failure, sizeof(failure), MSG_NOSIGNAL));
     _exit(127);
 }
@@ -35,23 +35,22 @@ template <std::size_t N>
 void set_engine_oom_score(int socket) noexcept {
     auto file = static_cast<int>(TEMP_FAILURE_RETRY(open("/proc/self/oom_score_adj", O_WRONLY | O_CLOEXEC)));
     if (file < 0) {
-        fail_child(socket, "open oom_score_adj");
+        fail_child(socket, {"open oom_score_adj"});
     }
-    constexpr char score[] = "500";
-    constexpr auto length = sizeof(score) - 1;
-    auto written = TEMP_FAILURE_RETRY(write(file, score, length));
-    if (written != length) {
+    constexpr std::string_view score = "500";
+    auto written = TEMP_FAILURE_RETRY(write(file, score.data(), score.size()));
+    if (written != static_cast<ssize_t>(score.size())) {
         if (written >= 0) {
             errno = EIO;
         }
-        fail_child(socket, "write oom_score_adj");
+        fail_child(socket, {"write oom_score_adj"});
     }
     close(file);
 }
 
 [[noreturn]] void exec_child(int socket, Role role, pid_t parent, char* const* argv) noexcept {
     if (prctl(PR_SET_PDEATHSIG, SIGKILL, 0L, 0L, 0L) < 0) {
-        fail_child(socket, "prctl(PR_SET_PDEATHSIG)");
+        fail_child(socket, {"prctl(PR_SET_PDEATHSIG)"});
     }
     if (getppid() != parent) {
         _exit(127);
@@ -69,7 +68,7 @@ void set_engine_oom_score(int socket) noexcept {
     action.sa_handler = SIG_DFL;
     sigemptyset(&action.sa_mask);
     if (sigaction(SIGTERM, &action, nullptr) < 0) {
-        fail_child(socket, "sigaction(SIGTERM)");
+        fail_child(socket, {"sigaction(SIGTERM)"});
     }
     sigset_t signals;
     sigemptyset(&signals);
@@ -77,13 +76,13 @@ void set_engine_oom_score(int socket) noexcept {
     const int mask_error = pthread_sigmask(SIG_UNBLOCK, &signals, nullptr);
     if (mask_error != 0) {
         errno = mask_error;
-        fail_child(socket, "unblock SIGTERM");
+        fail_child(socket, {"unblock SIGTERM"});
     }
     if (role == Role::Engine) {
         set_engine_oom_score(socket);
     }
     execv(argv[0], argv);
-    fail_child(socket, "execv");
+    fail_child(socket, {"execv"});
 }
 
 std::vector<char*> make_argv(std::string& executable, std::vector<std::string>& arguments) {
@@ -128,7 +127,7 @@ class LaunchSocket {
             throw std::system_error(received < 0 ? errno : EIO, std::generic_category(), "receive launch result");
         }
         throw std::system_error(failure.number, std::generic_category(),
-                                std::string(failure.operation) + " " + executable);
+                                std::string(failure.operation.data()) + " " + executable);
     }
 
    private:

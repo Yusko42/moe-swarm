@@ -430,7 +430,7 @@ struct ChatDispatcher::Impl {
                 [this, id, epoch](EngineStartedInfo info) {
                     info.generation_epoch = epoch;
                     if (is_current(id, epoch)) {
-                        handle_started(std::move(info));
+                        handle_started(info);
                     }
                 },
             .on_token =
@@ -919,7 +919,7 @@ void ChatDispatcher::broadcast_notice(const Notice& notice) { impl_->broadcast_n
 
 void ChatDispatcher::stop_all(const StopRequest& request) { impl_->stop_all(request.code, request.message); }
 
-void ChatDispatcher::on_engine_started(EngineStartedInfo info) { impl_->handle_started(std::move(info)); }
+void ChatDispatcher::on_engine_started(EngineStartedInfo info) { impl_->handle_started(info); }
 
 void ChatDispatcher::on_engine_token(types::RequestId id, std::string_view text, std::uint64_t generation_epoch) {
     impl_->handle_token(id, text, generation_epoch);

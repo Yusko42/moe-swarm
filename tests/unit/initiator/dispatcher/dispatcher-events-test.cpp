@@ -184,8 +184,60 @@ TEST(DispatcherEventsTest, AttachReplayFailureAbortsQueuedRequest) {
     auto sink = std::make_shared<RecordingSink>();
     sink->fail = true;
     EXPECT_EQ(harness.dispatcher.attach(submitted.request_id, sink, 1), AttachStatus::Finished);
+    EXPECT_TRUE(sink->closed);
     EXPECT_EQ(harness.dispatcher.snapshot().waiting, 0U);
     EXPECT_EQ(harness.dispatcher.cancel(submitted.request_id), CancelStatus::AlreadyTerminal);
+}
+
+TEST(DispatcherEventsTest, TerminalDoneSendFailureStillClosesSink) {
+    Harness harness;
+    harness.dispatcher.set_model_status(ready_status());
+
+    const auto submitted = harness.dispatcher.submit(make_request(uuid_for(1)));
+    ASSERT_EQ(submitted.status, SubmitStatus::Accepted);
+
+    auto sink = std::make_shared<RecordingSink>();
+    ASSERT_EQ(harness.dispatcher.attach(submitted.request_id, sink, 1), AttachStatus::Ok);
+    harness.engine.started(0, 10, 7);
+
+    sink->fail = true;
+    harness.engine.done(0, GenerationDone{
+                               .reason = types::DoneReason::Eos,
+                               .output_tokens = 1,
+                               .context_tokens = 11,
+                               .predicted_tok_s = 4.0,
+                               .timings = std::nullopt,
+                               .generation_epoch = 0,
+                           });
+
+    EXPECT_TRUE(sink->closed);
+    EXPECT_EQ(sink->events.size(), 2U);
+    EXPECT_EQ(harness.dispatcher.snapshot().active, 0U);
+}
+
+TEST(DispatcherEventsTest, TerminalErrorSendFailureStillClosesSink) {
+    Harness harness;
+    harness.dispatcher.set_model_status(ready_status());
+
+    const auto submitted = harness.dispatcher.submit(make_request(uuid_for(1)));
+    ASSERT_EQ(submitted.status, SubmitStatus::Accepted);
+
+    auto sink = std::make_shared<RecordingSink>();
+    ASSERT_EQ(harness.dispatcher.attach(submitted.request_id, sink, 1), AttachStatus::Ok);
+    harness.engine.started(0, 10, 7);
+
+    sink->fail = true;
+    harness.engine.error(0, GenerationFailure{
+                                .code = types::ErrorCode::EngineCrashed,
+                                .message = "crash",
+                                .input_tokens = std::nullopt,
+                                .limit = std::nullopt,
+                                .generation_epoch = 0,
+                            });
+
+    EXPECT_TRUE(sink->closed);
+    EXPECT_EQ(sink->events.size(), 2U);
+    EXPECT_EQ(harness.dispatcher.snapshot().active, 0U);
 }
 
 TEST(DispatcherEventsTest, DisconnectRemovesQueuedRequest) {

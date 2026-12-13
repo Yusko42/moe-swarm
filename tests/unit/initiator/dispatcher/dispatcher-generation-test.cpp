@@ -82,6 +82,27 @@ TEST(DispatcherGenerationTest, PublicTokenWithCurrentEpochIsDelivered) {
     EXPECT_EQ(nlohmann::json::parse(sink->events.back().data).at("text"), "public");
 }
 
+TEST(DispatcherGenerationTest, StartedWithoutDeploymentIdUsesModelDeployment) {
+    Harness harness;
+    harness.dispatcher.set_model_status(ready_status());
+
+    const auto submitted = harness.dispatcher.submit(make_request(uuid_for(1)));
+    ASSERT_EQ(submitted.status, SubmitStatus::Accepted);
+
+    auto sink = std::make_shared<RecordingSink>();
+    ASSERT_EQ(harness.dispatcher.attach(submitted.request_id, sink, 1), AttachStatus::Ok);
+    harness.engine.started(0, 4, 0);
+
+    ASSERT_EQ(sink->events.size(), 2U);
+    EXPECT_EQ(sink->events[1].event, event_names::kStarted);
+    EXPECT_EQ(nlohmann::json::parse(sink->events[1].data).at("deployment_id"), 7U);
+
+    const auto snapshot = harness.dispatcher.snapshot();
+    EXPECT_EQ(snapshot.active, 1U);
+    ASSERT_TRUE(snapshot.active_deployment_id.has_value());
+    EXPECT_EQ(snapshot.active_deployment_id.value_or(0), 7U);
+}
+
 TEST(DispatcherGenerationTest, WrongDeploymentInStartedFailsRequest) {
     Harness harness;
     harness.dispatcher.set_model_status(ready_status());

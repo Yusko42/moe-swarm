@@ -6,7 +6,6 @@
 namespace swarm::initiator::dispatcher {
 
 inline constexpr std::size_t kMaxWaiting = 16;
-inline constexpr std::size_t kMaxActive = 1;
 inline constexpr std::chrono::minutes kIdempotencyTtl{10};
 inline constexpr std::chrono::seconds kCancelGrace{2};
 inline constexpr std::size_t kPreAttachMaxEvents = 1024;

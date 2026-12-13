@@ -76,6 +76,13 @@ struct ChatDispatcher::Impl {
     bool emit(detail::RequestRecord& record, ChatEvent event) {
         if (record.sink) {
             if (!record.sink->send(event)) {
+                // A failed send does not guarantee that the sink has closed its
+                // transport (the contract only says false = overflow/disconnect).
+                // Close it explicitly before dropping the reference: otherwise a
+                // terminal event that fails to send would leave the SSE stream
+                // open on the HTTP layer, because finish()/close_sink() would no
+                // longer see a sink.
+                record.sink->close();
                 record.sink.reset();
                 record.stream_closed = true;
                 record.stream_lost = true;
@@ -292,22 +299,22 @@ struct ChatDispatcher::Impl {
         release_active();
     }
 
-    void handle_started(const types::RequestId& id, EngineStartedInfo info) {
-        auto* record = find(id);
-        if (record == nullptr || active_id != id || record->state != detail::RequestState::Starting ||
+    void handle_started(EngineStartedInfo info) {
+        auto* record = find(info.request_id);
+        if (record == nullptr || active_id != info.request_id || record->state != detail::RequestState::Starting ||
             info.generation_epoch != record->generation_epoch) {
             return;
         }
-        if ((info.deployment_id == 0 && model.deployment_id != 0) ||
-            (info.deployment_id != 0 && info.deployment_id != model.deployment_id)) {
+        if (info.deployment_id != 0 && model.deployment_id != 0 && info.deployment_id != model.deployment_id) {
             fail_active(*record, types::ErrorCode::PlacementMismatch, "deployment mismatch");
             pump();
             return;
         }
+        const auto deployment_id = info.deployment_id != 0 ? info.deployment_id : model.deployment_id;
         record->state = detail::RequestState::Active;
-        record->deployment_id = info.deployment_id;
+        record->deployment_id = deployment_id;
         ++record->event_id;
-        if (!emit(*record, started_event(record->event_id, info.input_tokens, record->attempt, info.deployment_id))) {
+        if (!emit(*record, started_event(record->event_id, info.input_tokens, record->attempt, deployment_id))) {
             abort_lost_stream(*record);
         }
     }
@@ -423,7 +430,7 @@ struct ChatDispatcher::Impl {
                 [this, id, epoch](EngineStartedInfo info) {
                     info.generation_epoch = epoch;
                     if (is_current(id, epoch)) {
-                        handle_started(id, info);
+                        handle_started(std::move(info));
                     }
                 },
             .on_token =
@@ -794,6 +801,7 @@ AttachStatus ChatDispatcher::attach(types::RequestId id, std::shared_ptr<ChatEve
 
     for (const auto& event : record->pending_events) {
         if (!record->sink->send(event)) {
+            record->sink->close();
             record->sink.reset();
             record->stream_closed = true;
             record->buffer_overflow = false;
@@ -911,7 +919,7 @@ void ChatDispatcher::broadcast_notice(const Notice& notice) { impl_->broadcast_n
 
 void ChatDispatcher::stop_all(const StopRequest& request) { impl_->stop_all(request.code, request.message); }
 
-void ChatDispatcher::on_engine_started(EngineStartedInfo info) { impl_->handle_started(info.request_id, info); }
+void ChatDispatcher::on_engine_started(EngineStartedInfo info) { impl_->handle_started(std::move(info)); }
 
 void ChatDispatcher::on_engine_token(types::RequestId id, std::string_view text, std::uint64_t generation_epoch) {
     impl_->handle_token(id, text, generation_epoch);

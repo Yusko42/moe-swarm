@@ -159,6 +159,7 @@ struct ObservedState {
     std::uint64_t deployment_id = kNoDeployment;
     RpcState rpc_state = RpcState::Stopped;
     std::uint16_t rpc_port = 0;
+    std::uint64_t seq = 0;
     Measurements measurements;
     std::chrono::steady_clock::time_point last_seen{};
 };
@@ -179,6 +180,7 @@ enum class ObserveResult : std::uint8_t {
     Ok,
     VersionMismatch,
     UnknownNode,
+    Stale,  // seq <= last known seq
 };
 
 }  // namespace swarm::initiator

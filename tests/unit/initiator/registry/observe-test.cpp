@@ -179,5 +179,77 @@ TEST(NodeRegistryObserve, MarkLost_TransitionsIdleToLostAndBack) {
     EXPECT_EQ(registry.find(rec.node_id)->state, NodeState::Assigned);
 }
 
+TEST(NodeRegistryObserve, Observe_Stale_DoesNotUpdateState) {
+    NodeRegistry registry;
+    const auto rec = registry.join("agent-1", "pc-1", 6 * kGib, "192.168.1.10");
+
+    ObservedState first;
+    first.seq = 5;
+    first.rpc_state = RpcState::Running;
+    first.deployment_id = 1;
+    EXPECT_EQ(registry.observe(rec.node_id, first), ObserveResult::Ok);
+    EXPECT_EQ(registry.find(rec.node_id)->observed.seq, 5U);
+    EXPECT_EQ(registry.find(rec.node_id)->observed.rpc_state, RpcState::Running);
+
+    // Replay with the same seq: rejected, registry untouched.
+    ObservedState replay;
+    replay.seq = 5;
+    replay.rpc_state = RpcState::Stopped;  // would clobber if not stale
+    EXPECT_EQ(registry.observe(rec.node_id, replay), ObserveResult::Stale);
+    EXPECT_EQ(registry.find(rec.node_id)->observed.seq, 5U);
+    EXPECT_EQ(registry.find(rec.node_id)->observed.rpc_state, RpcState::Running);
+
+    // Older seq: also rejected.
+    ObservedState older;
+    older.seq = 4;
+    older.rpc_state = RpcState::Stopped;
+    EXPECT_EQ(registry.observe(rec.node_id, older), ObserveResult::Stale);
+
+    // Newer seq: accepted.
+    ObservedState newer;
+    newer.seq = 6;
+    newer.rpc_state = RpcState::Stopped;
+    EXPECT_EQ(registry.observe(rec.node_id, newer), ObserveResult::Ok);
+    EXPECT_EQ(registry.find(rec.node_id)->observed.seq, 6U);
+    EXPECT_EQ(registry.find(rec.node_id)->observed.rpc_state, RpcState::Stopped);
+}
+
+TEST(NodeRegistryObserve, Observe_Stale_DoesNotRefreshLastSeen) {
+    auto now = steady_clock::time_point{seconds{100}};
+    NodeRegistry registry{[&now] { return now; }};
+    const auto rec = registry.join("agent-1", "pc-1", 6 * kGib, "192.168.1.10");
+
+    ObservedState fresh;
+    fresh.seq = 10;
+    ASSERT_EQ(registry.observe(rec.node_id, fresh), ObserveResult::Ok);
+    const auto first_seen = registry.find(rec.node_id)->observed.last_seen;
+    EXPECT_EQ(first_seen, now);
+
+    now += seconds{5};
+    ObservedState replay;
+    replay.seq = 10;  // same as last
+    EXPECT_EQ(registry.observe(rec.node_id, replay), ObserveResult::Stale);
+    EXPECT_EQ(registry.find(rec.node_id)->observed.last_seen, first_seen);
+
+    // A node that only replays eventually goes stale.
+    EXPECT_TRUE(registry.is_stale(rec.node_id, now + seconds{10}));
+}
+
+TEST(NodeRegistryObserve, Observe_SeqZeroSkipsReplayCheck) {
+    // seq == 0 = "not supplied" (tests, legacy callers). Such observations
+    // bypass replay detection to keep the API compatible.
+    NodeRegistry registry;
+    const auto rec = registry.join("agent-1", "pc-1", 6 * kGib, "192.168.1.10");
+
+    ObservedState a;  // seq = 0
+    a.rpc_state = RpcState::Running;
+    EXPECT_EQ(registry.observe(rec.node_id, a), ObserveResult::Ok);
+
+    ObservedState b;  // seq = 0
+    b.rpc_state = RpcState::Stopped;
+    EXPECT_EQ(registry.observe(rec.node_id, b), ObserveResult::Ok);
+    EXPECT_EQ(registry.find(rec.node_id)->observed.rpc_state, RpcState::Stopped);
+}
+
 }  // namespace
 }  // namespace swarm::initiator

@@ -107,6 +107,7 @@ TEST(ObservedState, DefaultIsStoppedWithoutPort) {
     EXPECT_EQ(state.deployment_id, kNoDeployment);
     EXPECT_EQ(state.rpc_state, RpcState::Stopped);
     EXPECT_EQ(state.rpc_port, 0);
+    EXPECT_EQ(state.seq, 0U);
 }
 
 TEST(BaseMeasurement, DefaultIsRamOnlyAndZeroRates) {

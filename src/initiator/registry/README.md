@@ -48,7 +48,7 @@ using types::RpcState;
 | `Measurements` | `initiator` | `rtt_us` (0 = не измерено), `bandwidth_bps` (0 = не измерено), `cpu_score` — §7.4. Реестр хранит, не измеряет |
 | `NodeCaps` | `initiator` | `cores`, `memory_bandwidth_bps` — §6.1 caps; для `planner` |
 | `DesiredState` | `initiator` | `deployment_id` + `layers` — что autopilot/planner хочет видеть на узле |
-| `ObservedState` | `initiator` | `deployment_id` + `rpc_state` + `rpc_port` + `measurements` + `last_seen` — что узел репортит в heartbeat (§6.1). **Не содержит `layers`**: раскладка приходит отдельным `mark_verified()` от autopilot |
+| `ObservedState` | `initiator` | `deployment_id` + `rpc_state` + `rpc_port` + `seq` + `measurements` + `last_seen` — что узел репортит в heartbeat (§6.1). **Не содержит `layers`**: раскладка приходит отдельным `mark_verified()` от autopilot |
 | `VerifiedLayers` | `initiator` | `deployment_id` + `range` — результат сверки autopilot'ом. Недействителен для другого `deployment_id` |
 | `BaseMeasurement` | `initiator` | `mode` + `prompt_tps` + `gen_tps` + `captured_at` |
 | `MemoryBudget` | `initiator` | `limit_bytes` + `available_bytes` — лимит `--memory` и `MemAvailable` при подключении |
@@ -132,6 +132,7 @@ bool is_stale(node_id, steady_clock::time_point now, AvailabilityContext = Ready
 - `NodeState::Lost` не терминально: следующий `observe()` с `rpc_state == Running` и **валидным** `verified_layers` для текущего `deployment_id` возвращает `NodeState::Assigned`.
 - `NodeState::Assigned` ⇔ `observed.rpc_state == Running` **и** `verified_layers.has_value()` **и** `verified_layers->deployment_id == observed.deployment_id` **и** `verified_layers->range.count() > 0`. Всё остальное — `NodeState::Idle`. `observed.layers` не существует: раскладка приходит только от autopilot через `mark_verified()` (§5.1 verify phase).
 - `observe()` сохраняет запись даже при `VersionMismatch`; mismatch — сигнал вызывающему, не отказ.
+- `observe()` возвращает `Stale` и не изменяет запись, если `observed.seq != 0` и `observed.seq <= existing.observed.seq` (§6.1: seq монотонен, дубликаты отбрасываются). `last_seen` тоже не обновляется — узел, который присылает только replay, должен перейти в `Lost`. `seq == 0` означает «не задано» (тесты, legacy) и не проверяется.
 - `placement_mismatch()` возвращает `false`, если `desired.layers` или `verified_layers` не заданы, **или** `verified_layers->deployment_id != desired.deployment_id` (§5.1: сверка от старого деплоймента недействительна для нового).
 - `is_stale(node_id, now, ctx)` сравнивает `now - last_seen > for_availability(ctx)`. Строго больше (не ≥). RTT не участвует: §8 задаёт фиксированные значения по контексту. Неизвестный `node_id` — `false`.
 - `set_base_measurement()` — «первый выигрывает».

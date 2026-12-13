@@ -89,6 +89,11 @@ ObserveResult NodeRegistry::observe(const std::string& node_id, ObservedState ob
     }
 
     NodeRecord& n = it->second;
+    // Out-of-order message/reply: ignore it.
+    if (observed.seq != 0 && observed.seq <= n.observed.seq) {
+        return ObserveResult::Stale;
+    }
+
     n.observed = observed;
     n.observed.last_seen = clock_();
 

@@ -22,5 +22,9 @@ target_link_libraries(initiator
         nlohmann_json::nlohmann_json
 )
 
+if(TARGET swarm::process)
+    target_link_libraries(initiator PRIVATE swarm::process)
+endif()
+
 add_subdirectory(model_profile)
 add_subdirectory(planner)

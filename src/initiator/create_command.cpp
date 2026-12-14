@@ -1,6 +1,7 @@
 #include "create_command.hpp"
 
 #ifndef _WIN32
+#include "heartbeat_parser.hpp"
 #include "http/http_server.hpp"
 #include "loop/event_loop.hpp"
 #include "registry/node_registry.hpp"
@@ -86,6 +87,7 @@ EventLoop::Dispatcher make_dispatcher(NodeRegistry& registry) {
             req->reply(std::move(resp));
         } else if (const auto* req = std::get_if<HttpHeartbeatRequest>(&event)) {
             HttpResponse resp;
+
             const auto body = nlohmann::json::parse(req->body, nullptr, false);
             if (body.is_discarded() || !body.is_object()) {
                 resp.status = 400;
@@ -93,13 +95,22 @@ EventLoop::Dispatcher make_dispatcher(NodeRegistry& registry) {
                 req->reply(std::move(resp));
                 return;
             }
-            const auto node_id = body.value("node_id", "");
+
+            const auto node_id_it = body.find("node_id");
+            if (node_id_it == body.end() || !node_id_it->is_string()) {
+                resp.status = 400;
+                resp.body = R"({"error":{"code":"missing_node_id"}})";
+                req->reply(std::move(resp));
+                return;
+            }
+            const auto node_id = node_id_it->get<std::string>();
             if (node_id.empty()) {
                 resp.status = 400;
                 resp.body = R"({"error":{"code":"missing_node_id"}})";
                 req->reply(std::move(resp));
                 return;
             }
+
             const auto existing = registry.find(node_id);
             if (!existing.has_value()) {
                 resp.status = 404;
@@ -108,52 +119,29 @@ EventLoop::Dispatcher make_dispatcher(NodeRegistry& registry) {
                 return;
             }
 
-            // Start from the previous observed state so measurements / port are
-            // preserved when the heartbeat body omits them.
-            ObservedState observed = existing->observed;
-
-            if (body.contains("rpc") && body["rpc"].is_object()) {
-                const auto& rpc = body["rpc"];
-                if (rpc.contains("state")) {
-                    const auto text = rpc["state"].get<std::string>();
-                    if (const auto parsed = types::parse_rpc_state(text); parsed.has_value()) {
-                        observed.rpc_state = *parsed;
-                    }
-                }
-                if (rpc.contains("deployment_id")) {
-                    // deployment_id may be number or string; normalize
-                    if (rpc["deployment_id"].is_number()) {
-                        observed.deployment_id = rpc["deployment_id"].get<std::uint64_t>();
-                    } else if (rpc["deployment_id"].is_string()) {
-                        const auto text = rpc["deployment_id"].get<std::string>();
-                        std::uint64_t id = 0;
-                        const auto* first = text.data();
-                        const auto* last = first + text.size();
-                        const auto result = std::from_chars(first, last, id);
-                        if (result.ec == std::errc{} && result.ptr == last) {
-                            observed.deployment_id = id;
-                        }
-                    }
-                }
-                if (rpc.contains("port") && rpc["port"].is_number()) {
-                    observed.rpc_port = static_cast<std::uint16_t>(rpc["port"].get<unsigned>());
-                }
+            const auto parsed = parse_heartbeat(body, existing->observed);
+            if (!parsed) {
+                resp.status = 400;
+                resp.body = R"({"error":{"code":")" + parsed.error().code + R"("}})";
+                req->reply(std::move(resp));
+                return;
             }
 
-            const auto result = registry.observe(node_id, observed);
-            if (result == ObserveResult::VersionMismatch) {
-                // TODO: emit a log / let autopilot trigger rebuild in a follow-up.
+            const auto result = registry.observe(node_id, *parsed);
+            if (result == ObserveResult::UnknownNode) {
+                // Raced with a concurrent join/leave; extremely unlikely on the io thread.
+                resp.status = 404;
+                resp.body = R"({"error":{"code":"unknown_node"}})";
+                req->reply(std::move(resp));
+                return;
             }
+            // ObserveResult::Stale: replay/out-of-order was dropped by the registry.
+            // Respond 200 — the connection works, the client just needs to catch up.
 
-            // Re-fetch after observe() — state may have changed (Idle <-> Assigned).
-            // §6.1: node_state in heartbeat-reply is the initiator's DESIRED state.
-            // Until autopilot exists, echo the current observed state so the neighbour
-            // has feedback about how the initiator sees it.
             const auto updated = registry.find(node_id);
             nlohmann::json reply{{"node_state", std::string{types::to_string(updated->state)}},
                                  {"model_state", std::string{types::to_string(registry.model_state())}},
                                  {"commands", nlohmann::json::array()}};
-
             resp.body = reply.dump();
             req->reply(std::move(resp));
         }

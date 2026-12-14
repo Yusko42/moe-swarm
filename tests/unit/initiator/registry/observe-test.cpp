@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <cstdint>
 #include <optional>
 
@@ -7,6 +8,9 @@
 
 namespace swarm::initiator {
 namespace {
+
+using std::chrono::seconds;
+using std::chrono::steady_clock;
 
 constexpr std::uint64_t kGib = 1024ULL * 1024ULL * 1024ULL;
 

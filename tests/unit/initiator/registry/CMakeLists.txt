@@ -27,3 +27,9 @@ swarm_add_test(
         SOURCES placement-test.cpp
         LIBS initiator
 )
+
+swarm_add_test(
+    NAME    heartbeat-parser-test
+    SOURCES heartbeat-parser-test.cpp
+    LIBS    initiator
+)

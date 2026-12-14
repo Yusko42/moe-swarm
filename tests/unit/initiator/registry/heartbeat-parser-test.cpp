@@ -1,11 +1,10 @@
-#include "heartbeat_parser.hpp"
-
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <nlohmann/json.hpp>
 #include <string>
 
-#include <nlohmann/json.hpp>
+#include "heartbeat_parser.hpp"
 
 namespace swarm::initiator {
 namespace {

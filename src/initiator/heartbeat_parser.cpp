@@ -108,7 +108,7 @@ using nlohmann::json;
 }  // namespace
 
 tl::expected<ObservedState, HeartbeatParseError> parse_heartbeat(const nlohmann::json& body,
-                                                                  const ObservedState& previous) {
+                                                                 const ObservedState& previous) {
     if (!body.is_object()) {
         return fail("bad_json");
     }

@@ -1,9 +1,9 @@
 #pragma once  // NOLINT(llvm-header-guard)
 
+#include <nlohmann/json.hpp>
 #include <string>
 #include <tl/expected.hpp>
-
-#include <nlohmann/json.hpp>
+#include <utility>
 
 #include "registry/states.hpp"
 
@@ -16,6 +16,6 @@ struct HeartbeatParseError {
 };
 
 [[nodiscard]] tl::expected<ObservedState, HeartbeatParseError> parse_heartbeat(const nlohmann::json& body,
-                                                                                const ObservedState& previous);
+                                                                               const ObservedState& previous);
 
 }  // namespace swarm::initiator

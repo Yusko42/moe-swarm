@@ -1,6 +1,7 @@
 #include "node_registry.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <utility>
 
 namespace swarm::initiator {

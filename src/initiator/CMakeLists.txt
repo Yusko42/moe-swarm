@@ -4,6 +4,8 @@ find_package(Boost REQUIRED)
 find_package(Threads REQUIRED)
 find_package(tl-expected CONFIG REQUIRED)
 
+add_subdirectory(dispatcher)
+
 add_library(initiator STATIC
     create_options.cpp
     create_command.cpp
@@ -17,6 +19,7 @@ target_link_libraries(initiator
     PUBLIC
         swarm::types
         swarm::net
+        swarm::dispatcher
         Boost::boost
         Threads::Threads
         tl::expected
@@ -24,6 +27,10 @@ target_link_libraries(initiator
     PRIVATE
         CLI11::CLI11
 )
+
+if(TARGET swarm::process)
+    target_link_libraries(initiator PRIVATE swarm::process)
+endif()
 
 add_subdirectory(model_profile)
 add_subdirectory(planner)

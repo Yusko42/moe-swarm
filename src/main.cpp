@@ -7,9 +7,11 @@
 #include "create_command.hpp"
 #include "join_command.hpp"
 #include "model_profile_cli.hpp"
+#include "process/memory_scope.hpp"
 
 int main(int argc, char** argv) {
     try {
+        swarm::process::verify_scope_startup();
         std::string address;
         std::string memory;
 

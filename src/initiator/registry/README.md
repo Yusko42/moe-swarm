@@ -82,7 +82,13 @@ ObserveResult observe(node_id, ObservedState);
 // Явные переходы.
 bool mark_left(node_id);      // терминально: observe()/mark_lost() его не перетирают
 bool mark_lost(node_id);      // не терминально: следующий observe() восстанавливает
-bool mark_verified(node_id, deployment_id, LayerRange);  // отклоняет Left-узлы
+// mark_verified отклоняет запись в трёх случаях:
+//   - узел в состоянии Left (терминально, §5.1);
+//   - уже записана сверка с бо́льшим deployment_id (поздняя сверка
+//     старого deployment не перетирает новую, §5.1);
+//   - deployment_id меньше текущего desired.deployment_id (сверка
+//     старого deployment при уже начатом новом).
+bool mark_verified(node_id, deployment_id, LayerRange);
 
 // Производные.
 bool placement_mismatch(node_id) const;
@@ -113,15 +119,18 @@ bool is_stale(node_id, steady_clock::time_point now, AvailabilityContext = Ready
 |---|---|---|
 | `bool false` | Неизвестный `node_id` в `set_desired` / `mark_*` | Отличить «нет узла» от «не применилось» |
 | `bool false` | `Left`-узел в `mark_lost` / `mark_verified` | Терминальное состояние: операция не применяется; вызывающий (loop, autopilot) игнорирует |
+| `bool false` | `mark_verified` для `Left`-узла, при `verified->deployment_id > new` или `desired.deployment_id > new` | Поздняя сверка старого deployment не перезаписывает актуальную; вызывающий (autopilot) пишет в лог |
 | `ObserveResult::UnknownNode` | `observe()` для неизвестного `node_id` | Запись не создаётся |
 | `ObserveResult::VersionMismatch` | `desired.deployment_id != kNoDeployment` и не совпадает с `observed.deployment_id` | Запись сохраняется; autopilot решает |
 | `set_base_measurement() == false` | Базовый замер уже зафиксирован | Не перезаписывается |
+| `ObserveResult::Stale` | `observed.seq != 0` и `observed.seq <= existing.observed.seq` | Сообщение отброшено, запись не меняется; `last_seen` не обновляется; HTTP 200 клиенту |
 
 ### Зависимости
 
 | Зависимость | Описание |
 |---|---|
 | `types/types.hpp` | `NodeState`, `ModelState`, `RpcState`, `Bytes`, `NodeId`, `DeploymentId`, `to_string`, `parse_*` (§7.3 — единственный источник проводных значений) |
+| `heartbeat_parser.{hpp,cpp}` | разбор `POST /agent/v1/heartbeat` |
 
 ### Инварианты
 
@@ -130,6 +139,7 @@ bool is_stale(node_id, steady_clock::time_point now, AvailabilityContext = Ready
 - `observed.last_seen` всегда пишется реестром (`join`/`observe`) по `clock_()`. Аргумент `ObservedState::last_seen` игнорируется — иначе дефолтное epoch делало бы любой узел stale.
 - `NodeState::Left` терминально для `node_id`: `observe()` и `mark_lost()` не перетирают его. `mark_lost()` возвращает `false` для `Left`-узла — вызывающий (loop) должен это игнорировать (запоздавший таймер потери на покинувшем рой узле).
 - `NodeState::Lost` не терминально: следующий `observe()` с `rpc_state == Running` и **валидным** `verified_layers` для текущего `deployment_id` возвращает `NodeState::Assigned`.
+`mark_verified()` записывает `verified_layers` только при выполнении трёх условий: узел не `Left`, нет уже записанной сверки с большим `deployment_id`, и `deployment_id >= desired.deployment_id`. Оба deployment-guard'а закрывают сценарии поздней сверки: `7 → 8 → late 7` (первый guard) и `desired_8 → late verified_7` (второй guard). `set_desired(N+1)` **не стирает** `verified_N`: `/status` для `Lost`-узла показывает последнюю известную сверку (ФТ-2 п.4.2); `placement_mismatch` и `observe` сами проверяют `deployment_id` при чтении.
 - `NodeState::Assigned` ⇔ `observed.rpc_state == Running` **и** `verified_layers.has_value()` **и** `verified_layers->deployment_id == observed.deployment_id` **и** `verified_layers->range.count() > 0`. Всё остальное — `NodeState::Idle`. `observed.layers` не существует: раскладка приходит только от autopilot через `mark_verified()` (§5.1 verify phase).
 - `observe()` сохраняет запись даже при `VersionMismatch`; mismatch — сигнал вызывающему, не отказ.
 - `observe()` возвращает `Stale` и не изменяет запись, если `observed.seq != 0` и `observed.seq <= existing.observed.seq` (§6.1: seq монотонен, дубликаты отбрасываются). `last_seen` тоже не обновляется — узел, который присылает только replay, должен перейти в `Lost`. `seq == 0` означает «не задано» (тесты, legacy) и не проверяется.
@@ -146,9 +156,10 @@ bool is_stale(node_id, steady_clock::time_point now, AvailabilityContext = Ready
 
 - **`states-test.cpp`** — round-trip `to_string`/`parse_*` для `NodeRole`, `OperationPhase`, `BaseMeasurementMode`; `LayerRange::empty`/`count`/`operator==`; дефолты `DesiredState`/`ObservedState`/`BaseMeasurement`. `types::NodeState/ModelState/RpcState` покрыты в `types-test.cpp` — здесь не дублируются.
 - **`node-registry-test.cpp`** — идемпотентность `join`/`register_initiator`, `find`/`snapshot`, `observe` для известного/неизвестного узла, обновление `rpc_state`/`deployment_id`/`rpc_port`, `kNoDeployment` для пустого deployment.
-- **`observe-test.cpp`** — `Observe_UnknownNode_DoesNotStore`; `Observe_ReportsVersionMismatch` (запись сохраняется); `Observe_DerivesNodeState` (Idle ↔ Assigned по `verified_layers` для текущего `deployment_id`); `Observe_LeftIsTerminal`; `MarkLost_DoesNotOverrideLeft`; `MarkLost_TransitionsIdleToLostAndBack`; `set_desired`/`mark_left` возвращают `false` для неизвестного; `model_state` round-trip; `set_base_measurement` «первый выигрывает».
+- **`observe-test.cpp`** — `Observe_UnknownNode_DoesNotStore`; `Observe_ReportsVersionMismatch` (запись сохраняется); `Observe_DerivesNodeState` (Idle ↔ Assigned по `verified_layers` для текущего `deployment_id`); `Observe_LeftIsTerminal`; `MarkLost_DoesNotOverrideLeft`; `MarkLost_TransitionsIdleToLostAndBack`; `set_desired`/`mark_left` возвращают `false` для неизвестного; `model_state` round-trip; `set_base_measurement` «первый выигрывает»; `Observe_Stale_DoesNotUpdateState` (replay и out-of-order не меняют запись), `Observe_Stale_DoesNotRefreshLastSeen` (узел, присылающий только replay, переходит в `Lost`), `Observe_SeqZeroSkipsReplayCheck` (legacy-путь без `seq`).
 - **`timeouts-test.cpp`** — `for_operation_phase` значения из §5.1/§6.1/§8; `for_availability` = 3000/15000 мс; `is_stale` на границах (строго больше); неизвестный узел — не stale; `observe`/повторный `join` обновляют `last_seen`; RTT не участвует.
-- **`placement-test.cpp`** — `mark_verified` записывает deployment/range, отклоняет `Left`-узлы; `placement_mismatch` для совпадения / расхождения на 1 / >1 / отсутствия одной стороны / неизвестного узла; `OldVerificationDoesNotApplyToNewDeployment`; `IgnoresVerificationForOtherDeployment`; `work_share` по `verified_layers`.
+- **`placement-test.cpp`** — `mark_verified` записывает deployment/range, отклоняет `Left`-узлы; `placement_mismatch` для совпадения / расхождения на 1 / >1 / отсутствия одной стороны / неизвестного узла; `OldVerificationDoesNotApplyToNewDeployment`; `IgnoresVerificationForOtherDeployment`; `work_share` по `verified_layers`; `MarkVerified_RejectsLateVerificationFromOlderDeployment` (7 → 8 → late 7), `MarkVerified_RejectsVerificationOlderThanDesired` (`desired_8 → mark_verified(7)`).
+- **`heartbeat-parser-test.cpp`** — `parse_heartbeat` проверяет типы и диапазоны всех полей `rpc`/`measurements`/`seq` до преобразования; отсутствующие поля сохраняют значения `previous`; `deployment_id` принимается числом или десятичной строкой, `> kMaxDeploymentId` отклоняется; `port` вне `[0, 65535]` отклоняется; `state` — только валидное имя; на любой ошибке `create_command` возвращает 400 без вызова `registry.observe()`.
 
 ## Известные ограничения
 
@@ -156,9 +167,9 @@ bool is_stale(node_id, steady_clock::time_point now, AvailabilityContext = Ready
 - **`snapshot()` — лексикографическая сортировка.** Для `n1, n10, n11, n2, …` порядок не числовой. При большом рое (10+ узлов) — исправить на числовую сортировку по `node_id` или хранить `numeric_id` рядом с `next_id_`.
 - **`for_operation_phase` — фиксированные значения.** RTT-адаптация (§8, формула `clamp(base + k*RTT, base, cap)`) не реализована. Это не дефект — зафиксированный MVP, расширение в §13.3.
 - **`mark_verified` не пишет в `observed`.** Он обновляет только `verified_layers`. `observe()` сам пересчитывает `NodeState` из пары `(observed.rpc_state, verified_layers)`. Это позволяет `observe()` вызываться и до `mark_verified`, и после — без потери данных.
-- **Парсинг `deployment_id` из heartbeat — молча игнорирует malformed.** `"not-a-number"` не вызывает 400; `observed.deployment_id` остаётся прежним. Для MVP допустимо; строгая валидация — задача `dispatcher`.
 
 ## Ссылки
 
 - ФТ-2 (#19305): команда `/status`, состав роя, состояния узла.
 - Архитектура §5.1 (фазы развёртывания), §6.1 (heartbeat), §7.3 (проводные значения), §7.4 (замеры), §8 (тайм-ауты).
+- Архитектура §6.1 (heartbeat, `seq` монотонен, дубликаты отбрасываются).

@@ -5,6 +5,7 @@ add_subdirectory(net)
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_subdirectory(process)
+    add_subdirectory(measure)
 endif()
 
 add_subdirectory(initiator)

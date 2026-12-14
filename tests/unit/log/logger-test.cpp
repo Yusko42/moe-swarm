@@ -182,7 +182,7 @@ TEST_F(LogContractTest, RepairsFileContainingOnlyIncompleteRecord) {
 }
 
 int partial_write_scenario(const std::filesystem::path& path) {
-    struct rlimit original{};
+    struct rlimit original {};
     if (::getrlimit(RLIMIT_FSIZE, &original) != 0 || std::signal(SIGXFSZ, SIG_IGN) == SIG_ERR) return 1;
     try {
         {

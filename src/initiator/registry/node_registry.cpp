@@ -30,7 +30,7 @@ NodeRecord NodeRegistry::join(const std::string& agent_instance_id, const std::s
     }
 
     NodeRecord rec;
-    rec.node_id = "node" + std::to_string(next_id_++);
+    rec.node_id = "n" + std::to_string(next_id_++);
     rec.agent_instance_id = agent_instance_id;
     rec.name = name;
     rec.role = role;

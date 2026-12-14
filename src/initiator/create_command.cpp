@@ -20,6 +20,8 @@
 #include <stdexcept>
 
 #include "create_options.hpp"
+#include "process/memory_scope.hpp"
+#include "types/types.hpp"
 
 namespace swarm::initiator {
 namespace {
@@ -126,7 +128,7 @@ int run_create(const CreateCliArguments& args) {
     }
 
     const auto& options = std::get<CreateOptions>(result);
-    (void)options;
+    process::ensure_memory_scope(options.memory_gib * types::kGib);
 
 #ifndef NDEBUG
     std::clog << "Файл модели: " << args.model << '\n';

@@ -9,6 +9,8 @@
 
 #include "types/types.hpp"
 
+namespace swarm::log {
+
 /** @brief Идентификаторы роя и узла для каждой записи журнала. */
 struct LogContext {
     swarm::types::SwarmId swarm_id;
@@ -56,3 +58,5 @@ class SwarmLogger {
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
+
+}  // namespace swarm::log

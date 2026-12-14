@@ -5,20 +5,28 @@
 #include <spdlog/logger.h>
 #include <spdlog/sinks/rotating_file_sink.h>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <ctime>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <memory>
+#include <mutex>
 #include <nlohmann/json.hpp>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
+#include <vector>
 
 #include "types/types.hpp"
+
+namespace swarm::log {
 
 struct SwarmLogger::Impl {
     static constexpr std::size_t kMaxRecordBytes = 4096;
@@ -29,10 +37,82 @@ struct SwarmLogger::Impl {
         : swarm_id(uuid_text(context.swarm_id)),
           node_id(uuid_text(context.node_id)),
           // Четыре архива и текущий файл: всего пять файлов.
-          logger("swarm", std::make_shared<spdlog::sinks::rotating_file_sink_mt>(path.string(), kFileBytes, 4)) {
+          logger("swarm", open_sink(path)) {
         logger.set_pattern("%v");
         logger.set_error_handler([](const std::string& message) { throw std::runtime_error(message); });
         logger.flush_on(spdlog::level::info);
+    }
+
+    static void repair_tail(const std::filesystem::path& path) {
+        std::error_code error;
+        const bool present = std::filesystem::exists(path, error);
+        if (error) throw std::filesystem::filesystem_error("Не удалось проверить журнал", path, error);
+        if (!present) return;
+        if (!std::filesystem::is_regular_file(path)) {
+            throw std::runtime_error("Журнал должен быть обычным файлом: " + path.string());
+        }
+        std::ifstream input(path, std::ios::binary | std::ios::ate);
+        if (!input || input.tellg() < 0) {
+            throw std::runtime_error("Не удалось прочитать конец журнала: " + path.string());
+        }
+        const auto size = static_cast<std::streamoff>(input.tellg());
+        auto end = size;
+        std::array<char, kMaxRecordBytes> buffer{};
+        while (end > 0) {
+            const auto count = std::min(end, static_cast<std::streamoff>(buffer.size()));
+            input.seekg(end - count);
+            if (!input.read(buffer.data(), count)) {
+                throw std::runtime_error("Ошибка чтения конца журнала: " + path.string());
+            }
+            for (auto index = count; index > 0; --index) {
+                if (buffer[static_cast<std::size_t>(index - 1)] == '\n') {
+                    const auto keep = end - count + index;
+                    input.close();
+                    if (keep != size) std::filesystem::resize_file(path, static_cast<std::uintmax_t>(keep));
+                    return;
+                }
+            }
+            end -= count;
+        }
+        input.close();
+        if (size != 0) std::filesystem::resize_file(path, 0);
+    }
+
+    static std::shared_ptr<spdlog::sinks::rotating_file_sink_mt> open_sink(const std::filesystem::path& path) {
+        repair_tail(path);
+        return std::make_shared<spdlog::sinks::rotating_file_sink_mt>(path.string(), kFileBytes, 4);
+    }
+
+    void check_healthy() const {
+        if (failed) throw std::runtime_error("После ошибки записи журнал нужно открыть повторно");
+    }
+
+    void write(std::string_view line) {
+        const std::lock_guard lock(mutex);
+        check_healthy();
+        try {
+            logger.info("{}", line);
+        } catch (...) {
+            failed = true;
+            throw;
+        }
+    }
+
+    void flush() {
+        const std::lock_guard lock(mutex);
+        check_healthy();
+        try {
+            logger.flush();
+        } catch (...) {
+            failed = true;
+            throw;
+        }
+    }
+
+    static nlohmann::json monotonic_integer(std::int64_t value) {
+        const auto bound = static_cast<std::int64_t>(kMaxJsonInteger);
+        if (value > bound || value < -bound) return std::to_string(value);
+        return value;
     }
 
     static std::string uuid_text(const swarm::types::Uuid& id) {
@@ -156,22 +236,38 @@ struct SwarmLogger::Impl {
             std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
                 .count();
         nlohmann::json record{{"timestamp", timestamp()},
-                              {"ts_mono_ns", static_cast<std::int64_t>(mono)},
-                              {"event", event.event.substr(0, kMaxRecordBytes)},
+                              {"ts_mono_ns", monotonic_integer(static_cast<std::int64_t>(mono))},
+                              {"event", event.event},
                               {"swarm_id", swarm_id},
                               {"node_id", node_id}};
         add_fields(record, event);
         auto line = record.dump();
         if (line.size() + 1 > kMaxRecordBytes) {
-            // Сокращаем поля, а не готовый JSON; один байт оставляем для перевода строки.
+            // Имя события сохраняем; сокращается только список слоёв.
             record.erase("layers");
-            record["event"] = "x";
-            const auto fixed_size = record.dump().size() - 1;
-            auto name = event.event.substr(0, kMaxRecordBytes - 1 - fixed_size);
-            while (!name.empty() && name.back() == '_') {
-                name.pop_back();
+            if (record.dump().size() + 1 > kMaxRecordBytes) {
+                throw std::invalid_argument("Имя события не помещается в запись журнала до 4 КиБ");
             }
-            record["event"] = std::move(name);
+            if (event.layers) {
+                record["layers"] = nlohmann::json::array();
+                if (record.dump().size() + 1 > kMaxRecordBytes) {
+                    record.erase("layers");
+                } else {
+                    std::size_t low = 0;
+                    auto high = event.layers->size();
+                    while (low < high) {
+                        const auto mid = low + (high - low + 1) / 2;
+                        record["layers"] = std::vector<swarm::types::LayerIndex>(
+                            event.layers->begin(), std::next(event.layers->begin(), static_cast<std::ptrdiff_t>(mid)));
+                        if (record.dump().size() + 1 <= kMaxRecordBytes)
+                            low = mid;
+                        else
+                            high = mid - 1;
+                    }
+                    record["layers"] = std::vector<swarm::types::LayerIndex>(
+                        event.layers->begin(), std::next(event.layers->begin(), static_cast<std::ptrdiff_t>(low)));
+                }
+            }
             line = record.dump();
         }
         return line;
@@ -180,6 +276,8 @@ struct SwarmLogger::Impl {
     std::string swarm_id;
     std::string node_id;
     spdlog::logger logger;
+    std::mutex mutex;
+    bool failed = false;
 };
 
 SwarmLogger::SwarmLogger(const std::filesystem::path& path, const LogContext& context)
@@ -187,6 +285,8 @@ SwarmLogger::SwarmLogger(const std::filesystem::path& path, const LogContext& co
 
 SwarmLogger::~SwarmLogger() = default;
 
-void SwarmLogger::write(const LogEvent& event) { impl_->logger.info("{}", impl_->serialize(event)); }
+void SwarmLogger::write(const LogEvent& event) { impl_->write(impl_->serialize(event)); }
 
-void SwarmLogger::flush() { impl_->logger.flush(); }
+void SwarmLogger::flush() { impl_->flush(); }
+
+}  // namespace swarm::log

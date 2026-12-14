@@ -30,7 +30,7 @@ NodeRecord NodeRegistry::join(const std::string& agent_instance_id, const std::s
     }
 
     NodeRecord rec;
-    rec.node_id = "n" + std::to_string(next_id_++);
+    rec.node_id = "node" + std::to_string(next_id_++);
     rec.agent_instance_id = agent_instance_id;
     rec.name = name;
     rec.role = role;
@@ -89,25 +89,29 @@ ObserveResult NodeRegistry::observe(const std::string& node_id, ObservedState ob
         return ObserveResult::UnknownNode;
     }
 
-    NodeRecord& n = it->second;
-    // Out-of-order message/reply: ignore it.
-    if (observed.seq != 0 && observed.seq <= n.observed.seq) {
+    NodeRecord& node = it->second;
+    const auto last_seq = node.observed.seq;
+
+    // Out-of-order message/reply: ignore it;
+    // Also rejects seq == 0 once a positive seq has been observed:
+    // the stored counter must never regress to 0 (otherwise can accept old seq 11 -> 0 -> 10)
+    if (last_seq > 0 && observed.seq <= last_seq) {
         return ObserveResult::Stale;
     }
 
-    n.observed = observed;
-    n.observed.last_seen = clock_();
+    node.observed = observed;
+    node.observed.last_seen = clock_();
 
     // Left is terminal; Lost is not (a subsequent observe() recovers it).
-    if (n.state != types::NodeState::Left) {
-        const bool serving = n.observed.rpc_state == RpcState::Running && n.verified_layers.has_value() &&
-                             n.verified_layers->deployment_id == n.observed.deployment_id &&
-                             n.verified_layers->range.count() > 0;
-        n.state = serving ? types::NodeState::Assigned : types::NodeState::Idle;
+    if (node.state != types::NodeState::Left) {
+        const bool serving = node.observed.rpc_state == RpcState::Running && node.verified_layers.has_value() &&
+                             node.verified_layers->deployment_id == node.observed.deployment_id &&
+                             node.verified_layers->range.count() > 0;
+        node.state = serving ? types::NodeState::Assigned : types::NodeState::Idle;
     }
 
     const bool version_mismatch =
-        n.desired.deployment_id != kNoDeployment && n.observed.deployment_id != n.desired.deployment_id;
+        node.desired.deployment_id != kNoDeployment && node.observed.deployment_id != node.desired.deployment_id;
     return version_mismatch ? ObserveResult::VersionMismatch : ObserveResult::Ok;
 }
 

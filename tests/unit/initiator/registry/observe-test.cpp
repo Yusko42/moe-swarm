@@ -241,7 +241,8 @@ TEST(NodeRegistryObserve, Observe_Stale_DoesNotRefreshLastSeen) {
 
 TEST(NodeRegistryObserve, Observe_SeqZeroSkipsReplayCheck) {
     // seq == 0 = "not supplied" (tests, legacy callers). Such observations
-    // bypass replay detection to keep the API compatible.
+    // are accepted only while the stored counter is still 0 — i.e. before
+    // the first positive seq has been seen (correct stream has started).
     NodeRegistry registry;
     const auto rec = registry.join("agent-1", "pc-1", 6 * kGib, "192.168.1.10");
 
@@ -252,6 +253,43 @@ TEST(NodeRegistryObserve, Observe_SeqZeroSkipsReplayCheck) {
     ObservedState b;  // seq = 0
     b.rpc_state = RpcState::Stopped;
     EXPECT_EQ(registry.observe(rec.node_id, b), ObserveResult::Ok);
+    EXPECT_EQ(registry.find(rec.node_id)->observed.rpc_state, RpcState::Stopped);
+}
+
+TEST(NodeRegistryObserve, Observe_SeqZeroRejectedAfterPositiveSeq) {
+    // Regression: 11 -> 0 -> 10 used to accept all three, because seq=0 reset
+    // the stored counter to 0 and the older seq=10 then passed the check
+    // (10 > 0). Now seq=0 after a positive seq is rejected as Stale.
+    NodeRegistry registry;
+    const auto rec = registry.join("agent-1", "pc-1", 6 * kGib, "192.168.1.10");
+
+    ObservedState fresh;
+    fresh.seq = 11;
+    fresh.rpc_state = RpcState::Running;
+    ASSERT_EQ(registry.observe(rec.node_id, fresh), ObserveResult::Ok);
+    EXPECT_EQ(registry.find(rec.node_id)->observed.seq, 11U);
+
+    // seq=0 after seq=11 -> rejected, counter preserved.
+    ObservedState zero;
+    zero.seq = 0;
+    zero.rpc_state = RpcState::Stopped;  // would clobber if not stale
+    EXPECT_EQ(registry.observe(rec.node_id, zero), ObserveResult::Stale);
+    EXPECT_EQ(registry.find(rec.node_id)->observed.seq, 11U);
+    EXPECT_EQ(registry.find(rec.node_id)->observed.rpc_state, RpcState::Running);
+
+    // Older positive seq=10 -> also rejected.
+    ObservedState older;
+    older.seq = 10;
+    older.rpc_state = RpcState::Stopped;
+    EXPECT_EQ(registry.observe(rec.node_id, older), ObserveResult::Stale);
+    EXPECT_EQ(registry.find(rec.node_id)->observed.seq, 11U);
+
+    // Newer positive seq=12 -> accepted.
+    ObservedState newer;
+    newer.seq = 12;
+    newer.rpc_state = RpcState::Stopped;
+    EXPECT_EQ(registry.observe(rec.node_id, newer), ObserveResult::Ok);
+    EXPECT_EQ(registry.find(rec.node_id)->observed.seq, 12U);
     EXPECT_EQ(registry.find(rec.node_id)->observed.rpc_state, RpcState::Stopped);
 }
 

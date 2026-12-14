@@ -13,6 +13,8 @@
 
 #include "types/types.hpp"
 
+namespace swarm::auth {
+
 AuthSessionStore::AuthSessionStore(swarm::types::SwarmId swarm_id) : swarm_id_(swarm_id) {}
 
 std::string AuthSessionStore::generate_token() {
@@ -73,3 +75,5 @@ bool AuthSessionStore::validate(const AuthSession& session, std::string_view tok
 bool AuthSessionStore::revoke(const swarm::types::NodeId& node_id) { return sessions_.erase(node_id) != 0; }
 
 void AuthSessionStore::clear() { sessions_.clear(); }
+
+}  // namespace swarm::auth

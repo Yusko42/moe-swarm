@@ -6,6 +6,8 @@
 #include <span>
 #include <string>
 
+namespace swarm::auth {
+
 using Sha256Digest = std::array<std::uint8_t, 32>;
 
 /** @brief Вычисляет SHA-256 последовательности байт. */
@@ -16,3 +18,5 @@ using Sha256Digest = std::array<std::uint8_t, 32>;
 
 /** @brief Представляет хэш в виде 64 шестнадцатеричных символов нижнего регистра. */
 [[nodiscard]] std::string sha256_hex(const Sha256Digest& digest);
+
+}  // namespace swarm::auth

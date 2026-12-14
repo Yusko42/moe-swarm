@@ -2,7 +2,7 @@
 
 Токены сессий узлов и SHA-256 бинарников движка
 
-CMake: `swarm::auth`
+CMake и namespace: `swarm::auth`
 
 - `AuthSessionStore`: `issue()` выдача токена, `bind()` привязка соединения,
   `validate()` проверка запроса, `revoke()` / `clear()` отзыв сессий.
@@ -15,3 +15,5 @@ CMake: `swarm::auth`
 Ошибки получения случайных байтов и чтения файлов `std::runtime_error`
 
 SHA-256: [PicoSHA2 v1.0.1](https://github.com/okdshin/PicoSHA2/tree/161cb3fc4170fa7a3eca9e582cebd27cc4d1fe29), без изменений. Лицензия MIT: [LICENSE](vendor/picosha2/LICENSE).
+
+Проверки: `ctest --test-dir build -R Auth --output-on-failure`.

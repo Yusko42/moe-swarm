@@ -13,6 +13,8 @@
 #include <stdexcept>
 #include <string>
 
+namespace swarm::auth {
+
 Sha256Digest sha256(std::span<const std::uint8_t> bytes) {
     picosha2::hash256_one_by_one hasher;
     while (!bytes.empty()) {
@@ -49,3 +51,5 @@ Sha256Digest sha256_file(const std::filesystem::path& path) {
 std::string sha256_hex(const Sha256Digest& digest) {
     return picosha2::bytes_to_hex_string(digest.begin(), digest.end());
 }
+
+}  // namespace swarm::auth

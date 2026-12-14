@@ -8,6 +8,8 @@
 
 #include "types/types.hpp"
 
+namespace swarm::auth {
+
 /** @brief Привязка соединения к узлу и конкретной выдаче токена. */
 struct AuthSession {
     swarm::types::SwarmId swarm_id;
@@ -65,3 +67,5 @@ class AuthSessionStore {
     std::map<swarm::types::NodeId, Entry> sessions_;
     std::uint64_t generation_ = 0;
 };
+
+}  // namespace swarm::auth

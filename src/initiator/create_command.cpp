@@ -62,7 +62,7 @@ EventLoop::Dispatcher make_dispatcher(NodeRegistry& registry) {
             const auto body = nlohmann::json::parse(req->body, nullptr, false);
             if (body.is_discarded() || !body.is_object()) {
                 resp.status = 400;
-                resp.body = R"({"error":{"code":"bad_json"}})";
+                resp.body = nlohmann::json{{"error", {{"code", "bad_json"}}}}.dump();
             } else {
                 const auto agent_instance_id = body.value("agent_instance_id", "");
                 const auto name = body.value("name", "");
@@ -70,7 +70,7 @@ EventLoop::Dispatcher make_dispatcher(NodeRegistry& registry) {
                 const auto memory = body.value("memory_limit_bytes", 0ULL);
                 if (agent_instance_id.empty() || name.empty()) {
                     resp.status = 400;
-                    resp.body = R"({"error":{"code":"missing_fields"}})";
+                    resp.body = nlohmann::json{{"error", {{"code", "missing_fields"}}}}.dump();
                 } else {
                     const auto rec = registry.join(agent_instance_id, name, memory, rpc_host);
                     const auto gib = rec.memory_limit_bytes / (1024ULL * 1024ULL * 1024ULL);
@@ -92,7 +92,7 @@ EventLoop::Dispatcher make_dispatcher(NodeRegistry& registry) {
             const auto body = nlohmann::json::parse(req->body, nullptr, false);
             if (body.is_discarded() || !body.is_object()) {
                 resp.status = 400;
-                resp.body = R"({"error":{"code":"bad_json"}})";
+                resp.body = nlohmann::json{{"error", {{"code", "bad_json"}}}}.dump();
                 req->reply(std::move(resp));
                 return;
             }
@@ -100,14 +100,14 @@ EventLoop::Dispatcher make_dispatcher(NodeRegistry& registry) {
             const auto node_id_it = body.find("node_id");
             if (node_id_it == body.end() || !node_id_it->is_string()) {
                 resp.status = 400;
-                resp.body = R"({"error":{"code":"missing_node_id"}})";
+                resp.body = nlohmann::json{{"error", {{"code", "missing_node_id"}}}}.dump();
                 req->reply(std::move(resp));
                 return;
             }
             const auto node_id = node_id_it->get<std::string>();
             if (node_id.empty()) {
                 resp.status = 400;
-                resp.body = R"({"error":{"code":"missing_node_id"}})";
+                resp.body = nlohmann::json{{"error", {{"code", "missing_node_id"}}}}.dump();
                 req->reply(std::move(resp));
                 return;
             }
@@ -115,7 +115,7 @@ EventLoop::Dispatcher make_dispatcher(NodeRegistry& registry) {
             const auto existing = registry.find(node_id);
             if (!existing.has_value()) {
                 resp.status = 404;
-                resp.body = R"({"error":{"code":"unknown_node"}})";
+                resp.body = nlohmann::json{{"error", {{"code", "unknown_node"}}}}.dump();
                 req->reply(std::move(resp));
                 return;
             }
@@ -123,7 +123,7 @@ EventLoop::Dispatcher make_dispatcher(NodeRegistry& registry) {
             const auto parsed = parse_heartbeat(body, existing->observed);
             if (!parsed) {
                 resp.status = 400;
-                resp.body = R"({"error":{"code":")" + parsed.error().code + R"("}})";
+                resp.body = nlohmann::json{{"error", {{"code", parsed.error().code}}}}.dump();
                 req->reply(std::move(resp));
                 return;
             }
@@ -132,7 +132,7 @@ EventLoop::Dispatcher make_dispatcher(NodeRegistry& registry) {
             if (result == ObserveResult::UnknownNode) {
                 // Raced with a concurrent join/leave; extremely unlikely on the io thread.
                 resp.status = 404;
-                resp.body = R"({"error":{"code":"unknown_node"}})";
+                resp.body = nlohmann::json{{"error", {{"code", "unknown_node"}}}}.dump();
                 req->reply(std::move(resp));
                 return;
             }

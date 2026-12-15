@@ -366,4 +366,106 @@ TEST_F(EngineEmulatorTest, OomExitScenario) {
                               << swarm::types::to_string(static_cast<swarm::types::ErrorCode>(last_code.load()));
 }
 
+TEST_F(EngineEmulatorTest, CancelScenario) {
+    using namespace std::chrono_literals;
+
+    // There is no "cancel" scenario; "normal" already
+    // implements cancel — early connection close releases the slot.
+    // Default 4 chunks × 0.1 s delay = ~0.4 s stream; we detect first token
+    // within 10 ms and call cancel() well before the second chunk arrives.
+    const auto wrapper = create_emulator_wrapper(emulator_script_, 18084, "normal");
+
+    swarm::initiator::EventLoop loop{[](const swarm::initiator::Event&) {}};
+    swarm::initiator::engine::Engine engine{loop, wrapper};
+
+    swarm::initiator::engine::LaunchConfig config;
+    config.model_path = "/test/model.gguf";
+    config.host = "127.0.0.1";
+    config.port = 18084;
+
+    std::atomic<bool> done_stopped{false};
+    std::atomic<bool> done_other{false};
+    std::atomic<bool> error_seen{false};
+    std::atomic<int> token_count{0};
+
+    auto callbacks = swarm::initiator::dispatcher::GenerationCallbacks{
+        .on_started = [](swarm::initiator::dispatcher::EngineStartedInfo) {},
+        .on_token = [&](const std::string&) { ++token_count; },
+        .on_done =
+            [&](const swarm::initiator::dispatcher::GenerationDone& d) {
+                if (d.reason == swarm::types::DoneReason::Stopped) {
+                    done_stopped = true;
+                } else {
+                    done_other = true;
+                }
+            },
+        .on_error = [&](const swarm::initiator::dispatcher::GenerationFailure&) { error_seen = true; },
+    };
+
+    std::exception_ptr failure;
+    bool done = false;
+
+    boost::asio::co_spawn(
+        loop.ioc(),
+        [&]() -> boost::asio::awaitable<void> {
+            const auto start_result = engine.start(config);
+            if (!start_result.has_value()) {
+                done = true;
+                loop.stop();
+                co_return;
+            }
+            const auto ready = co_await engine.wait_ready(10s);
+            if (!ready.has_value()) {
+                co_await engine.stop();
+                done = true;
+                loop.stop();
+                co_return;
+            }
+
+            swarm::initiator::dispatcher::GenerationRequest req;
+            req.request_id = swarm::types::RequestId{};
+            req.payload = std::make_shared<const nlohmann::json>(nlohmann::json{
+                {"messages", nlohmann::json::array({nlohmann::json{{"role", "user"}, {"content", "hello"}}})}});
+
+            auto handle = engine.start_generation(req, callbacks);
+            if (!handle) {
+                co_await engine.stop();
+                done = true;
+                loop.stop();
+                co_return;
+            }
+
+            // Wait until at least one token arrived, then cancel mid-stream.
+            for (int i = 0; i < 500 && token_count.load() == 0 && !done_stopped.load(); ++i) {
+                boost::asio::steady_timer t{loop.ioc()};
+                t.expires_after(10ms);
+                boost::system::error_code ec;
+                co_await t.async_wait(boost::asio::redirect_error(boost::asio::use_awaitable, ec));
+            }
+
+            handle->cancel();
+
+            // Wait for done(Stopped) — engine must emit it after cancel.
+            for (int i = 0; i < 500 && !done_stopped.load(); ++i) {
+                boost::asio::steady_timer t{loop.ioc()};
+                t.expires_after(10ms);
+                boost::system::error_code ec;
+                co_await t.async_wait(boost::asio::redirect_error(boost::asio::use_awaitable, ec));
+            }
+
+            co_await engine.stop();
+            done = true;
+            loop.stop();
+        },
+        [&failure](std::exception_ptr e) { failure = std::move(e); });
+
+    loop.run();
+
+    EXPECT_FALSE(failure);
+    EXPECT_TRUE(done);
+    EXPECT_TRUE(done_stopped.load()) << "Expected done(Stopped) after cancel; token_count=" << token_count.load()
+                                     << ", error_seen=" << error_seen.load();
+    EXPECT_FALSE(done_other.load()) << "Expected Stopped, got a non-Stopped done";
+}
+
 }  // namespace

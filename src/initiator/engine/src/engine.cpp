@@ -46,6 +46,24 @@ std::vector<std::string> flags_for_spawn(const LaunchConfig& config, const std::
     return args;
 }
 
+// Non-blocking check whether the child process has already exited.
+// Uses waitid(WNOWAIT) — doesn't reap, safe to call multiple times and
+// alongside the monitor coroutine (which also uses WNOWAIT).
+// Returns nullopt if process is still alive (or pidfd unavailable).
+[[nodiscard]] std::optional<EngineError> peek_process_death(const process::ChildProcess& child) {
+    if (child.pidfd() < 0) {
+        return std::nullopt;
+    }
+    siginfo_t info{};
+    const int rv =
+        TEMP_FAILURE_RETRY(waitid(kPidfdIdType, static_cast<id_t>(child.pidfd()), &info, WEXITED | WNOHANG | WNOWAIT));
+    if (rv != 0 || info.si_pid == 0) {
+        return std::nullopt;
+    }
+    const bool oom = (info.si_code != CLD_EXITED && info.si_status == SIGKILL);
+    return oom ? EngineError::ProcessKilled : EngineError::ProcessCrashed;
+}
+
 [[nodiscard]] net::Request make_json_post(std::string_view path, const nlohmann::json& body) {
     net::Request req;
     req.method = net::HttpMethod::Post;
@@ -81,6 +99,17 @@ std::vector<std::string> flags_for_spawn(const LaunchConfig& config, const std::
     return static_cast<types::ContextTokens>(size);
 }
 
+[[nodiscard]] net::ClientConfig make_engine_client_config() {
+    // Engine talks to llama-server on loopback. Default ClientConfig
+    // (response 2 s, idle 30 s) is too short for a 8k prompt: prompt
+    // evaluation ~108 s, between-batch gaps up to 33 s (Э-2.1).
+    net::ClientConfig cfg;
+    cfg.connect_timeout = std::chrono::milliseconds{1000};
+    cfg.response_timeout = std::chrono::seconds{180};
+    cfg.idle_timeout = std::chrono::seconds{180};
+    return cfg;
+}
+
 struct PreparedPrompt {
     std::string prompt;
     types::ContextTokens input_tokens;
@@ -90,20 +119,61 @@ struct GenerationContext {
     bool terminal_emitted = false;
     std::shared_ptr<GenerationState> state;
     dispatcher::GenerationCallbacks callbacks;
+    std::uint64_t generation_epoch = 0;
 
     void emit_error(EngineError err, std::optional<types::ContextTokens> input = std::nullopt,
                     std::optional<types::ContextTokens> limit = std::nullopt) {
+        emit_protocol_error(to_error_code(err), std::string{to_string(err)}, input, limit);
+    }
+
+    void emit_protocol_error(types::ErrorCode code, std::string message,
+                             std::optional<types::ContextTokens> input = std::nullopt,
+                             std::optional<types::ContextTokens> limit = std::nullopt) {
         if (terminal_emitted || state->cancelled.load()) {
             return;
         }
         terminal_emitted = true;
         if (callbacks.on_error) {
             callbacks.on_error(dispatcher::GenerationFailure{
-                .code = to_error_code(err),
-                .message = std::string{to_string(err)},
+                .code = code,
+                .message = std::move(message),
                 .input_tokens = input,
                 .limit = limit,
-                .generation_epoch = 0,
+                .generation_epoch = generation_epoch,
+            });
+        }
+    }
+
+    void emit_done(const DoneInfo& done) {
+        if (terminal_emitted) {
+            return;
+        }
+        terminal_emitted = true;
+        if (callbacks.on_done) {
+            callbacks.on_done(dispatcher::GenerationDone{
+                .reason = done.reason,
+                .output_tokens = done.output_tokens,
+                .context_tokens = done.context_tokens,
+                .predicted_tok_s = done.predicted_tok_s,
+                .timings = done.timings,
+                .generation_epoch = generation_epoch,
+            });
+        }
+    }
+
+    void emit_done_stopped() {
+        if (terminal_emitted) {
+            return;
+        }
+        terminal_emitted = true;
+        if (callbacks.on_done) {
+            callbacks.on_done(dispatcher::GenerationDone{
+                .reason = types::DoneReason::Stopped,
+                .output_tokens = 0,
+                .context_tokens = 0,
+                .predicted_tok_s = 0.0,
+                .timings = std::nullopt,
+                .generation_epoch = generation_epoch,
             });
         }
     }
@@ -156,8 +226,7 @@ struct GenerationContext {
 
 [[nodiscard]] boost::asio::awaitable<tl::expected<void, EngineError>> stream_generation(
     net::HttpClient& client, const net::Endpoint& endpoint, const std::string& prompt, types::ContextTokens max_tokens,
-    boost::asio::cancellation_slot cancel_slot, const dispatcher::GenerationCallbacks& callbacks,
-    const std::shared_ptr<GenerationState>& state) {
+    boost::asio::cancellation_slot cancel_slot, GenerationContext& ctx) {
     net::RequestOptions opts;
     opts.cancel = cancel_slot;
 
@@ -166,9 +235,8 @@ struct GenerationContext {
     const auto comp_req = make_json_post("/completion", comp_body);
     auto stream = co_await client.stream(endpoint, comp_req, opts);
 
-    // Non-200 head: llama-server refused before any SSE chunk. The common case
-    // is 400 exceed_context_size_error with plain JSON body carrying
-    // n_prompt_tokens / n_ctx. HTTP 5xx is a server-side failure.
+    // Non-200 head: llama-server refused before any SSE chunk. Classify
+    // and emit here — no further layer can refine (no monitor role here).
     const auto head_status = static_cast<int>(stream.head().status);
     if (head_status != 200) {
         std::string body;
@@ -186,7 +254,8 @@ struct GenerationContext {
         stream.close();
 
         if (head_status >= 500) {
-            co_return tl::unexpected{EngineError::HttpServerError};
+            ctx.emit_error(EngineError::HttpServerError);
+            co_return tl::expected<void, EngineError>{};
         }
         if (head_status == 400) {
             const auto json = nlohmann::json::parse(body, nullptr, false);
@@ -195,25 +264,19 @@ struct GenerationContext {
                 const bool has_context = info.input_tokens.has_value() && info.limit.has_value();
                 const bool has_error = !info.message.empty() || has_context;
                 if (has_error) {
-                    if (!state->cancelled.load() && callbacks.on_error) {
-                        callbacks.on_error(dispatcher::GenerationFailure{
-                            .code = has_context ? types::ErrorCode::TooLong : types::ErrorCode::EngineCrashed,
-                            .message = info.message,
-                            .input_tokens = info.input_tokens,
-                            .limit = info.limit,
-                            .generation_epoch = 0,
-                        });
-                    }
+                    ctx.emit_protocol_error(has_context ? types::ErrorCode::TooLong : types::ErrorCode::EngineCrashed,
+                                            info.message, info.input_tokens, info.limit);
                     co_return tl::expected<void, EngineError>{};
                 }
             }
         }
-        co_return tl::unexpected{EngineError::HttpClientError};
+        ctx.emit_error(EngineError::HttpClientError);
+        co_return tl::expected<void, EngineError>{};
     }
 
     CompletionStream parser;
     while (true) {
-        if (state->cancelled.load()) {
+        if (ctx.state->cancelled.load()) {
             stream.close();
             co_return tl::expected<void, EngineError>{};
         }
@@ -236,38 +299,20 @@ struct GenerationContext {
             }
             if (const auto* info = std::get_if<ErrorInfo>(&next)) {
                 stream.close();
-                if (!state->cancelled.load() && callbacks.on_error) {
-                    // Only exceed_context_size_error carries both n_prompt_tokens and n_ctx;
-                    // other mid-stream errors map to a generic engine failure.
-                    const bool has_context = info->input_tokens.has_value() && info->limit.has_value();
-                    callbacks.on_error(dispatcher::GenerationFailure{
-                        .code = has_context ? types::ErrorCode::TooLong : types::ErrorCode::EngineCrashed,
-                        .message = info->message,
-                        .input_tokens = info->input_tokens,
-                        .limit = info->limit,
-                        .generation_epoch = 0,
-                    });
-                }
+                const bool has_context = info->input_tokens.has_value() && info->limit.has_value();
+                ctx.emit_protocol_error(has_context ? types::ErrorCode::TooLong : types::ErrorCode::EngineCrashed,
+                                        info->message, info->input_tokens, info->limit);
                 co_return tl::expected<void, EngineError>{};
             }
             if (const auto* tok = std::get_if<TokenText>(&next)) {
-                if (!tok->text.empty() && callbacks.on_token) {
-                    callbacks.on_token(tok->text);
+                if (!tok->text.empty() && ctx.callbacks.on_token) {
+                    ctx.callbacks.on_token(tok->text);
                 }
                 continue;
             }
             if (const auto* done = std::get_if<DoneInfo>(&next)) {
                 stream.close();
-                if (callbacks.on_done) {
-                    callbacks.on_done(dispatcher::GenerationDone{
-                        .reason = done->reason,
-                        .output_tokens = done->output_tokens,
-                        .context_tokens = done->context_tokens,
-                        .predicted_tok_s = done->predicted_tok_s,
-                        .timings = done->timings,
-                        .generation_epoch = 0,
-                    });
-                }
+                ctx.emit_done(*done);
                 co_return tl::expected<void, EngineError>{};
             }
         }
@@ -284,7 +329,7 @@ struct GenerationContext {
 
 struct Engine::Impl {
     Impl(EventLoop& event_loop, std::filesystem::path exe)
-        : loop(event_loop), http_client(event_loop.ioc()), executable(std::move(exe)) {}
+        : loop(event_loop), http_client(event_loop.ioc(), make_engine_client_config()), executable(std::move(exe)) {}
 
     EventLoop& loop;
     net::HttpClient http_client;
@@ -294,6 +339,7 @@ struct Engine::Impl {
     LaunchConfig config;
     std::atomic<types::RpcState> state{types::RpcState::Absent};
     std::atomic<bool> expected_stop{false};
+    std::atomic<std::uint64_t> next_epoch{1};
     std::optional<EngineError> last_error;
 
     [[nodiscard]] net::Endpoint endpoint() const { return {config.host, config.port}; }
@@ -383,14 +429,33 @@ struct Engine::Impl {
         st.value = info.si_status;
         on_process_exit(st);
     }
+
+    // Returns the error to emit when a stream ends without a terminal event.
+    // Prefers monitor's classification (state == Failed), then peeks at kernel
+    // state (race-safe against TCP FIN / pidfd wake ordering), falls back to
+    // the stream error.
+    [[nodiscard]] EngineError classify_stream_error(EngineError fallback) const {
+        if (state.load() == types::RpcState::Failed && last_error.has_value()) {
+            return *last_error;
+        }
+        if (child.has_value()) {
+            if (const auto err = peek_process_death(*child); err.has_value()) {
+                return *err;
+            }
+        }
+        return fallback;
+    }
 };
 
 Engine::Engine(EventLoop& loop, std::filesystem::path executable)
     : impl_(std::make_shared<Impl>(loop, std::move(executable))) {}
 
 Engine::~Engine() {
-    if (impl_ && impl_->child.has_value()) {
-        impl_->child->stop();
+    if (impl_) {
+        impl_->monitor_cancel.emit(boost::asio::cancellation_type::all);
+        if (impl_->child.has_value()) {
+            impl_->child->stop();
+        }
     }
 }
 
@@ -564,7 +629,9 @@ boost::asio::awaitable<tl::expected<ProbeResult, EngineError>> Engine::probe() {
             .dump();
 
     try {
-        auto stream = co_await impl_->http_client.stream(endpoint, req);
+        net::RequestOptions opts;
+        opts.response_timeout = std::chrono::seconds{30};
+        auto stream = co_await impl_->http_client.stream(endpoint, req, opts);
         CompletionStream parser;
 
         const auto head_status = static_cast<int>(stream.head().status);
@@ -629,17 +696,23 @@ std::unique_ptr<dispatcher::GenerationHandle> Engine::start_generation(const dis
     const auto endpoint = impl->endpoint();
     const auto deployment_id = impl->config.deployment_id;
     const auto messages = request.payload;
+    const auto epoch = impl->next_epoch.fetch_add(1);
 
     boost::asio::co_spawn(
         impl_->loop.ioc(),
-        [impl, state, endpoint, deployment_id, messages, request_id = request.request_id,
+        [impl, state, endpoint, deployment_id, messages, request_id = request.request_id, epoch,
          callbacks = std::move(callbacks)]() mutable -> boost::asio::awaitable<void> {
-            GenerationContext ctx{.state = state, .callbacks = std::move(callbacks)};
+            GenerationContext ctx{
+                .state = state,
+                .callbacks = std::move(callbacks),
+                .generation_epoch = epoch,
+            };
 
             try {
                 const auto prepared =
                     co_await prepare_prompt(impl->http_client, endpoint, *messages, state->signal.slot());
                 if (state->cancelled.load()) {
+                    ctx.emit_done_stopped();
                     co_return;
                 }
                 if (!prepared) {
@@ -655,12 +728,26 @@ std::unique_ptr<dispatcher::GenerationHandle> Engine::start_generation(const dis
                 const auto remaining = types::kContextLimit - prepared->input_tokens;
                 types::ContextTokens effective_max = remaining;
                 if (const auto it = messages->find("max_new_tokens");
-                    it != messages->end() && it->is_number_unsigned()) {
-                    const auto requested = it->get<types::ContextTokens>();
-                    effective_max = std::min(requested, remaining);
+                    it != messages->end() && it->is_number_integer()) {
+                    // is_number_integer() is true for both signed and unsigned. nlohmann::json
+                    // parses wire values as unsigned but in-process JSON from an int may be
+                    // signed.
+                    std::uint64_t v = 0;
+                    if (it->is_number_unsigned()) {
+                        v = it->get<std::uint64_t>();
+                    } else {
+                        const auto s = it->get<std::int64_t>();
+                        if (s > 0) {
+                            v = static_cast<std::uint64_t>(s);
+                        }
+                    }
+                    if (v > 0) {
+                        effective_max = static_cast<types::ContextTokens>(std::min<std::uint64_t>(v, remaining));
+                    }
                 }
 
                 if (state->cancelled.load()) {
+                    ctx.emit_done_stopped();
                     co_return;
                 }
                 if (ctx.callbacks.on_started) {
@@ -668,40 +755,32 @@ std::unique_ptr<dispatcher::GenerationHandle> Engine::start_generation(const dis
                         .request_id = request_id,
                         .input_tokens = prepared->input_tokens,
                         .deployment_id = deployment_id,
-                        .generation_epoch = 0,
+                        .generation_epoch = epoch,
                     });
                 }
 
-                const auto stream_result =
-                    co_await stream_generation(impl->http_client, endpoint, prepared->prompt, effective_max,
-                                               state->signal.slot(), ctx.callbacks, state);
+                const auto stream_result = co_await stream_generation(impl->http_client, endpoint, prepared->prompt,
+                                                                      effective_max, state->signal.slot(), ctx);
 
                 if (state->cancelled.load()) {
+                    ctx.emit_done_stopped();
                     co_return;
                 }
                 if (!stream_result) {
-                    impl->detect_process_exit();
-                    // If the process monitor already classified the death (ProcessKilled →
-                    // EngineOom, ProcessCrashed → EngineCrashed), prefer that over the
-                    // generic stream error.
-                    if (impl->state.load() == types::RpcState::Failed && impl->last_error.has_value()) {
-                        ctx.emit_error(*impl->last_error);
-                    } else {
-                        ctx.emit_error(stream_result.error());
-                    }
+                    ctx.emit_error(impl->classify_stream_error(stream_result.error()));
                 }
             } catch (const std::system_error& e) {
                 if (e.code() == net::make_error_code(net::NetErrc::cancelled) || state->cancelled.load()) {
+                    ctx.emit_done_stopped();
                     co_return;
                 }
-                impl->detect_process_exit();
-                if (impl->state.load() == types::RpcState::Failed && impl->last_error.has_value()) {
-                    ctx.emit_error(*impl->last_error);
-                } else {
-                    ctx.emit_error(EngineError::ConnectionFailed);
-                }
+                ctx.emit_error(impl->classify_stream_error(EngineError::ConnectionFailed));
             } catch (...) {
-                ctx.emit_error(EngineError::MalformedResponse);
+                if (state->cancelled.load()) {
+                    ctx.emit_done_stopped();
+                } else {
+                    ctx.emit_error(EngineError::MalformedResponse);
+                }
             }
         },
         boost::asio::detached);

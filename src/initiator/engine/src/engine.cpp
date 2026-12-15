@@ -108,12 +108,20 @@ struct GenerationContext {
 };
 
 [[nodiscard]] boost::asio::awaitable<tl::expected<PreparedPrompt, EngineError>> prepare_prompt(
-    net::HttpClient& client, const net::Endpoint& endpoint, const nlohmann::json& messages,
+    net::HttpClient& client, const net::Endpoint& endpoint, const nlohmann::json& input_json,
     boost::asio::cancellation_slot cancel_slot) {
+    // If input_json is an object with a "messages" field, extract it. Otherwise, assume it is the array itself.
+    nlohmann::json messages_to_send;
+    if (input_json.is_object() && input_json.contains("messages")) {
+        messages_to_send = input_json["messages"];
+    } else {
+        messages_to_send = input_json;
+    }
+
     net::RequestOptions opts;
     opts.cancel = cancel_slot;
 
-    const auto tmpl_req = make_json_post("/apply-template", {{"messages", messages}});
+    const auto tmpl_req = make_json_post("/apply-template", {{"messages", messages_to_send}});
     const auto tmpl_resp = co_await client.request(endpoint, tmpl_req, opts);
     if (tmpl_resp.status != 200) {
         co_return tl::unexpected{tmpl_resp.status >= 500 ? EngineError::HttpServerError : EngineError::HttpClientError};

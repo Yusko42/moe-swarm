@@ -21,3 +21,9 @@ swarm_add_test(
         SOURCES engine-lifecycle-test.cpp
         LIBS swarm::engine swarm::net
 )
+
+swarm_add_test(
+         NAME engine-gateway-test
+         SOURCES engine-gateway-test.cpp
+         LIBS swarm::engine swarm::net
+)

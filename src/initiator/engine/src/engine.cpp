@@ -1,7 +1,8 @@
 #include "engine/engine.hpp"
 
-#include <linux/wait.h>
 #include <sys/wait.h>
+// Include after sys/wait.h: older glibc omits P_PIDFD, and Linux defines the wait IDs as macros.
+#include <linux/wait.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -17,14 +18,17 @@
 #include <utility>
 #include <vector>
 
+#include "engine/completion_stream.hpp"
+#include "engine/generation_handle.hpp"
+#include "engine/generation_state.hpp"
+#include "net/error.hpp"
 #include "net/http_client.hpp"
 #include "process/process.hpp"
 
 namespace swarm::initiator::engine {
+
 namespace {
-
 using std::chrono::milliseconds;
-
 constexpr auto kStopGrace = std::chrono::seconds{2};
 constexpr auto kPollInterval = milliseconds{50};
 constexpr auto kHealthPollInterval = milliseconds{250};
@@ -40,6 +44,170 @@ std::vector<std::string> flags_for_spawn(const LaunchConfig& config, const std::
     return args;
 }
 
+[[nodiscard]] net::Request make_json_post(std::string_view path, const nlohmann::json& body) {
+    net::Request req;
+    req.method = net::HttpMethod::Post;
+    req.path = std::string{path};
+    req.headers.set("Content-Type", "application/json");
+    req.body = body.dump();
+    return req;
+}
+
+[[nodiscard]] tl::expected<std::string, EngineError> extract_prompt(const nlohmann::json& resp) {
+    if (!resp.is_object()) {
+        return tl::unexpected{EngineError::MalformedResponse};
+    }
+    const auto it = resp.find("prompt");
+    if (it == resp.end() || !it->is_string()) {
+        return tl::unexpected{EngineError::MalformedResponse};
+    }
+    return it->get<std::string>();
+}
+
+[[nodiscard]] tl::expected<types::ContextTokens, EngineError> extract_token_count(const nlohmann::json& resp) {
+    if (!resp.is_object()) {
+        return tl::unexpected{EngineError::MalformedResponse};
+    }
+    const auto it = resp.find("tokens");
+    if (it == resp.end() || !it->is_array()) {
+        return tl::unexpected{EngineError::MalformedResponse};
+    }
+    const auto size = it->size();
+    if (size > std::numeric_limits<types::ContextTokens>::max()) {
+        return tl::unexpected{EngineError::MalformedResponse};
+    }
+    return static_cast<types::ContextTokens>(size);
+}
+
+struct PreparedPrompt {
+    std::string prompt;
+    types::ContextTokens input_tokens;
+};
+
+struct GenerationContext {
+    bool terminal_emitted = false;
+    std::shared_ptr<GenerationState> state;
+    dispatcher::GenerationCallbacks callbacks;
+
+    void emit_error(EngineError err, std::optional<types::ContextTokens> input = std::nullopt,
+                    std::optional<types::ContextTokens> limit = std::nullopt) {
+        if (terminal_emitted || state->cancelled.load()) {
+            return;
+        }
+        terminal_emitted = true;
+        if (callbacks.on_error) {
+            callbacks.on_error(dispatcher::GenerationFailure{
+                .code = to_error_code(err),
+                .message = std::string{to_string(err)},
+                .input_tokens = input,
+                .limit = limit,
+                .generation_epoch = 0,
+            });
+        }
+    }
+};
+
+[[nodiscard]] boost::asio::awaitable<tl::expected<PreparedPrompt, EngineError>> prepare_prompt(
+    net::HttpClient& client, const net::Endpoint& endpoint, const nlohmann::json& messages,
+    boost::asio::cancellation_slot cancel_slot) {
+    net::RequestOptions opts;
+    opts.cancel = cancel_slot;
+
+    const auto tmpl_req = make_json_post("/apply-template", {{"messages", messages}});
+    const auto tmpl_resp = co_await client.request(endpoint, tmpl_req, opts);
+    if (tmpl_resp.status != 200) {
+        co_return tl::unexpected{tmpl_resp.status >= 500 ? EngineError::HttpServerError : EngineError::HttpClientError};
+    }
+    const auto tmpl_json = nlohmann::json::parse(tmpl_resp.body, nullptr, false);
+    if (tmpl_json.is_discarded() || !tmpl_json.is_object()) {
+        co_return tl::unexpected{EngineError::MalformedResponse};
+    }
+    const auto prompt_opt = extract_prompt(tmpl_json);
+    if (!prompt_opt) {
+        co_return tl::unexpected{prompt_opt.error()};
+    }
+
+    const auto tok_req = make_json_post("/tokenize", {{"content", *prompt_opt}, {"add_special", false}});
+    const auto tok_resp = co_await client.request(endpoint, tok_req, opts);
+    if (tok_resp.status != 200) {
+        co_return tl::unexpected{tok_resp.status >= 500 ? EngineError::HttpServerError : EngineError::HttpClientError};
+    }
+    const auto tok_json = nlohmann::json::parse(tok_resp.body, nullptr, false);
+    if (tok_json.is_discarded() || !tok_json.is_object()) {
+        co_return tl::unexpected{EngineError::MalformedResponse};
+    }
+    const auto tokens_opt = extract_token_count(tok_json);
+    if (!tokens_opt) {
+        co_return tl::unexpected{tokens_opt.error()};
+    }
+
+    co_return PreparedPrompt{.prompt = *prompt_opt, .input_tokens = *tokens_opt};
+}
+
+[[nodiscard]] boost::asio::awaitable<tl::expected<void, EngineError>> stream_generation(
+    net::HttpClient& client, const net::Endpoint& endpoint, const std::string& prompt, types::ContextTokens max_tokens,
+    boost::asio::cancellation_slot cancel_slot, const dispatcher::GenerationCallbacks& callbacks) {
+    net::RequestOptions opts;
+    opts.cancel = cancel_slot;
+
+    const auto comp_body =
+        nlohmann::json{{"prompt", prompt}, {"stream", true}, {"n_predict", max_tokens}, {"temperature", 0}};
+    const auto comp_req = make_json_post("/completion", comp_body);
+    auto stream = co_await client.stream(endpoint, comp_req, opts);
+
+    CompletionStream parser;
+    while (true) {
+        const auto chunk = co_await stream.read_chunk();
+        if (!chunk.has_value()) {
+            break;
+        }
+        if (auto feed_result = parser.feed(*chunk); !feed_result) {
+            stream.close();
+            co_return tl::unexpected{feed_result.error()};
+        }
+        while (true) {
+            const auto next = parser.next();
+            if (std::get_if<NoEvent>(&next)) {
+                break;
+            }
+            if (const auto* err = std::get_if<EngineError>(&next)) {
+                stream.close();
+                co_return tl::unexpected{*err};
+            }
+            if (std::get_if<ErrorInfo>(&next)) {
+                stream.close();
+                co_return tl::unexpected{EngineError::HttpClientError};
+            }
+            if (const auto* tok = std::get_if<TokenText>(&next)) {
+                if (!tok->text.empty() && callbacks.on_token) {
+                    callbacks.on_token(tok->text);
+                }
+                continue;
+            }
+            if (const auto* done = std::get_if<DoneInfo>(&next)) {
+                stream.close();
+                if (callbacks.on_done) {
+                    callbacks.on_done(dispatcher::GenerationDone{
+                        .reason = done->reason,
+                        .output_tokens = done->output_tokens,
+                        .context_tokens = done->context_tokens,
+                        .predicted_tok_s = done->predicted_tok_s,
+                        .timings = done->timings,
+                        .generation_epoch = 0,
+                    });
+                }
+                co_return tl::expected<void, EngineError>{};
+            }
+        }
+    }
+
+    const auto fin = parser.finish();
+    if (!fin) {
+        co_return tl::unexpected{fin.error()};
+    }
+    co_return tl::unexpected{EngineError::ConnectionFailed};
+}
+
 }  // namespace
 
 struct Engine::Impl {
@@ -50,7 +218,6 @@ struct Engine::Impl {
     net::HttpClient http_client;
     std::filesystem::path executable;
     boost::asio::cancellation_signal monitor_cancel;
-
     std::optional<process::ChildProcess> child;
     LaunchConfig config;
     std::atomic<types::RpcState> state{types::RpcState::Absent};
@@ -61,7 +228,7 @@ struct Engine::Impl {
 
     void on_process_exit(process::ExitStatus status) {
         if (expected_stop.load()) {
-            return;  // explicit stop() — handles state itself
+            return;
         }
         const auto current = state.load();
         if (current != types::RpcState::Starting && current != types::RpcState::Running) {
@@ -80,8 +247,6 @@ struct Engine::Impl {
             co_return;
         }
 
-        // stream_descriptor owns the fd, but we call release() before exit
-        // to keep pidfd valid for ChildProcess::wait().
         boost::asio::posix::stream_descriptor sd{loop.ioc(), child->pidfd()};
 
         while (true) {
@@ -91,8 +256,6 @@ struct Engine::Impl {
                 co_return;
             }
 
-            // Event-driven wait: pidfd becomes readable when process exits.
-            // Cancellation via monitor_cancel (called from stop()).
             boost::system::error_code ec;
             co_await sd.async_wait(
                 boost::asio::posix::stream_descriptor::wait_read,
@@ -101,17 +264,16 @@ struct Engine::Impl {
 
             if (ec) {
                 sd.release();
-                co_return;  // Cancelled (from stop()) or error
+                co_return;
             }
 
-            // pidfd readable -> process exited
             siginfo_t info{};
             const int rv = TEMP_FAILURE_RETRY(
                 waitid(kPidfdIdType, static_cast<id_t>(child->pidfd()), &info, WEXITED | WNOHANG | WNOWAIT));
 
             if (rv < 0) {
                 sd.release();
-                co_return;  // ECHILD or other error
+                co_return;
             }
 
             if (info.si_pid != 0) {
@@ -123,8 +285,6 @@ struct Engine::Impl {
                 on_process_exit(st);
                 co_return;
             }
-
-            // Spurious wakeup (rare but possible) — continue waiting
         }
     }
 };
@@ -134,7 +294,6 @@ Engine::Engine(EventLoop& loop, std::filesystem::path executable)
 
 Engine::~Engine() {
     if (impl_ && impl_->child.has_value()) {
-        // Sync fallback if the user forgot to co_await stop().
         impl_->child->stop();
     }
 }
@@ -147,7 +306,6 @@ tl::expected<void, EngineError> Engine::start(const LaunchConfig& config) {
     }
 
     impl_->config = config;
-
     try {
         impl_->child = process::ChildProcess::spawn(process::Role::Engine, impl_->executable.string(),
                                                     flags_for_spawn(config, impl_->executable));
@@ -177,13 +335,13 @@ boost::asio::awaitable<tl::expected<void, EngineError>> Engine::wait_ready(milli
         net::Request req;
         req.method = net::HttpMethod::Get;
         req.path = "/health";
+
         try {
             const auto resp = co_await impl_->http_client.request(impl_->endpoint(), req);
             if (resp.status == 200) {
                 impl_->state.store(types::RpcState::Running);
                 co_return tl::expected<void, EngineError>{};
             }
-            // 503 — still loading; continue polling.
         } catch (const std::system_error&) {
             if (impl_->state.load() == types::RpcState::Failed) {
                 co_return tl::unexpected{impl_->last_error.value_or(EngineError::ProcessCrashed)};
@@ -194,6 +352,7 @@ boost::asio::awaitable<tl::expected<void, EngineError>> Engine::wait_ready(milli
         if (remaining <= milliseconds{0}) {
             break;
         }
+
         boost::asio::steady_timer timer{impl_->loop.ioc()};
         timer.expires_after(std::min(kHealthPollInterval, remaining));
         boost::system::error_code ec;
@@ -211,6 +370,7 @@ boost::asio::awaitable<void> Engine::stop() {
     if (current == types::RpcState::Absent || current == types::RpcState::Stopped) {
         co_return;
     }
+
     if (!impl_->child.has_value()) {
         co_return;
     }
@@ -226,9 +386,9 @@ boost::asio::awaitable<void> Engine::stop() {
     }
 
     ::kill(impl_->child->pid(), SIGTERM);
-
     auto deadline = std::chrono::steady_clock::now() + kStopGrace;
     bool exited = false;
+
     while (std::chrono::steady_clock::now() < deadline) {
         siginfo_t info{};
         if (TEMP_FAILURE_RETRY(waitid(kPidfdIdType, static_cast<id_t>(impl_->child->pidfd()), &info,
@@ -237,6 +397,7 @@ boost::asio::awaitable<void> Engine::stop() {
             exited = true;
             break;
         }
+
         boost::asio::steady_timer timer{impl_->loop.ioc()};
         timer.expires_after(kPollInterval);
         boost::system::error_code ec;
@@ -255,6 +416,7 @@ boost::asio::awaitable<void> Engine::stop() {
                 info.si_pid != 0) {
                 break;
             }
+
             boost::asio::steady_timer timer{impl_->loop.ioc()};
             timer.expires_after(kPollInterval);
             boost::system::error_code ec;
@@ -266,8 +428,9 @@ boost::asio::awaitable<void> Engine::stop() {
     }
 
     if (impl_->child->pidfd() >= 0) {
-        impl_->child->wait();  // reap, closes pidfd
+        impl_->child->wait();
     }
+
     impl_->state.store(types::RpcState::Stopped);
     impl_->last_error.reset();
 }
@@ -281,13 +444,120 @@ EngineStatus Engine::status() const {
     return st;
 }
 
-std::unique_ptr<dispatcher::GenerationHandle> Engine::start_generation(const dispatcher::GenerationRequest&,
-                                                                       dispatcher::GenerationCallbacks) {
-    return nullptr;  // not inplemented yet
+std::unique_ptr<dispatcher::GenerationHandle> Engine::start_generation(const dispatcher::GenerationRequest& request,
+                                                                       dispatcher::GenerationCallbacks callbacks) {
+    if (impl_->state.load() != types::RpcState::Running) {
+        return nullptr;
+    }
+
+    auto state = std::make_shared<GenerationState>();
+    auto impl = impl_;
+    const auto endpoint = impl->endpoint();
+    const auto deployment_id = impl->config.deployment_id;
+    const auto messages = request.payload;
+
+    boost::asio::co_spawn(
+        impl_->loop.ioc(),
+        [impl, state, endpoint, deployment_id, messages, request_id = request.request_id,
+         callbacks = std::move(callbacks)]() mutable -> boost::asio::awaitable<void> {
+            GenerationContext ctx{.state = state, .callbacks = std::move(callbacks)};
+
+            try {
+                const auto prepared =
+                    co_await prepare_prompt(impl->http_client, endpoint, *messages, state->signal.slot());
+                if (state->cancelled.load()) {
+                    co_return;
+                }
+                if (!prepared) {
+                    ctx.emit_error(prepared.error());
+                    co_return;
+                }
+
+                if (prepared->input_tokens >= types::kContextLimit) {
+                    ctx.emit_error(EngineError::ContextExceeded, prepared->input_tokens, types::kContextLimit);
+                    co_return;
+                }
+
+                const auto remaining = types::kContextLimit - prepared->input_tokens;
+                types::ContextTokens effective_max = remaining;
+                if (const auto it = messages->find("max_new_tokens");
+                    it != messages->end() && it->is_number_unsigned()) {
+                    const auto requested = it->get<types::ContextTokens>();
+                    effective_max = std::min(requested, remaining);
+                }
+
+                if (state->cancelled.load()) {
+                    co_return;
+                }
+                if (ctx.callbacks.on_started) {
+                    ctx.callbacks.on_started(dispatcher::EngineStartedInfo{
+                        .request_id = request_id,
+                        .input_tokens = prepared->input_tokens,
+                        .deployment_id = deployment_id,
+                        .generation_epoch = 0,
+                    });
+                }
+
+                const auto stream_result = co_await stream_generation(
+                    impl->http_client, endpoint, prepared->prompt, effective_max, state->signal.slot(), ctx.callbacks);
+
+                if (state->cancelled.load()) {
+                    co_return;
+                }
+                if (!stream_result) {
+                    ctx.emit_error(stream_result.error());
+                }
+            } catch (const std::system_error& e) {
+                if (e.code() == net::make_error_code(net::NetErrc::cancelled) || state->cancelled.load()) {
+                    co_return;
+                }
+                ctx.emit_error(EngineError::ConnectionFailed);
+            } catch (...) {
+                ctx.emit_error(EngineError::MalformedResponse);
+            }
+        },
+        boost::asio::detached);
+
+    return std::make_unique<EngineGenerationHandle>(std::move(state));
 }
 
-void Engine::estimate_context(const nlohmann::json&, dispatcher::EngineGateway::EstimateCallback callback) {
-    callback(std::nullopt, types::ErrorCode::ModelNotStarted);  // not inplemented yet
+void Engine::estimate_context(const nlohmann::json& messages, dispatcher::EngineGateway::EstimateCallback callback) {
+    if (impl_->state.load() != types::RpcState::Running) {
+        callback(std::nullopt, types::ErrorCode::ModelNotStarted);
+        return;
+    }
+
+    auto impl = impl_;
+    const auto endpoint = impl->endpoint();
+
+    boost::asio::co_spawn(
+        impl_->loop.ioc(),
+        [impl, endpoint, messages, callback = std::move(callback)]() -> boost::asio::awaitable<void> {
+            try {
+                const auto prepared = co_await prepare_prompt(impl->http_client, endpoint, messages, {});
+                if (!prepared) {
+                    const auto code = (prepared.error() == EngineError::HttpServerError)
+                                          ? types::ErrorCode::EngineCrashed
+                                          : types::ErrorCode::ProtocolError;
+                    callback(std::nullopt, code);
+                    co_return;
+                }
+
+                const auto tokens = prepared->input_tokens;
+                dispatcher::ContextEstimate estimate;
+                estimate.tokens = tokens;
+                estimate.limit = types::kContextLimit;
+                estimate.pct = types::kContextLimit > 0
+                                   ? static_cast<double>(tokens) / static_cast<double>(types::kContextLimit) * 100.0
+                                   : 0.0;
+                callback(estimate, types::ErrorCode::ProtocolError);
+            } catch (const std::system_error&) {
+                callback(std::nullopt, types::ErrorCode::EngineCrashed);
+            } catch (...) {
+                callback(std::nullopt, types::ErrorCode::ProtocolError);
+            }
+        },
+        boost::asio::detached);
 }
 
 }  // namespace swarm::initiator::engine

@@ -26,6 +26,12 @@ struct EngineStatus {
     std::optional<EngineError> last_error;
 };
 
+struct ProbeResult {
+    double tok_s = 0.0;
+    std::uint32_t output_tokens = 0;
+    nlohmann::json timings;
+};
+
 // Adapter between dispatcher/autopilot and the external llama-server process.
 //
 // Lifecycle (autopilot):
@@ -64,6 +70,9 @@ class Engine final : public dispatcher::EngineGateway {
 
     // SIGTERM -> 2 s grace -> SIGKILL. Idempotent. Async via pidfd polling.
     boost::asio::awaitable<void> stop();
+
+    // Probe for verify phase. Single token, non-streaming internally.
+    boost::asio::awaitable<tl::expected<ProbeResult, EngineError>> probe();
 
     [[nodiscard]] EngineStatus status() const;
 

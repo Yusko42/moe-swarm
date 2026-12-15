@@ -94,4 +94,10 @@ class CompletionStream {
     std::unique_ptr<Impl> impl_;
 };
 
+// Parses a llama-server error payload. Accepts either the error object
+// directly (from an SSE `error` chunk) or wrapped under {"error":{...}}
+// (from an HTTP 400 body). Returns empty ErrorInfo if no recognisable
+// fields are present.
+[[nodiscard]] ErrorInfo parse_error_response(const nlohmann::json& json);
+
 }  // namespace swarm::initiator::engine

@@ -81,6 +81,16 @@ ErrorInfo parse_error(const nlohmann::json& json) {
 
 }  // namespace
 
+ErrorInfo parse_error_response(const nlohmann::json& json) {
+    if (!json.is_object()) {
+        return {};
+    }
+    if (const auto it = json.find("error"); it != json.end() && it->is_object()) {
+        return parse_error(*it);
+    }
+    return parse_error(json);
+}
+
 struct CompletionStream::Impl {
     net::SseParser sse_parser;
     bool done = false;

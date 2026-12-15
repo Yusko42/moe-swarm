@@ -2,6 +2,7 @@
 
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/detached.hpp>
+#include <boost/asio/redirect_error.hpp>
 #include <boost/asio/steady_timer.hpp>
 #include <boost/asio/use_awaitable.hpp>
 #include <chrono>
@@ -198,6 +199,24 @@ TEST_F(EngineEmulatorTest, CrashAfterKScenario) {
     config.host = "127.0.0.1";
     config.port = 18082;
 
+    struct CrashRecorder {
+        std::atomic<bool> error_received{false};
+        std::atomic<int> last_error_code{-1};
+
+        swarm::initiator::dispatcher::GenerationCallbacks make_callbacks() {
+            return swarm::initiator::dispatcher::GenerationCallbacks{
+                .on_started = [](swarm::initiator::dispatcher::EngineStartedInfo) {},
+                .on_token = [](const std::string&) {},
+                .on_done = [](const swarm::initiator::dispatcher::GenerationDone&) {},
+                .on_error =
+                    [this](const swarm::initiator::dispatcher::GenerationFailure& f) {
+                        last_error_code = static_cast<int>(f.code);
+                        error_received = true;
+                    },
+            };
+        }
+    } recorder;
+
     std::exception_ptr failure;
     bool done = false;
     bool engine_crashed = false;
@@ -219,34 +238,21 @@ TEST_F(EngineEmulatorTest, CrashAfterKScenario) {
                 co_return;
             }
 
-            // Запускаем генерацию, чтобы спровоцировать краш эмулятора
             swarm::initiator::dispatcher::GenerationRequest req;
             req.request_id = swarm::types::RequestId{};
             req.payload = std::make_shared<const nlohmann::json>(nlohmann::json{
                 {"messages", nlohmann::json::array({nlohmann::json{{"role", "user"}, {"content", "hello"}}})}});
 
-            struct CrashRecorder {
-                bool error_received = false;
-                swarm::initiator::dispatcher::GenerationCallbacks make_callbacks() {
-                    return swarm::initiator::dispatcher::GenerationCallbacks{
-                        .on_started = [](swarm::initiator::dispatcher::EngineStartedInfo) {},
-                        .on_token = [](const std::string&) {},
-                        .on_done = [](const swarm::initiator::dispatcher::GenerationDone&) {},
-                        .on_error =
-                            [this](const swarm::initiator::dispatcher::GenerationFailure&) { error_received = true; },
-                    };
-                }
-            } recorder;
-
             auto handle = engine.start_generation(req, recorder.make_callbacks());
 
-            // Ждём, пока движок заметит смерть процесса (мониторинг pidfd + опрос)
-            // Эмулятор крашнется сразу после отдачи нескольких чанков.
-            boost::asio::steady_timer timer{loop.ioc()};
-            timer.expires_after(5s);
-            co_await timer.async_wait(boost::asio::use_awaitable);
+            // Wait for the error callback or timeout.
+            for (int i = 0; i < 500 && !recorder.error_received; ++i) {
+                boost::asio::steady_timer t{loop.ioc()};
+                t.expires_after(10ms);
+                boost::system::error_code ec;
+                co_await t.async_wait(boost::asio::redirect_error(boost::asio::use_awaitable, ec));
+            }
 
-            // Проверяем статус. Если процесс умер некорректно, state должен быть Failed.
             const auto status = engine.status();
             if (status.rpc_state == swarm::types::RpcState::Failed) {
                 engine_crashed = true;
@@ -263,6 +269,101 @@ TEST_F(EngineEmulatorTest, CrashAfterKScenario) {
     EXPECT_FALSE(failure);
     EXPECT_TRUE(done);
     EXPECT_TRUE(engine_crashed);
+    EXPECT_TRUE(recorder.error_received.load());
+    const auto code = static_cast<swarm::types::ErrorCode>(recorder.last_error_code.load());
+    EXPECT_TRUE(code == swarm::types::ErrorCode::EngineOom || code == swarm::types::ErrorCode::EngineCrashed)
+        << "Expected EngineOom or EngineCrashed, got " << swarm::types::to_string(code);
+}
+
+TEST_F(EngineEmulatorTest, OomExitScenario) {
+    using namespace std::chrono_literals;
+
+    const auto wrapper = create_emulator_wrapper(emulator_script_, 18083, "oom_exit");
+
+    swarm::initiator::EventLoop loop{[](const swarm::initiator::Event&) {}};
+    swarm::initiator::engine::Engine engine{loop, wrapper};
+
+    swarm::initiator::engine::LaunchConfig config;
+    config.model_path = "/test/model.gguf";
+    config.host = "127.0.0.1";
+    config.port = 18083;
+
+    std::exception_ptr failure;
+    bool done = false;
+    std::atomic<bool> error_received{false};
+    std::atomic<int> last_code{-1};
+    bool oom_observed = false;
+
+    auto callbacks = swarm::initiator::dispatcher::GenerationCallbacks{
+        .on_started = [](swarm::initiator::dispatcher::EngineStartedInfo) {},
+        .on_token = [](const std::string&) {},
+        .on_done = [](const swarm::initiator::dispatcher::GenerationDone&) {},
+        .on_error =
+            [&](const swarm::initiator::dispatcher::GenerationFailure& f) {
+                last_code = static_cast<int>(f.code);
+                error_received = true;
+            },
+    };
+
+    boost::asio::co_spawn(
+        loop.ioc(),
+        [&]() -> boost::asio::awaitable<void> {
+            const auto start_result = engine.start(config);
+            if (!start_result.has_value()) {
+                done = true;
+                loop.stop();
+                co_return;
+            }
+
+            const auto ready = co_await engine.wait_ready(10s);
+            if (!ready.has_value()) {
+                // OOM at startup: wait_ready returns ProcessKilled.
+                if (ready.error() == swarm::initiator::engine::EngineError::ProcessKilled) {
+                    oom_observed = true;
+                }
+                co_await engine.stop();
+                done = true;
+                loop.stop();
+                co_return;
+            }
+
+            swarm::initiator::dispatcher::GenerationRequest req;
+            req.request_id = swarm::types::RequestId{};
+            req.payload = std::make_shared<const nlohmann::json>(nlohmann::json{
+                {"messages", nlohmann::json::array({nlohmann::json{{"role", "user"}, {"content", "hello"}}})}});
+
+            auto handle = engine.start_generation(req, callbacks);
+            if (!handle) {
+                co_await engine.stop();
+                done = true;
+                loop.stop();
+                co_return;
+            }
+
+            for (int i = 0; i < 500 && !error_received; ++i) {
+                boost::asio::steady_timer t{loop.ioc()};
+                t.expires_after(10ms);
+                boost::system::error_code ec;
+                co_await t.async_wait(boost::asio::redirect_error(boost::asio::use_awaitable, ec));
+            }
+
+            if (error_received &&
+                static_cast<swarm::types::ErrorCode>(last_code.load()) == swarm::types::ErrorCode::EngineOom) {
+                oom_observed = true;
+            }
+
+            co_await engine.stop();
+            done = true;
+            loop.stop();
+        },
+        [&failure](std::exception_ptr e) { failure = std::move(e); });
+
+    loop.run();
+
+    EXPECT_FALSE(failure);
+    EXPECT_TRUE(done);
+    EXPECT_TRUE(oom_observed) << "OOM not classified: error_received=" << error_received.load() << ", last_code="
+                              << swarm::types::to_string(static_cast<swarm::types::ErrorCode>(last_code.load()));
 }
 
 }  // namespace

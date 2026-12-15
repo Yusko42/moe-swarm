@@ -33,6 +33,8 @@ constexpr auto kStopGrace = std::chrono::seconds{2};
 constexpr auto kPollInterval = milliseconds{50};
 constexpr auto kHealthPollInterval = milliseconds{250};
 constexpr auto kPidfdIdType = static_cast<idtype_t>(P_PIDFD);
+constexpr std::size_t kMaxErrorBodyBytes =
+    std::size_t{64} * 1024;  // Cap for reading a non-200 response body (error JSON is small).
 
 // build_args returns [executable, flags...] per the §14.1 reference test.
 // process::ChildProcess::spawn() prepends executable itself — strip argv[0].
@@ -164,6 +166,51 @@ struct GenerationContext {
     const auto comp_req = make_json_post("/completion", comp_body);
     auto stream = co_await client.stream(endpoint, comp_req, opts);
 
+    // Non-200 head: llama-server refused before any SSE chunk. The common case
+    // is 400 exceed_context_size_error with plain JSON body carrying
+    // n_prompt_tokens / n_ctx. HTTP 5xx is a server-side failure.
+    const auto head_status = static_cast<int>(stream.head().status);
+    if (head_status != 200) {
+        std::string body;
+        while (true) {
+            const auto chunk = co_await stream.read_chunk();
+            if (!chunk.has_value()) {
+                break;
+            }
+            if (body.size() + chunk->size() > kMaxErrorBodyBytes) {
+                body += chunk->substr(0, kMaxErrorBodyBytes - body.size());
+                break;
+            }
+            body += *chunk;
+        }
+        stream.close();
+
+        if (head_status >= 500) {
+            co_return tl::unexpected{EngineError::HttpServerError};
+        }
+        if (head_status == 400) {
+            const auto json = nlohmann::json::parse(body, nullptr, false);
+            if (!json.is_discarded()) {
+                const auto info = parse_error_response(json);
+                const bool has_context = info.input_tokens.has_value() && info.limit.has_value();
+                const bool has_error = !info.message.empty() || has_context;
+                if (has_error) {
+                    if (!state->cancelled.load() && callbacks.on_error) {
+                        callbacks.on_error(dispatcher::GenerationFailure{
+                            .code = has_context ? types::ErrorCode::TooLong : types::ErrorCode::EngineCrashed,
+                            .message = info.message,
+                            .input_tokens = info.input_tokens,
+                            .limit = info.limit,
+                            .generation_epoch = 0,
+                        });
+                    }
+                    co_return tl::expected<void, EngineError>{};
+                }
+            }
+        }
+        co_return tl::unexpected{EngineError::HttpClientError};
+    }
+
     CompletionStream parser;
     while (true) {
         if (state->cancelled.load()) {
@@ -189,9 +236,12 @@ struct GenerationContext {
             }
             if (const auto* info = std::get_if<ErrorInfo>(&next)) {
                 stream.close();
-                if (callbacks.on_error) {
+                if (!state->cancelled.load() && callbacks.on_error) {
+                    // Only exceed_context_size_error carries both n_prompt_tokens and n_ctx;
+                    // other mid-stream errors map to a generic engine failure.
+                    const bool has_context = info->input_tokens.has_value() && info->limit.has_value();
                     callbacks.on_error(dispatcher::GenerationFailure{
-                        .code = types::ErrorCode::TooLong,
+                        .code = has_context ? types::ErrorCode::TooLong : types::ErrorCode::EngineCrashed,
                         .message = info->message,
                         .input_tokens = info->input_tokens,
                         .limit = info->limit,
@@ -308,6 +358,30 @@ struct Engine::Impl {
                 co_return;
             }
         }
+    }
+
+    // The socket EOF handler may run before the pidfd monitor coroutine gets
+    // scheduled, so on a stream error the monitor may not have set Failed yet.
+    // Check the child synchronously. WNOWAIT keeps the zombie for
+    // ChildProcess::wait(); on_process_exit() ignores repeat classifications.
+    void detect_process_exit() {
+        if (expected_stop.load() || !child.has_value() || child->pidfd() < 0) {
+            return;
+        }
+        const auto current = state.load();
+        if (current != types::RpcState::Starting && current != types::RpcState::Running) {
+            return;
+        }
+        siginfo_t info{};
+        if (TEMP_FAILURE_RETRY(
+                waitid(kPidfdIdType, static_cast<id_t>(child->pidfd()), &info, WEXITED | WNOHANG | WNOWAIT)) != 0 ||
+            info.si_pid == 0) {
+            return;
+        }
+        process::ExitStatus st;
+        st.kind = info.si_code == CLD_EXITED ? process::ExitStatus::Kind::Exited : process::ExitStatus::Kind::Signaled;
+        st.value = info.si_status;
+        on_process_exit(st);
     }
 };
 
@@ -467,7 +541,11 @@ EngineStatus Engine::status() const {
 }
 
 boost::asio::awaitable<tl::expected<ProbeResult, EngineError>> Engine::probe() {
-    if (impl_->state.load() != types::RpcState::Running) {
+    const auto st = impl_->state.load();
+    if (st == types::RpcState::Failed && impl_->last_error.has_value()) {
+        co_return tl::unexpected{*impl_->last_error};
+    }
+    if (st != types::RpcState::Running) {
         co_return tl::unexpected{EngineError::ConnectionFailed};
     }
 
@@ -488,6 +566,15 @@ boost::asio::awaitable<tl::expected<ProbeResult, EngineError>> Engine::probe() {
     try {
         auto stream = co_await impl_->http_client.stream(endpoint, req);
         CompletionStream parser;
+
+        const auto head_status = static_cast<int>(stream.head().status);
+        if (head_status != 200) {
+            stream.close();
+            if (head_status >= 500) {
+                co_return tl::unexpected{EngineError::HttpServerError};
+            }
+            co_return tl::unexpected{EngineError::HttpClientError};
+        }
 
         while (true) {
             const auto chunk = co_await stream.read_chunk();
@@ -593,13 +680,26 @@ std::unique_ptr<dispatcher::GenerationHandle> Engine::start_generation(const dis
                     co_return;
                 }
                 if (!stream_result) {
-                    ctx.emit_error(stream_result.error());
+                    impl->detect_process_exit();
+                    // If the process monitor already classified the death (ProcessKilled →
+                    // EngineOom, ProcessCrashed → EngineCrashed), prefer that over the
+                    // generic stream error.
+                    if (impl->state.load() == types::RpcState::Failed && impl->last_error.has_value()) {
+                        ctx.emit_error(*impl->last_error);
+                    } else {
+                        ctx.emit_error(stream_result.error());
+                    }
                 }
             } catch (const std::system_error& e) {
                 if (e.code() == net::make_error_code(net::NetErrc::cancelled) || state->cancelled.load()) {
                     co_return;
                 }
-                ctx.emit_error(EngineError::ConnectionFailed);
+                impl->detect_process_exit();
+                if (impl->state.load() == types::RpcState::Failed && impl->last_error.has_value()) {
+                    ctx.emit_error(*impl->last_error);
+                } else {
+                    ctx.emit_error(EngineError::ConnectionFailed);
+                }
             } catch (...) {
                 ctx.emit_error(EngineError::MalformedResponse);
             }

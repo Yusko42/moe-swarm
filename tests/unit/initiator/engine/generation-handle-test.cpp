@@ -1,8 +1,7 @@
 #include <gtest/gtest.h>
 
-#include <memory>
-
 #include <boost/asio/cancellation_signal.hpp>
+#include <memory>
 
 #include "engine/generation_handle.hpp"
 

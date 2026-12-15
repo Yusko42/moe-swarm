@@ -15,3 +15,9 @@ swarm_add_test(
         SOURCES generation-handle-test.cpp
         LIBS swarm::engine
 )
+
+swarm_add_test(
+        NAME engine-lifecycle-test
+        SOURCES engine-lifecycle-test.cpp
+        LIBS swarm::engine swarm::net
+)

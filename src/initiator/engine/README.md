@@ -11,7 +11,7 @@
 **В разработке** (#19808). На первом коммите реализованы только
 `LaunchConfig` и `build_args`; остальное — в последующих коммитах.
 
-## Контракт (в работе)
+## Контракт
 
 ### Заголовки
 
@@ -34,6 +34,66 @@ std::vector<std::string> build_args(const LaunchConfig& config,
 `build_args` — чистая функция. Возвращает argv для `fork/exec`:
 `argv[0]` = путь к `llama-server`, далее — флаги в фиксированном порядке
 (как в §14.1).
+
+### `Engine` — жизненный цикл
+
+Заголовок: `engine/engine.hpp`.
+
+```cpp
+struct EngineStatus {
+    types::RpcState rpc_state = types::RpcState::Absent;
+    std::uint16_t port = 0;
+    types::DeploymentId deployment_id = 0;
+    std::optional<EngineError> last_error;
+};
+
+class Engine final : public dispatcher::EngineGateway {
+public:
+    explicit Engine(EventLoop& loop,
+                    std::filesystem::path executable = "llama-server");
+    ~Engine() override;
+
+    tl::expected<void, EngineError> start(const LaunchConfig&);
+    boost::asio::awaitable<tl::expected<void, EngineError>>
+        wait_ready(std::chrono::milliseconds timeout);
+    boost::asio::awaitable<void> stop();
+    EngineStatus status() const;
+};
+```
+
+**Состояния (`types::RpcState`)**: `Absent` → `start()` → `Starting` →
+`wait_ready()` 200 → `Running` → `stop()` → `Stopping` → `Stopped`.
+`Failed` при неожиданной смерти процесса (не от `stop()`), с
+`last_error = ProcessKilled | ProcessCrashed`.
+
+**`start(config)`** — синхронный `fork/exec` через
+`process::ChildProcess::spawn(Role::Engine, ...)` (ставит `oom_score_adj=500`,
+`PR_SET_PDEATHSIG=SIGKILL`). Запускает фоновый монитор `pidfd` (поллинг
+`waitid(WNOWAIT)` каждые 100 мс). Не ждёт `/health` — это задача
+`wait_ready()`.
+
+**`wait_ready(timeout)`** — поллинг `GET /health` каждые 250 мс:
+- 200 → `Running`, ok;
+- 503 (loading) → continue;
+- connection refused → если `state == Failed`, вернуть `last_error`;
+- по таймауту → `ReadyTimeout` (state остаётся `Starting` — не падение).
+
+**`stop()`** — асинхронный (не блокирует io-поток):
+`expected_stop = true` ДО kill, чтобы монитор не классифицировал;
+`state = Stopping` → SIGTERM → поллинг `waitid(WNOWAIT)` до 2 с →
+SIGKILL (при таймауте) → поллинг до 1 с → `child->wait()` (reap, closes
+pidfd) → `state = Stopped`, `last_error.reset()`.
+
+**Классификация смерти процесса** (монитор + `wait_ready`):
+- `SIGKILL` при `expected_stop == false` → `ProcessKilled` (жертва
+  cgroup-oomkill — единственный разумный сценарий после `oom_score_adj=500`);
+- другой сигнал / non-zero exit → `ProcessCrashed`.
+
+**~Engine()** — синхронный fallback `ChildProcess::stop()` (SIGTERM →
+2 с → SIGKILL), если пользователь не сделал `co_await stop()`.
+
+**Не thread-safe**: все методы — только с io-потока `EventLoop::ioc()`.
+`EventLoop&` должен пережить `Engine` и все активные корутины.
 
 ### `CompletionStream`
 

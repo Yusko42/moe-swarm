@@ -1,7 +1,6 @@
 #pragma once  // NOLINT(llvm-header-guard)
 
 #include <atomic>
-
 #include <boost/asio/cancellation_signal.hpp>
 
 namespace swarm::initiator::engine {

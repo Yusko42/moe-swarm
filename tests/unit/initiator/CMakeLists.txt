@@ -12,10 +12,5 @@ swarm_add_test(
     LIBS    initiator
 )
 
-swarm_add_test(
-    NAME    http-server-test
-    SOURCES http_server-test.cpp
-    LIBS    initiator
-)
-
 add_subdirectory(dispatcher)
+add_subdirectory(http)

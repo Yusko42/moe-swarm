@@ -295,7 +295,10 @@ asio::awaitable<void> handle_static(const std::shared_ptr<StaticFiles>& files, c
 
 }  // namespace
 
-[[nodiscard]] std::string bind_host_for_port(int port) {
+[[nodiscard]] std::string bind_host_for_port(int port, const std::string& explicit_host) {
+    if (!explicit_host.empty()) {
+        return explicit_host;
+    }
     if (port == 0) {
         return "127.0.0.1";  // ephemeral ports are used by tests
     }
@@ -304,8 +307,8 @@ asio::awaitable<void> handle_static(const std::shared_ptr<StaticFiles>& files, c
 }
 
 struct HttpServer::Impl {
-    Impl(EventLoop& loop, int port, StaticOptions static_options)
-        : bind_host(bind_host_for_port(port)),
+    Impl(EventLoop& loop, int port, StaticOptions static_options, const std::string& explicit_bind_host)
+        : bind_host(bind_host_for_port(port, explicit_bind_host)),
           server(loop.ioc(),
                  snet::ServerConfig{
                      .bind = snet::Endpoint{bind_host, static_cast<std::uint16_t>(port)},
@@ -383,8 +386,8 @@ struct HttpServer::Impl {
     std::string address;
 };
 
-HttpServer::HttpServer(EventLoop& loop, int port, StaticOptions static_options)
-    : impl_(std::make_shared<Impl>(loop, port, std::move(static_options))) {}
+HttpServer::HttpServer(EventLoop& loop, int port, StaticOptions static_options, std::string bind_host)
+    : impl_(std::make_shared<Impl>(loop, port, std::move(static_options), bind_host)) {}
 
 bool HttpServer::bind() {
     try {

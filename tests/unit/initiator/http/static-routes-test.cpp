@@ -114,13 +114,18 @@ TEST_F(StaticRoutesTest, RejectsMissingDotFilesTraversalAndMethods) {
     const auto post_index = post("/index.html");
     EXPECT_EQ(post_index.status, 405);
 
+    const auto outside = root_.parent_path() / (root_.filename().string() + "-outside.txt");
+    {
+        std::ofstream{outside} << "outside";
+    }
     std::error_code ec;
-    std::filesystem::create_symlink(root_ / "outside.txt", root_ / "assets" / "link.txt", ec);
+    std::filesystem::create_symlink(outside, root_ / "assets" / "link.txt", ec);
     if (!ec) {
         const auto symlink = get("/assets/link.txt");
         EXPECT_EQ(symlink.status, 404);
         EXPECT_EQ(symlink.body.find("outside"), std::string::npos);
     }
+    std::filesystem::remove(outside, ec);
 }
 
 TEST_F(StaticRoutesTest, MissingRootReturns404WithoutBreakingApi) {

@@ -77,7 +77,7 @@ loop).
 
 | Тип | Описание |
 |---|---|
-| `HttpServer` | Владеет `net::HttpServer`, rate limiter'ами, `StaticFiles` и корутинами маршрутов. Конструктор `HttpServer(EventLoop&, int port, StaticOptions = {})`; `bind()` — единственная точка входа; `address()` — `LAN-IP:port` (или `127.0.0.1:port`), `port()` — фактический порт. `EventLoop` обязан пережить `HttpServer` и активные сессии. |
+| `HttpServer` | Владеет `net::HttpServer`, rate limiter'ами, `StaticFiles` и корутинами маршрутов. Конструктор `HttpServer(EventLoop&, int port, StaticOptions = {}, std::string bind_host = {})`; `bind_host` явно задаёт адрес привязки (по умолчанию LAN-IP, для `port == 0` — `127.0.0.1`); `bind()` — единственная точка входа; `address()` — фактический адрес привязки, `port()` — фактический порт. `EventLoop` обязан пережить `HttpServer` и активные сессии. |
 | `HttpDependencies` | `shared_ptr` на `AgentBackend`, `ChatBackend`, `StateProvider`, `ContextEstimator`. `make_default_dependencies()` заполняет их заглушками. |
 | `AgentBackend` | `join`, `heartbeat`, `leave`; `nullopt` у heartbeat/leave означает неизвестный узел. |
 | `RegistryAgentBackend` | Адаптер `AgentBackend` поверх существующего `NodeRegistry`. |
@@ -91,7 +91,7 @@ loop).
 
 ```cpp
 // HttpServer
-explicit HttpServer(EventLoop& loop, int port, StaticOptions static_options = {});
+explicit HttpServer(EventLoop& loop, int port, StaticOptions static_options = {}, std::string bind_host = {});
 bool bind();
 const std::string& address() const;
 int port() const;

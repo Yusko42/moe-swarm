@@ -129,7 +129,7 @@ TEST_F(HttpServerTest, UnknownPathReturns404) {
 }
 
 TEST_F(HttpServerTest, SecondBindOnSamePortFails) {
-    HttpServer second{*loop_, server_->port()};
+    HttpServer second{*loop_, server_->port(), StaticOptions{}, "127.0.0.1"};
     EXPECT_FALSE(second.bind());
     EXPECT_TRUE(second.address().empty());
 }

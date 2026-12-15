@@ -71,7 +71,7 @@ struct RawResponse {
     std::string raw;
 };
 
-[[nodiscard]] RawResponse parse_raw(std::string raw) {
+[[nodiscard]] RawResponse parse_raw(const std::string& raw) {
     RawResponse result;
     result.raw = raw;
     const auto header_end = raw.find("\r\n\r\n");
@@ -139,7 +139,7 @@ struct RawResponse {
         }
     }
     socket.close();
-    return parse_raw(std::move(raw));
+    return parse_raw(raw);
 }
 
 [[nodiscard]] RawResponse read_some_and_close(std::uint16_t port, const std::string& target) {
@@ -169,7 +169,7 @@ struct RawResponse {
         }
     }
     socket.close(ec);
-    return parse_raw(std::move(raw));
+    return parse_raw(raw);
 }
 
 class SseRoutesTest : public ::testing::Test {
@@ -380,7 +380,7 @@ TEST_F(SseRoutesTest, ServerShutdownWithActiveStreamClosesConnection) {
     socket.non_blocking(true, ec);
     bool closed = false;
     for (int i = 0; i < 200 && !closed; ++i) {
-        char chunk[256];
+        std::array<char, 256> chunk{};
         boost::system::error_code read_ec;
         const auto read = socket.read_some(asio::buffer(chunk), read_ec);
         if (read == 0 || read_ec == asio::error::eof || read_ec == asio::error::connection_reset ||

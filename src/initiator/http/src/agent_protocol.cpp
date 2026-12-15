@@ -43,6 +43,7 @@ using nlohmann::json;
     return value;
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 [[nodiscard]] std::optional<AgentParseError> check_transport(std::string_view protocol_version,
                                                              std::string_view content_type) {
     if (!is_json_content_type(content_type)) {
@@ -347,6 +348,7 @@ using nlohmann::json;
 
 }  // namespace
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 tl::expected<JoinRequest, AgentParseError> parse_join_request(std::string_view body, std::string_view protocol_version,
                                                               std::string_view content_type) {
     if (const auto error = check_transport(protocol_version, content_type); error.has_value()) {
@@ -371,6 +373,7 @@ tl::expected<JoinRequest, AgentParseError> parse_join_request(std::string_view b
     return request;
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 tl::expected<HeartbeatRequest, AgentParseError> parse_heartbeat_request(std::string_view body,
                                                                         std::string_view protocol_version,
                                                                         std::string_view content_type) {
@@ -388,6 +391,7 @@ tl::expected<HeartbeatRequest, AgentParseError> parse_heartbeat_request(std::str
     return request;
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 tl::expected<LeaveRequest, AgentParseError> parse_leave_request(std::string_view body,
                                                                 std::string_view protocol_version,
                                                                 std::string_view content_type) {

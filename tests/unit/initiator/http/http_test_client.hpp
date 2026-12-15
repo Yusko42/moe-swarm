@@ -44,6 +44,7 @@ inline std::string lower_ascii(std::string_view text) {
     return out;
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 inline Received send_request(std::uint16_t port, beast_http::verb method, const std::string& target,
                              const std::string& body = {},
                              const std::map<std::string, std::string>& extra_headers = {}) {

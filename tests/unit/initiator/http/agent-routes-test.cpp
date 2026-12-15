@@ -84,7 +84,7 @@ class AgentRoutesTest : public ::testing::Test {
     [[nodiscard]] std::uint16_t port() const { return static_cast<std::uint16_t>(server_->port()); }
 
     [[nodiscard]] test::Received post(const std::string& target, const std::string& body,
-                                      std::map<std::string, std::string> headers = agent_headers()) {
+                                      const std::map<std::string, std::string>& headers = agent_headers()) {
         return send_request(port(), verb::post, target, body, headers);
     }
 

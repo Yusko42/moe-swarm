@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <map>
@@ -66,8 +67,8 @@ class ChatRoutesTest : public ::testing::Test {
     [[nodiscard]] test::Received get(const std::string& target) { return send_request(port(), verb::get, target); }
 
     [[nodiscard]] test::Received post(const std::string& target, const std::string& body,
-                                      std::map<std::string, std::string> headers = json_headers()) {
-        return send_request(port(), verb::post, target, body, std::move(headers));
+                                      const std::map<std::string, std::string>& headers = json_headers()) {
+        return send_request(port(), verb::post, target, body, headers);
     }
 
     HttpDependencies dependencies_;
@@ -172,18 +173,18 @@ TEST_F(ChatRoutesTest, ChatSubmitRejectsInvalidJsonAndContentType) {
 
 TEST_F(ChatRoutesTest, ChatSubmitMapsDispatcherRejections) {
     struct Case {
-        dispatcher::SubmitStatus submit_status;
-        std::uint16_t http_status;
         std::string code;
+        std::uint16_t http_status;
+        dispatcher::SubmitStatus submit_status;
         bool has_retry_after;
     };
-    const Case cases[] = {
-        {dispatcher::SubmitStatus::QueueFull, 429, "queue_full", true},
-        {dispatcher::SubmitStatus::PageBusy, 409, "page_busy", false},
-        {dispatcher::SubmitStatus::ModelNotStarted, 409, "model_not_started", false},
-        {dispatcher::SubmitStatus::Disbanded, 409, "disbanded", false},
-        {dispatcher::SubmitStatus::ProtocolError, 400, "protocol_error", false},
-    };
+    const std::array<Case, 5> cases{{
+        {"queue_full", 429, dispatcher::SubmitStatus::QueueFull, true},
+        {"page_busy", 409, dispatcher::SubmitStatus::PageBusy, false},
+        {"model_not_started", 409, dispatcher::SubmitStatus::ModelNotStarted, false},
+        {"disbanded", 409, dispatcher::SubmitStatus::Disbanded, false},
+        {"protocol_error", 400, dispatcher::SubmitStatus::ProtocolError, false},
+    }};
     for (const auto& test_case : cases) {
         chat_->submit_status = test_case.submit_status;
         const auto response = post("/api/v1/chat", chat_body());
@@ -212,12 +213,12 @@ TEST_F(ChatRoutesTest, ChatSubmitRejectsBodyOverOneMiB) {
     asio::write(socket, asio::buffer(head));
 
     beast::flat_buffer buffer;
-    beast::http::response<beast::http::string_body> response;
+    beast::http::response_parser<beast::http::string_body> parser;
     boost::system::error_code ec;
-    beast::http::read(socket, buffer, response, ec);
+    beast::http::read(socket, buffer, parser, ec);
     ASSERT_FALSE(ec) << ec.message();
-    EXPECT_EQ(response.result_int(), 413);
-    EXPECT_NE(response.body().find("protocol_error"), std::string::npos);
+    EXPECT_EQ(parser.get().result_int(), 413);
+    EXPECT_NE(parser.get().body().find("protocol_error"), std::string::npos);
     socket.close();
 }
 

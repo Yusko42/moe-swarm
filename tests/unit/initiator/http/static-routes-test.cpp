@@ -128,13 +128,22 @@ TEST_F(StaticRoutesTest, RejectsMissingDotFilesTraversalAndMethods) {
 
 TEST_F(StaticRoutesTest, MissingRootReturns404WithoutBreakingApi) {
     const auto missing_root = root_ / "missing";
-    HttpServer second{*loop_, 0, StaticOptions{.root = missing_root, .enabled = true}};
-    ASSERT_TRUE(second.bind());
+    {
+        HttpServer second{*loop_, 0, StaticOptions{.root = missing_root, .enabled = true}};
+        ASSERT_TRUE(second.bind());
 
-    const auto index = send_request(static_cast<std::uint16_t>(second.port()), verb::get, "/");
-    EXPECT_EQ(index.status, 404);
-    const auto state = send_request(static_cast<std::uint16_t>(second.port()), verb::get, "/api/v1/state");
-    EXPECT_EQ(state.status, 200);
+        const auto index = send_request(static_cast<std::uint16_t>(second.port()), verb::get, "/");
+        EXPECT_EQ(index.status, 404);
+        const auto state = send_request(static_cast<std::uint16_t>(second.port()), verb::get, "/api/v1/state");
+        EXPECT_EQ(state.status, 200);
+
+        // HttpServer must be destroyed with the loop stopped; TearDown would
+        // otherwise join the worker only after this local object is gone.
+        loop_->stop();
+        if (worker_.joinable()) {
+            worker_.join();
+        }
+    }
 }
 
 TEST_F(StaticRoutesTest, ApiRoutesAreNotShadowedByStatic) {

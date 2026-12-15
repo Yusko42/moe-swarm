@@ -307,7 +307,7 @@ asio::awaitable<void> handle_static(const std::shared_ptr<StaticFiles>& files, c
 }
 
 struct HttpServer::Impl {
-    Impl(EventLoop& loop, int port, StaticOptions static_options, const std::string& explicit_bind_host)
+    Impl(EventLoop& loop, int port, const StaticOptions& static_options, const std::string& explicit_bind_host)
         : bind_host(bind_host_for_port(port, explicit_bind_host)),
           server(loop.ioc(),
                  snet::ServerConfig{
@@ -386,8 +386,8 @@ struct HttpServer::Impl {
     std::string address;
 };
 
-HttpServer::HttpServer(EventLoop& loop, int port, StaticOptions static_options, std::string bind_host)
-    : impl_(std::make_shared<Impl>(loop, port, std::move(static_options), bind_host)) {}
+HttpServer::HttpServer(EventLoop& loop, int port, const StaticOptions& static_options, const std::string& bind_host)
+    : impl_(std::make_shared<Impl>(loop, port, static_options, bind_host)) {}
 
 bool HttpServer::bind() {
     try {

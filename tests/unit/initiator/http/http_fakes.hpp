@@ -26,6 +26,7 @@ class FakeStateProvider final : public StateProvider {
     }
 };
 
+// NOLINTNEXTLINE(bugprone-exception-escape): test fake intentionally owns nlohmann::json.
 class FakeContextEstimator final : public ContextEstimator {
    public:
     std::optional<dispatcher::ContextEstimate> estimate_value;
@@ -48,6 +49,7 @@ class FakeContextEstimator final : public ContextEstimator {
     }
 };
 
+// NOLINTNEXTLINE(bugprone-exception-escape): test fake intentionally owns nlohmann::json payloads.
 class FakeChatBackend final : public ChatBackend {
    public:
     dispatcher::DispatcherSnapshot snapshot_value;

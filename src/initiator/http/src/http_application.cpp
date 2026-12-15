@@ -200,14 +200,12 @@ void handle_context_estimate(const HttpContextEstimateRequest& request, const Ht
 
     struct ReplyState {
         std::function<void(HttpResponse)> reply;
-        std::shared_ptr<nlohmann::json> keepalive;
+        nlohmann::json messages;
         bool replied = false;
     };
-    auto state = std::make_shared<ReplyState>(ReplyState{
-        .reply = request.reply,
-        .keepalive = std::make_shared<nlohmann::json>(*messages_it),
-        .replied = false,
-    });
+    auto state = std::make_shared<ReplyState>();
+    state->reply = request.reply;
+    state->messages = *messages_it;
     auto callback = [state](std::optional<dispatcher::ContextEstimate> estimate, types::ErrorCode code) {
         if (!state->reply || state->replied) {
             return;
@@ -230,11 +228,11 @@ void handle_context_estimate(const HttpContextEstimateRequest& request, const Ht
         state->reply(make_error_response(503, code_name.empty() ? "protocol_error" : code_name));
     };
     try {
-        dependencies.context->estimate(*state->keepalive, callback);
+        dependencies.context->estimate(state->messages, callback);
     } catch (...) {
         callback(std::nullopt, types::ErrorCode::EngineCrashed);
     }
-}
+}  // NOLINT(clang-analyzer-cplusplus.NewDeleteLeaks): false positive on shared_ptr callback state
 
 void handle_chat_precheck(const HttpChatEventsPrecheckRequest& request, const HttpDependencies& dependencies) {
     try {

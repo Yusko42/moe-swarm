@@ -13,7 +13,7 @@ namespace swarm::initiator::http {
 // Contract: the EventLoop must outlive HttpServer and all active sessions.
 class HttpServer {
    public:
-    HttpServer(EventLoop& loop, int port, StaticOptions static_options = {}, std::string bind_host = {});
+    HttpServer(EventLoop& loop, int port, const StaticOptions& static_options = {}, const std::string& bind_host = {});
     ~HttpServer() = default;
 
     HttpServer(const HttpServer&) = delete;

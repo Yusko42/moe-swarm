@@ -5,6 +5,7 @@ find_package(Threads REQUIRED)
 find_package(tl-expected CONFIG REQUIRED)
 
 add_subdirectory(dispatcher)
+add_subdirectory(engine)
 
 add_library(initiator STATIC
     create_options.cpp

@@ -71,12 +71,16 @@ class Engine final : public dispatcher::EngineGateway {
     // SIGTERM -> 2 s grace -> SIGKILL. Idempotent. Async via pidfd polling.
     boost::asio::awaitable<void> stop();
 
-    // Probe for verify phase. Single token, non-streaming internally.
+    // Single-token streaming probe. Returns predicted_per_second from timings.
+    // Note: on a real llama-server, a 1-token generation yields
+    // predicted_per_second = 0 (Э-2.1) — this probe is liveness-only;
+    // for verify speed measurement, autopilot calls start_generation and reads
+    // GenerationDone::predicted_tok_s.
     boost::asio::awaitable<tl::expected<ProbeResult, EngineError>> probe();
 
     [[nodiscard]] EngineStatus status() const;
 
-    // Gateway (dispatcher) - stubs
+    // Gateway (dispatcher)
 
     std::unique_ptr<dispatcher::GenerationHandle> start_generation(const dispatcher::GenerationRequest& request,
                                                                    dispatcher::GenerationCallbacks callbacks) override;

@@ -24,10 +24,6 @@ target_compile_features(engine-emulator-test PRIVATE cxx_std_20)
 
 target_compile_definitions(engine-emulator-test PRIVATE
     EMULATOR_SCRIPT_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../../engine_emulator/engine.py"
-)
-
-target_compile_definitions(engine-emulator-test PRIVATE
-    EMULATOR_SCRIPT_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../../engine_emulator/engine.py"
     PYTHON_EXECUTABLE="${Python3_EXECUTABLE}"
 )
 

@@ -1,4 +1,8 @@
+#include <arpa/inet.h>
 #include <gtest/gtest.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/detached.hpp>
@@ -30,8 +34,32 @@ std::filesystem::path find_emulator_script() {
     throw std::runtime_error("Cannot find engine_emulator/engine.py at " + path.string());
 }
 
-std::filesystem::path create_emulator_wrapper(const std::filesystem::path& emulator_script, int port,
-                                              const std::string& scenario) {
+std::uint16_t pick_free_port() {
+    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) {
+        throw std::runtime_error("socket() failed");
+    }
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0;
+    if (::bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
+        ::close(fd);
+        throw std::runtime_error("bind() failed");
+    }
+    socklen_t len = sizeof(addr);
+    if (::getsockname(fd, reinterpret_cast<sockaddr*>(&addr), &len) != 0) {
+        ::close(fd);
+        throw std::runtime_error("getsockname() failed");
+    }
+    const auto port = ntohs(addr.sin_port);
+    ::close(fd);
+    return port;
+}
+
+std::filesystem::path create_emulator_wrapper(const std::filesystem::path& emulator_script, std::uint16_t port,
+                                              const std::string& scenario,
+                                              const std::vector<std::string>& extra_args = {}) {
     auto path = std::filesystem::temp_directory_path() /
                 ("engine-emulator-wrapper-" + scenario + "-" + std::to_string(std::random_device{}()) + ".sh");
     {
@@ -40,9 +68,13 @@ std::filesystem::path create_emulator_wrapper(const std::filesystem::path& emula
         // We intentionally do NOT pass "$@" (llama-server flags from build_args).
         // The emulator only understands --scenario and --port; strict argparse
         // will fail with an error upon seeing unknown flags like -m or -ngl
-        // that were intended dor llama-server.
+        // that were intended for llama-server.
         out << "exec " << PYTHON_EXECUTABLE << " " << emulator_script.string() << " --scenario " << scenario
-            << " --port " << port << "\n";
+            << " --port " << port;
+        for (const auto& arg : extra_args) {
+            out << " " << arg;
+        }
+        out << "\n";
     }
     std::filesystem::permissions(path, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write |
                                            std::filesystem::perms::owner_exec);
@@ -53,7 +85,23 @@ class EngineEmulatorTest : public ::testing::Test {
    protected:
     void SetUp() override { emulator_script_ = find_emulator_script(); }
 
+    void TearDown() override {
+        for (const auto& path : wrappers_) {
+            std::error_code ec;
+            std::filesystem::remove(path, ec);
+        }
+    }
+
+    // Creates a wrapper script and registers it for cleanup in TearDown.
+    std::filesystem::path make_wrapper(std::uint16_t port, const std::string& scenario,
+                                       const std::vector<std::string>& extra_args = {}) {
+        auto path = create_emulator_wrapper(emulator_script_, port, scenario, extra_args);
+        wrappers_.push_back(path);
+        return path;
+    }
+
     std::filesystem::path emulator_script_;
+    std::vector<std::filesystem::path> wrappers_;
 };
 
 struct CallbackRecorder {
@@ -64,10 +112,10 @@ struct CallbackRecorder {
 
     swarm::initiator::dispatcher::GenerationCallbacks make_callbacks() {
         return swarm::initiator::dispatcher::GenerationCallbacks{
-            .on_started = [this](swarm::initiator::dispatcher::EngineStartedInfo info) { started.push_back(info); },
-            .on_token = [this](std::string text) { tokens.push_back(std::move(text)); },
-            .on_done = [this](swarm::initiator::dispatcher::GenerationDone d) { done.push_back(std::move(d)); },
-            .on_error = [this](swarm::initiator::dispatcher::GenerationFailure e) { errors.push_back(std::move(e)); },
+            .on_started = [this](const swarm::initiator::dispatcher::EngineStartedInfo& info) { started.push_back(info); },
+            .on_token = [this](const std::string& text) { tokens.push_back(text); },
+            .on_done = [this](const swarm::initiator::dispatcher::GenerationDone& d) { done.push_back(d); },
+            .on_error = [this](const swarm::initiator::dispatcher::GenerationFailure& e) { errors.push_back(e); },
         };
     }
 };
@@ -76,7 +124,8 @@ TEST_F(EngineEmulatorTest, NormalScenario) {
     using namespace std::chrono_literals;
 
     // Start emulator wrapper (fake script that launches the Python emulator)
-    const auto wrapper = create_emulator_wrapper(emulator_script_, 18080, "normal");
+    const auto port = pick_free_port();
+    const auto wrapper = make_wrapper(port, "normal");
 
     swarm::initiator::EventLoop loop{[](const swarm::initiator::Event&) {}};
     swarm::initiator::engine::Engine engine{loop, wrapper};
@@ -143,7 +192,8 @@ TEST_F(EngineEmulatorTest, NeverReadyScenario) {
     using namespace std::chrono_literals;
 
     // Engine will spawn this wrapper, which in turn spawns the Python emulator
-    const auto wrapper = create_emulator_wrapper(emulator_script_, 18081, "never_ready");
+    const auto port = pick_free_port();
+    const auto wrapper = make_wrapper(port, "never_ready");
 
     swarm::initiator::EventLoop loop{[](const swarm::initiator::Event&) {}};
     swarm::initiator::engine::Engine engine{loop, wrapper};
@@ -151,7 +201,7 @@ TEST_F(EngineEmulatorTest, NeverReadyScenario) {
     swarm::initiator::engine::LaunchConfig config;
     config.model_path = "/test/model.gguf";
     config.host = "127.0.0.1";
-    config.port = 18081;
+    config.port = port;
 
     std::exception_ptr failure;
     bool done = false;
@@ -189,7 +239,8 @@ TEST_F(EngineEmulatorTest, NeverReadyScenario) {
 TEST_F(EngineEmulatorTest, CrashAfterKScenario) {
     using namespace std::chrono_literals;
 
-    const auto wrapper = create_emulator_wrapper(emulator_script_, 18082, "crash_after_k");
+    const auto port = pick_free_port();
+    const auto wrapper = make_wrapper(port, "crash_after_k");
 
     swarm::initiator::EventLoop loop{[](const swarm::initiator::Event&) {}};
     swarm::initiator::engine::Engine engine{loop, wrapper};
@@ -197,7 +248,7 @@ TEST_F(EngineEmulatorTest, CrashAfterKScenario) {
     swarm::initiator::engine::LaunchConfig config;
     config.model_path = "/test/model.gguf";
     config.host = "127.0.0.1";
-    config.port = 18082;
+    config.port = port;
 
     struct CrashRecorder {
         std::atomic<bool> error_received{false};
@@ -205,7 +256,7 @@ TEST_F(EngineEmulatorTest, CrashAfterKScenario) {
 
         swarm::initiator::dispatcher::GenerationCallbacks make_callbacks() {
             return swarm::initiator::dispatcher::GenerationCallbacks{
-                .on_started = [](swarm::initiator::dispatcher::EngineStartedInfo) {},
+                .on_started = [](const swarm::initiator::dispatcher::EngineStartedInfo&) {},
                 .on_token = [](const std::string&) {},
                 .on_done = [](const swarm::initiator::dispatcher::GenerationDone&) {},
                 .on_error =
@@ -278,7 +329,8 @@ TEST_F(EngineEmulatorTest, CrashAfterKScenario) {
 TEST_F(EngineEmulatorTest, OomExitScenario) {
     using namespace std::chrono_literals;
 
-    const auto wrapper = create_emulator_wrapper(emulator_script_, 18083, "oom_exit");
+    const auto port = pick_free_port();
+    const auto wrapper = make_wrapper(port, "oom_exit");
 
     swarm::initiator::EventLoop loop{[](const swarm::initiator::Event&) {}};
     swarm::initiator::engine::Engine engine{loop, wrapper};
@@ -286,7 +338,7 @@ TEST_F(EngineEmulatorTest, OomExitScenario) {
     swarm::initiator::engine::LaunchConfig config;
     config.model_path = "/test/model.gguf";
     config.host = "127.0.0.1";
-    config.port = 18083;
+    config.port = port;
 
     std::exception_ptr failure;
     bool done = false;
@@ -373,7 +425,8 @@ TEST_F(EngineEmulatorTest, CancelScenario) {
     // implements cancel — early connection close releases the slot.
     // Default 4 chunks × 0.1 s delay = ~0.4 s stream; we detect first token
     // within 10 ms and call cancel() well before the second chunk arrives.
-    const auto wrapper = create_emulator_wrapper(emulator_script_, 18084, "normal");
+    const auto port = pick_free_port();
+    const auto wrapper = make_wrapper(port, "normal");
 
     swarm::initiator::EventLoop loop{[](const swarm::initiator::Event&) {}};
     swarm::initiator::engine::Engine engine{loop, wrapper};
@@ -381,7 +434,7 @@ TEST_F(EngineEmulatorTest, CancelScenario) {
     swarm::initiator::engine::LaunchConfig config;
     config.model_path = "/test/model.gguf";
     config.host = "127.0.0.1";
-    config.port = 18084;
+    config.port = port;
 
     std::atomic<bool> done_stopped{false};
     std::atomic<bool> done_other{false};
@@ -466,6 +519,274 @@ TEST_F(EngineEmulatorTest, CancelScenario) {
     EXPECT_TRUE(done_stopped.load()) << "Expected done(Stopped) after cancel; token_count=" << token_count.load()
                                      << ", error_seen=" << error_seen.load();
     EXPECT_FALSE(done_other.load()) << "Expected Stopped, got a non-Stopped done";
+}
+
+TEST_F(EngineEmulatorTest, TooLongScenario) {
+    using namespace std::chrono_literals;
+
+    // Emulator /tokenize returns input_tokens tokens. With 8193, the pre-check
+    // input_tokens >= kContextLimit fires before started; /completion is not
+    // called at all.
+    const auto port = pick_free_port();
+    const auto wrapper = make_wrapper(port, "normal", {"--input-tokens", "8193"});
+
+    swarm::initiator::EventLoop loop{[](const swarm::initiator::Event&) {}};
+    swarm::initiator::engine::Engine engine{loop, wrapper};
+
+    swarm::initiator::engine::LaunchConfig config;
+    config.model_path = "/test/model.gguf";
+    config.host = "127.0.0.1";
+    config.port = port;
+
+    std::atomic<bool> started_seen{false};
+    std::atomic<bool> done_seen{false};
+    std::atomic<bool> error_seen{false};
+    std::atomic<int> error_code{-1};
+    std::atomic<std::uint32_t> error_input{0};
+    std::atomic<std::uint32_t> error_limit{0};
+
+    auto callbacks = swarm::initiator::dispatcher::GenerationCallbacks{
+        .on_started = [&](swarm::initiator::dispatcher::EngineStartedInfo) { started_seen = true; },
+        .on_token = [](const std::string&) {},
+        .on_done = [&](const swarm::initiator::dispatcher::GenerationDone&) { done_seen = true; },
+        .on_error =
+            [&](const swarm::initiator::dispatcher::GenerationFailure& f) {
+                error_code = static_cast<int>(f.code);
+                error_input = f.input_tokens.value_or(0);
+                error_limit = f.limit.value_or(0);
+                error_seen = true;
+            },
+    };
+
+    std::exception_ptr failure;
+    bool done = false;
+
+    boost::asio::co_spawn(
+        loop.ioc(),
+        [&]() -> boost::asio::awaitable<void> {
+            if (!engine.start(config).has_value()) {
+                done = true;
+                loop.stop();
+                co_return;
+            }
+            const auto ready = co_await engine.wait_ready(10s);
+            if (!ready.has_value()) {
+                co_await engine.stop();
+                done = true;
+                loop.stop();
+                co_return;
+            }
+
+            swarm::initiator::dispatcher::GenerationRequest req;
+            req.request_id = swarm::types::RequestId{};
+            req.payload = std::make_shared<const nlohmann::json>(nlohmann::json{
+                {"messages", nlohmann::json::array({nlohmann::json{{"role", "user"}, {"content", "hello"}}})}});
+
+            auto handle = engine.start_generation(req, callbacks);
+
+            for (int i = 0; i < 500 && !error_seen.load(); ++i) {
+                boost::asio::steady_timer t{loop.ioc()};
+                t.expires_after(10ms);
+                boost::system::error_code ec;
+                co_await t.async_wait(boost::asio::redirect_error(boost::asio::use_awaitable, ec));
+            }
+
+            co_await engine.stop();
+            done = true;
+            loop.stop();
+        },
+        [&failure](std::exception_ptr e) { failure = std::move(e); });
+
+    loop.run();
+
+    EXPECT_FALSE(failure);
+    EXPECT_TRUE(done);
+    EXPECT_FALSE(started_seen.load()) << "too_long must fire before started";
+    EXPECT_FALSE(done_seen.load()) << "no done on too_long";
+    ASSERT_TRUE(error_seen.load()) << "expected error callback";
+    EXPECT_EQ(static_cast<swarm::types::ErrorCode>(error_code.load()), swarm::types::ErrorCode::TooLong);
+    EXPECT_GT(error_input.load(), 0u);
+    EXPECT_EQ(error_limit.load(), swarm::types::kContextLimit);
+}
+
+TEST_F(EngineEmulatorTest, IgnoreCancelScenario) {
+    using namespace std::chrono_literals;
+
+    // Emulator ignores the connection close and keeps streaming. Engine
+    // contract: emit on_done(Stopped) after cancel regardless of server
+    // behavior. The server slot may stay busy (Э-03g) — this test only checks
+    // the engine-side contract; it does NOT assert that a subsequent
+    // start_generation succeeds.
+    const auto port = pick_free_port();
+    const auto wrapper = make_wrapper(port, "ignore_cancel");
+
+    swarm::initiator::EventLoop loop{[](const swarm::initiator::Event&) {}};
+    swarm::initiator::engine::Engine engine{loop, wrapper};
+
+    swarm::initiator::engine::LaunchConfig config;
+    config.model_path = "/test/model.gguf";
+    config.host = "127.0.0.1";
+    config.port = port;
+
+    std::atomic<bool> done_stopped{false};
+    std::atomic<bool> done_other{false};
+    std::atomic<bool> error_seen{false};
+    std::atomic<int> token_count{0};
+
+    auto callbacks = swarm::initiator::dispatcher::GenerationCallbacks{
+        .on_started = [](swarm::initiator::dispatcher::EngineStartedInfo) {},
+        .on_token = [&](const std::string&) { ++token_count; },
+        .on_done =
+            [&](const swarm::initiator::dispatcher::GenerationDone& d) {
+                if (d.reason == swarm::types::DoneReason::Stopped) {
+                    done_stopped = true;
+                } else {
+                    done_other = true;
+                }
+            },
+        .on_error = [&](const swarm::initiator::dispatcher::GenerationFailure&) { error_seen = true; },
+    };
+
+    std::exception_ptr failure;
+    bool done = false;
+
+    boost::asio::co_spawn(
+        loop.ioc(),
+        [&]() -> boost::asio::awaitable<void> {
+            if (!engine.start(config).has_value()) {
+                done = true;
+                loop.stop();
+                co_return;
+            }
+            const auto ready = co_await engine.wait_ready(10s);
+            if (!ready.has_value()) {
+                co_await engine.stop();
+                done = true;
+                loop.stop();
+                co_return;
+            }
+
+            swarm::initiator::dispatcher::GenerationRequest req;
+            req.request_id = swarm::types::RequestId{};
+            req.payload = std::make_shared<const nlohmann::json>(nlohmann::json{
+                {"messages", nlohmann::json::array({nlohmann::json{{"role", "user"}, {"content", "hello"}}})}});
+
+            auto handle = engine.start_generation(req, callbacks);
+            if (!handle) {
+                co_await engine.stop();
+                done = true;
+                loop.stop();
+                co_return;
+            }
+
+            for (int i = 0; i < 500 && token_count.load() == 0 && !done_stopped.load(); ++i) {
+                boost::asio::steady_timer t{loop.ioc()};
+                t.expires_after(10ms);
+                boost::system::error_code ec;
+                co_await t.async_wait(boost::asio::redirect_error(boost::asio::use_awaitable, ec));
+            }
+
+            handle->cancel();
+
+            for (int i = 0; i < 500 && !done_stopped.load(); ++i) {
+                boost::asio::steady_timer t{loop.ioc()};
+                t.expires_after(10ms);
+                boost::system::error_code ec;
+                co_await t.async_wait(boost::asio::redirect_error(boost::asio::use_awaitable, ec));
+            }
+
+            co_await engine.stop();
+            done = true;
+            loop.stop();
+        },
+        [&failure](std::exception_ptr e) { failure = std::move(e); });
+
+    loop.run();
+
+    EXPECT_FALSE(failure);
+    EXPECT_TRUE(done);
+    EXPECT_TRUE(done_stopped.load()) << "Expected done(Stopped); token_count=" << token_count.load()
+                                     << ", error_seen=" << error_seen.load();
+    EXPECT_FALSE(done_other.load()) << "Expected Stopped, got a non-Stopped done";
+    EXPECT_FALSE(error_seen.load()) << "No error expected on cancel";
+}
+
+TEST_F(EngineEmulatorTest, SlowLoadScenario) {
+    using namespace std::chrono_literals;
+
+    // Emulator returns 503 on /health for --load-seconds, then 200.
+    const auto port = pick_free_port();
+    const auto wrapper = make_wrapper(port, "slow_load", {"--load-seconds", "1.0"});
+
+    swarm::initiator::EventLoop loop{[](const swarm::initiator::Event&) {}};
+    swarm::initiator::engine::Engine engine{loop, wrapper};
+
+    swarm::initiator::engine::LaunchConfig config;
+    config.model_path = "/test/model.gguf";
+    config.host = "127.0.0.1";
+    config.port = port;
+
+    std::atomic<bool> started_seen{false};
+    std::atomic<bool> done_seen{false};
+    std::atomic<int> error_code{-1};
+
+    auto callbacks = swarm::initiator::dispatcher::GenerationCallbacks{
+        .on_started = [&](swarm::initiator::dispatcher::EngineStartedInfo) { started_seen = true; },
+        .on_token = [](const std::string&) {},
+        .on_done = [&](const swarm::initiator::dispatcher::GenerationDone&) { done_seen = true; },
+        .on_error = [&](const swarm::initiator::dispatcher::GenerationFailure& f) { error_code = static_cast<int>(f.code); },
+    };
+
+    std::exception_ptr failure;
+    bool done = false;
+    bool ready_ok = false;
+    bool generation_ok = false;
+
+    boost::asio::co_spawn(
+        loop.ioc(),
+        [&]() -> boost::asio::awaitable<void> {
+            if (!engine.start(config).has_value()) {
+                done = true;
+                loop.stop();
+                co_return;
+            }
+            const auto ready = co_await engine.wait_ready(10s);
+            if (!ready.has_value()) {
+                co_await engine.stop();
+                done = true;
+                loop.stop();
+                co_return;
+            }
+            ready_ok = true;
+
+            swarm::initiator::dispatcher::GenerationRequest req;
+            req.request_id = swarm::types::RequestId{};
+            req.payload = std::make_shared<const nlohmann::json>(nlohmann::json{
+                {"messages", nlohmann::json::array({nlohmann::json{{"role", "user"}, {"content", "hello"}}})}});
+            auto handle = engine.start_generation(req, callbacks);
+
+            for (int i = 0; i < 500 && !done_seen.load() && error_code.load() < 0; ++i) {
+                boost::asio::steady_timer t{loop.ioc()};
+                t.expires_after(10ms);
+                boost::system::error_code ec;
+                co_await t.async_wait(boost::asio::redirect_error(boost::asio::use_awaitable, ec));
+            }
+            generation_ok = done_seen.load() && error_code.load() < 0;
+
+            co_await engine.stop();
+            done = true;
+            loop.stop();
+        },
+        [&failure](std::exception_ptr e) { failure = std::move(e); });
+
+    loop.run();
+
+    EXPECT_FALSE(failure);
+    EXPECT_TRUE(done);
+    EXPECT_TRUE(ready_ok) << "wait_ready should succeed after 503s";
+    EXPECT_TRUE(generation_ok) << "generation should complete after slow load";
+    EXPECT_TRUE(started_seen.load());
+    EXPECT_TRUE(done_seen.load());
 }
 
 }  // namespace

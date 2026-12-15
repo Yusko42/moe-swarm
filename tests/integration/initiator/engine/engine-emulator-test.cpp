@@ -112,7 +112,8 @@ struct CallbackRecorder {
 
     swarm::initiator::dispatcher::GenerationCallbacks make_callbacks() {
         return swarm::initiator::dispatcher::GenerationCallbacks{
-            .on_started = [this](const swarm::initiator::dispatcher::EngineStartedInfo& info) { started.push_back(info); },
+            .on_started =
+                [this](const swarm::initiator::dispatcher::EngineStartedInfo& info) { started.push_back(info); },
             .on_token = [this](const std::string& text) { tokens.push_back(text); },
             .on_done = [this](const swarm::initiator::dispatcher::GenerationDone& d) { done.push_back(d); },
             .on_error = [this](const swarm::initiator::dispatcher::GenerationFailure& e) { errors.push_back(e); },
@@ -734,7 +735,8 @@ TEST_F(EngineEmulatorTest, SlowLoadScenario) {
         .on_started = [&](swarm::initiator::dispatcher::EngineStartedInfo) { started_seen = true; },
         .on_token = [](const std::string&) {},
         .on_done = [&](const swarm::initiator::dispatcher::GenerationDone&) { done_seen = true; },
-        .on_error = [&](const swarm::initiator::dispatcher::GenerationFailure& f) { error_code = static_cast<int>(f.code); },
+        .on_error =
+            [&](const swarm::initiator::dispatcher::GenerationFailure& f) { error_code = static_cast<int>(f.code); },
     };
 
     std::exception_ptr failure;

@@ -15,6 +15,8 @@
 #include <boost/asio/use_awaitable.hpp>
 #include <chrono>
 #include <csignal>
+#include <cstdlib>
+#include <limits>
 #include <utility>
 #include <vector>
 
@@ -464,6 +466,12 @@ tl::expected<void, EngineError> Engine::start(const LaunchConfig& config) {
     if (current == types::RpcState::Starting || current == types::RpcState::Loading ||
         current == types::RpcState::Running) {
         return tl::unexpected{EngineError::AlreadyRunning};
+    }
+
+    // RDMA is force-disabled on both ends: build flag + runtime env.
+    // Safe: all Engine methods run on the single io thread.
+    if (::setenv("GGML_RPC_NO_RDMA", "1", 1) != 0) {
+        return tl::unexpected{EngineError::SpawnFailed};
     }
 
     impl_->config = config;

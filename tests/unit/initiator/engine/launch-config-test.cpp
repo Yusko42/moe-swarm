@@ -22,6 +22,7 @@ LaunchConfig distributed_config() {
     return config;
 }
 
+// Exact reference from Architecture v0.6 §14.1 (pinned revision >= b12658).
 std::vector<std::string> expected_distributed() {
     return {
         "/usr/local/bin/llama-server",
@@ -37,7 +38,10 @@ std::vector<std::string> expected_distributed() {
         "30",
         "--main-gpu",
         "0",
-        "--no-mmap",
+        "-lm",
+        "none",
+        "-lzm",
+        "off",
         "-c",
         "8192",
         "-np",
@@ -53,6 +57,14 @@ std::vector<std::string> expected_distributed() {
         "q8_0",
         "--cache-type-v",
         "q8_0",
+        "-fit",
+        "off",
+        "--cache-ram",
+        "0",
+        "--poll",
+        "0",
+        "--no-op-offload",
+        "--no-repack",
         "--threads",
         "8",
         "--host",
@@ -121,19 +133,152 @@ TEST(LaunchConfig, ThreadsBatchOptionalEmittedWhenSet) {
     EXPECT_EQ(*(it + 1), "4");
 }
 
-TEST(LaunchConfig, MlockOptional) {
+TEST(LaunchConfig, LoadModeDefaultIsNoneAndReplacesOldFlags) {
+    LaunchConfig config;
+    config.model_path = "/m.gguf";
+
+    const auto args = build_args(config, "llama-server");
+    const auto it = std::find(args.begin(), args.end(), "-lm");
+    ASSERT_NE(it, args.end());
+    EXPECT_EQ(*(it + 1), "none");
+    // Old spelling is gone: --no-mmap/--mlock are replaced by -lm on the pin.
+    EXPECT_FALSE(contains(args, "--no-mmap"));
+    EXPECT_FALSE(contains(args, "--mlock"));
+}
+
+TEST(LaunchConfig, LoadModeMlock) {
+    LaunchConfig config;
+    config.model_path = "/m.gguf";
+    config.load_mode = LoadMode::Mlock;
+
+    const auto args = build_args(config, "llama-server");
+    const auto it = std::find(args.begin(), args.end(), "-lm");
+    ASSERT_NE(it, args.end());
+    EXPECT_EQ(*(it + 1), "mlock");
+    EXPECT_FALSE(contains(args, "--mlock"));
+    EXPECT_FALSE(contains(args, "--no-mmap"));
+}
+
+TEST(LaunchConfig, LoadModeMmapForBaselineMeasurement) {
+    LaunchConfig config;
+    config.model_path = "/m.gguf";
+    config.load_mode = LoadMode::Mmap;
+
+    const auto args = build_args(config, "llama-server");
+    const auto it = std::find(args.begin(), args.end(), "-lm");
+    ASSERT_NE(it, args.end());
+    EXPECT_EQ(*(it + 1), "mmap");
+}
+
+TEST(LaunchConfig, LazyModeDefaultIsOffAndCanBeEnabled) {
     LaunchConfig config;
     config.model_path = "/m.gguf";
 
     {
         const auto args = build_args(config, "llama-server");
-        EXPECT_FALSE(contains(args, "--mlock"));
+        const auto it = std::find(args.begin(), args.end(), "-lzm");
+        ASSERT_NE(it, args.end());
+        EXPECT_EQ(*(it + 1), "off");
     }
 
-    config.mlock = true;
+    config.lazy = true;
     {
         const auto args = build_args(config, "llama-server");
-        EXPECT_TRUE(contains(args, "--mlock"));
+        const auto it = std::find(args.begin(), args.end(), "-lzm");
+        ASSERT_NE(it, args.end());
+        EXPECT_EQ(*(it + 1), "on");
+    }
+}
+
+TEST(LaunchConfig, FitDefaultIsOffAndCanBeOmitted) {
+    LaunchConfig config;
+    config.model_path = "/m.gguf";
+
+    {
+        const auto args = build_args(config, "llama-server");
+        const auto it = std::find(args.begin(), args.end(), "-fit");
+        ASSERT_NE(it, args.end());
+        EXPECT_EQ(*(it + 1), "off");
+    }
+
+    config.fit = std::nullopt;
+    {
+        const auto args = build_args(config, "llama-server");
+        EXPECT_FALSE(contains(args, "-fit"));
+    }
+}
+
+TEST(LaunchConfig, CacheRamDefaultIsZeroAndCanBeOmitted) {
+    LaunchConfig config;
+    config.model_path = "/m.gguf";
+
+    {
+        const auto args = build_args(config, "llama-server");
+        const auto it = std::find(args.begin(), args.end(), "--cache-ram");
+        ASSERT_NE(it, args.end());
+        EXPECT_EQ(*(it + 1), "0");
+    }
+
+    config.cache_ram = std::nullopt;
+    {
+        const auto args = build_args(config, "llama-server");
+        EXPECT_FALSE(contains(args, "--cache-ram"));
+    }
+}
+
+TEST(LaunchConfig, PollDefaultIsZeroAndCanBeChanged) {
+    LaunchConfig config;
+    config.model_path = "/m.gguf";
+
+    {
+        const auto args = build_args(config, "llama-server");
+        const auto it = std::find(args.begin(), args.end(), "--poll");
+        ASSERT_NE(it, args.end());
+        EXPECT_EQ(*(it + 1), "0");
+    }
+
+    config.poll = 50;
+    {
+        const auto args = build_args(config, "llama-server");
+        const auto it = std::find(args.begin(), args.end(), "--poll");
+        ASSERT_NE(it, args.end());
+        EXPECT_EQ(*(it + 1), "50");
+    }
+}
+
+TEST(LaunchConfig, NoOpOffloadAndNoRepackDefaultOnAndCanBeDisabled) {
+    LaunchConfig config;
+    config.model_path = "/m.gguf";
+
+    {
+        const auto args = build_args(config, "llama-server");
+        EXPECT_TRUE(contains(args, "--no-op-offload"));
+        EXPECT_TRUE(contains(args, "--no-repack"));
+    }
+
+    config.no_op_offload = false;
+    config.no_repack = false;
+    {
+        const auto args = build_args(config, "llama-server");
+        EXPECT_FALSE(contains(args, "--no-op-offload"));
+        EXPECT_FALSE(contains(args, "--no-repack"));
+    }
+}
+
+TEST(LaunchConfig, PropsNotEmittedByDefault) {
+    LaunchConfig config;
+    config.model_path = "/m.gguf";
+
+    {
+        const auto args = build_args(config, "llama-server");
+        EXPECT_FALSE(contains(args, "--props"));
+    }
+
+    // Enable only if the pinned revision gates /apply-template behind --props.
+    config.props = true;
+    {
+        const auto args = build_args(config, "llama-server");
+        EXPECT_TRUE(contains(args, "--props"));
     }
 }
 

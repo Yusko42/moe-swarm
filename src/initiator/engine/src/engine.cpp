@@ -146,7 +146,8 @@ struct GenerationContext {
 
 [[nodiscard]] boost::asio::awaitable<tl::expected<void, EngineError>> stream_generation(
     net::HttpClient& client, const net::Endpoint& endpoint, const std::string& prompt, types::ContextTokens max_tokens,
-    boost::asio::cancellation_slot cancel_slot, const dispatcher::GenerationCallbacks& callbacks) {
+    boost::asio::cancellation_slot cancel_slot, const dispatcher::GenerationCallbacks& callbacks,
+    const std::shared_ptr<GenerationState>& state) {
     net::RequestOptions opts;
     opts.cancel = cancel_slot;
 
@@ -157,6 +158,10 @@ struct GenerationContext {
 
     CompletionStream parser;
     while (true) {
+        if (state->cancelled.load()) {
+            stream.close();
+            co_return tl::expected<void, EngineError>{};
+        }
         const auto chunk = co_await stream.read_chunk();
         if (!chunk.has_value()) {
             break;
@@ -174,9 +179,18 @@ struct GenerationContext {
                 stream.close();
                 co_return tl::unexpected{*err};
             }
-            if (std::get_if<ErrorInfo>(&next)) {
+            if (const auto* info = std::get_if<ErrorInfo>(&next)) {
                 stream.close();
-                co_return tl::unexpected{EngineError::HttpClientError};
+                if (callbacks.on_error) {
+                    callbacks.on_error(dispatcher::GenerationFailure{
+                        .code = types::ErrorCode::TooLong,
+                        .message = info->message,
+                        .input_tokens = info->input_tokens,
+                        .limit = info->limit,
+                        .generation_epoch = 0,
+                    });
+                }
+                co_return tl::expected<void, EngineError>{};
             }
             if (const auto* tok = std::get_if<TokenText>(&next)) {
                 if (!tok->text.empty() && callbacks.on_token) {
@@ -444,6 +458,71 @@ EngineStatus Engine::status() const {
     return st;
 }
 
+boost::asio::awaitable<tl::expected<ProbeResult, EngineError>> Engine::probe() {
+    if (impl_->state.load() != types::RpcState::Running) {
+        co_return tl::unexpected{EngineError::ConnectionFailed};
+    }
+
+    const auto endpoint = impl_->endpoint();
+    net::Request req;
+    req.method = net::HttpMethod::Post;
+    req.path = "/completion";
+    req.headers.set("Content-Type", "application/json");
+    req.body =
+        nlohmann::json{
+            {"prompt", "hello"},
+            {"stream", true},
+            {"n_predict", 1},
+            {"temperature", 0},
+        }
+            .dump();
+
+    try {
+        auto stream = co_await impl_->http_client.stream(endpoint, req);
+        CompletionStream parser;
+
+        while (true) {
+            const auto chunk = co_await stream.read_chunk();
+            if (!chunk.has_value()) {
+                break;
+            }
+            if (auto feed_result = parser.feed(*chunk); !feed_result) {
+                stream.close();
+                co_return tl::unexpected{feed_result.error()};
+            }
+            while (true) {
+                const auto next = parser.next();
+                if (std::get_if<NoEvent>(&next)) {
+                    break;
+                }
+                if (const auto* err = std::get_if<EngineError>(&next)) {
+                    stream.close();
+                    co_return tl::unexpected{*err};
+                }
+                if (std::get_if<ErrorInfo>(&next)) {
+                    stream.close();
+                    co_return tl::unexpected{EngineError::HttpClientError};
+                }
+                if (std::get_if<TokenText>(&next)) {
+                    continue;
+                }
+                if (const auto* done = std::get_if<DoneInfo>(&next)) {
+                    stream.close();
+                    ProbeResult result;
+                    result.tok_s = done->predicted_tok_s;
+                    result.output_tokens = done->output_tokens;
+                    result.timings = done->timings;
+                    co_return result;
+                }
+            }
+        }
+
+        co_return tl::unexpected{EngineError::MalformedResponse};
+    } catch (const std::system_error&) {
+        co_return tl::unexpected{EngineError::ConnectionFailed};
+    }
+}
+
 std::unique_ptr<dispatcher::GenerationHandle> Engine::start_generation(const dispatcher::GenerationRequest& request,
                                                                        dispatcher::GenerationCallbacks callbacks) {
     if (impl_->state.load() != types::RpcState::Running) {
@@ -498,8 +577,9 @@ std::unique_ptr<dispatcher::GenerationHandle> Engine::start_generation(const dis
                     });
                 }
 
-                const auto stream_result = co_await stream_generation(
-                    impl->http_client, endpoint, prepared->prompt, effective_max, state->signal.slot(), ctx.callbacks);
+                const auto stream_result =
+                    co_await stream_generation(impl->http_client, endpoint, prepared->prompt, effective_max,
+                                               state->signal.slot(), ctx.callbacks, state);
 
                 if (state->cancelled.load()) {
                     co_return;
@@ -521,6 +601,8 @@ std::unique_ptr<dispatcher::GenerationHandle> Engine::start_generation(const dis
     return std::make_unique<EngineGenerationHandle>(std::move(state));
 }
 
+// Code is ignored when estimate has value (convention: value = success)!!!
+// Passing ProtocolError is semantically wrong but the interface requires a code.
 void Engine::estimate_context(const nlohmann::json& messages, dispatcher::EngineGateway::EstimateCallback callback) {
     if (impl_->state.load() != types::RpcState::Running) {
         callback(std::nullopt, types::ErrorCode::ModelNotStarted);
@@ -550,6 +632,8 @@ void Engine::estimate_context(const nlohmann::json& messages, dispatcher::Engine
                 estimate.pct = types::kContextLimit > 0
                                    ? static_cast<double>(tokens) / static_cast<double>(types::kContextLimit) * 100.0
                                    : 0.0;
+                // Code is ignored when estimate has value (convention: value = success).
+                // Passing ProtocolError is semantically wrong but the interface requires a code.
                 callback(estimate, types::ErrorCode::ProtocolError);
             } catch (const std::system_error&) {
                 callback(std::nullopt, types::ErrorCode::EngineCrashed);

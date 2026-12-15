@@ -29,7 +29,7 @@ struct EngineStatus {
 struct ProbeResult {
     double tok_s = 0.0;
     std::uint32_t output_tokens = 0;
-    nlohmann::json timings;
+    std::optional<nlohmann::json> timings;
 };
 
 // Adapter between dispatcher/autopilot and the external llama-server process.

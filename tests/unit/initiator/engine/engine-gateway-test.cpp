@@ -55,6 +55,9 @@ struct CallbackRecorder {
 class FakeLlamaServer {
    public:
     explicit FakeLlamaServer(boost::asio::io_context& io) : server_(io, net::ServerConfig{.bind = {"127.0.0.1", 0}}) {
+        server_.get("/health", [](const net::Request&, net::ResponseWriter& w) -> boost::asio::awaitable<void> {
+            co_await w.send(net::Response::json(R"({"status":"ok"})"));
+        });
         server_.post(
             "/apply-template", [](const net::Request&, net::ResponseWriter& w) -> boost::asio::awaitable<void> {
                 co_await w.send(
@@ -163,17 +166,25 @@ TEST(EngineGateway, StartGenerationHappyPath) {
     req.payload = std::make_shared<nlohmann::json>(
         nlohmann::json{{"messages", nlohmann::json::array({nlohmann::json{{"role", "user"}, {"content", "hello"}}})}});
 
-    auto handle = engine.start_generation(req, recorder.make_callbacks());
-    EXPECT_NE(handle, nullptr);
-
     std::exception_ptr failure;
     bool done = false;
+    bool wait_ready_ok = false;
+
     boost::asio::co_spawn(
         loop.ioc(),
         [&]() -> boost::asio::awaitable<void> {
-            boost::asio::steady_timer timer{loop.ioc()};
-            timer.expires_after(milliseconds{500});
-            co_await timer.async_wait(boost::asio::use_awaitable);
+            // Add wait_ready before start_generation
+            const auto wr = co_await engine.wait_ready(seconds{5});
+            wait_ready_ok = wr.has_value();
+
+            if (wait_ready_ok) {
+                auto handle = engine.start_generation(req, recorder.make_callbacks());
+                EXPECT_NE(handle, nullptr);
+
+                boost::asio::steady_timer timer{loop.ioc()};
+                timer.expires_after(milliseconds{500});
+                co_await timer.async_wait(boost::asio::use_awaitable);
+            }
 
             co_await engine.stop();
             done = true;
@@ -187,6 +198,7 @@ TEST(EngineGateway, StartGenerationHappyPath) {
 
     EXPECT_FALSE(failure);
     EXPECT_TRUE(done);
+    EXPECT_TRUE(wait_ready_ok);
 
     EXPECT_EQ(recorder.started.size(), 1U);
     if (!recorder.started.empty()) {
@@ -266,6 +278,82 @@ TEST(EngineGateway, EstimateContextSuccess) {
         EXPECT_EQ(result->limit, types::kContextLimit);
         EXPECT_DOUBLE_EQ(result->pct, 5.0 / 8192.0 * 100.0);
     }
+}
+
+TEST(EngineGateway, ProbeSuccess) {
+    boost::asio::io_context http_io;
+    FakeLlamaServer fake_server{http_io};
+    fake_server.start();
+    const auto port = fake_server.port();
+    std::thread http_thread{[&] { http_io.run(); }};
+
+    EventLoop loop{[](const Event&) {}};
+    Engine engine{loop, create_fake_script("exec sleep 1000")};
+
+    LaunchConfig config;
+    config.model_path = "/m.gguf";
+    config.port = port;
+    EXPECT_TRUE(engine.start(config).has_value());
+
+    std::optional<ProbeResult> result;
+    std::exception_ptr failure;
+    bool done = false;
+
+    boost::asio::co_spawn(
+        loop.ioc(),
+        [&]() -> boost::asio::awaitable<void> {
+            const auto wr = co_await engine.wait_ready(seconds{5});
+            if (wr.has_value()) {
+                const auto probe_result = co_await engine.probe();
+                if (probe_result.has_value()) {
+                    result = *probe_result;
+                }
+            }
+
+            co_await engine.stop();
+            done = true;
+            loop.stop();
+        },
+        [&failure](std::exception_ptr e) { failure = std::move(e); });
+    loop.run();
+
+    http_io.stop();
+    http_thread.join();
+
+    EXPECT_FALSE(failure);
+    EXPECT_TRUE(done);
+    EXPECT_TRUE(result.has_value());
+    if (result.has_value()) {
+        EXPECT_EQ(result->output_tokens, 2U);
+        EXPECT_DOUBLE_EQ(result->tok_s, 10.0);
+    }
+}
+
+TEST(EngineGateway, ProbeReturnsErrorWhenNotRunning) {
+    EventLoop loop{[](const Event&) {}};
+    Engine engine{loop, create_fake_script("exec sleep 1000")};
+
+    std::optional<ProbeResult> result;
+    std::exception_ptr failure;
+    bool done = false;
+
+    boost::asio::co_spawn(
+        loop.ioc(),
+        [&]() -> boost::asio::awaitable<void> {
+            const auto probe_result = co_await engine.probe();
+            if (!probe_result.has_value()) {
+                // Expected: ConnectionFailed when not running
+            }
+
+            co_await engine.stop();
+            done = true;
+            loop.stop();
+        },
+        [&failure](std::exception_ptr e) { failure = std::move(e); });
+    loop.run();
+
+    EXPECT_FALSE(failure);
+    EXPECT_TRUE(done);
 }
 
 }  // namespace

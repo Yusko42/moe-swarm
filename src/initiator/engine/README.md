@@ -35,6 +35,54 @@ std::vector<std::string> build_args(const LaunchConfig& config,
 `argv[0]` = путь к `llama-server`, далее — флаги в фиксированном порядке
 (как в §14.1).
 
+### `CompletionStream`
+
+Инкрементальный парсер SSE-потока от `POST /completion` (`stream: true`).
+Обёртка над `net::SseParser`. Один экземпляр на HTTP-поток; не thread-safe.
+
+Заголовок: `engine/completion_stream.hpp`.
+
+```cpp
+struct TokenText { std::string text; };
+struct DoneInfo {
+    types::DoneReason reason;
+    std::uint32_t output_tokens;
+    types::ContextTokens context_tokens;  // input + output
+    double predicted_tok_s;
+    std::optional<nlohmann::json> timings;
+};
+struct ErrorInfo {
+    std::string message;
+    std::optional<types::ContextTokens> input_tokens;
+    std::optional<types::ContextTokens> limit;
+};
+struct NoEvent {};
+using NextResult = std::variant<NoEvent, TokenText, DoneInfo, ErrorInfo, EngineError>;
+
+tl::expected<void, EngineError> feed(std::string_view bytes);
+NextResult next();
+tl::expected<void, EngineError> finish();
+bool done() const;
+```
+
+**Семантика**:
+
+- `feed` — принять байты из `ResponseStream::read_chunk()`. Возвращает ошибку при переполнении SSE-буфера или если поток уже в состоянии `malformed`.
+- `next` — выдать следующее типизированное событие. Внутри перебирает SSE-события (пропускает `[DONE]` и неизвестные формы) до тех пор, пока не получит событие или SSE-буфер не опустеет (`NoEvent`).
+- `finish` — вызывать после EOF. Возвращает `ok` iff было эмитировано `DoneInfo` или `ErrorInfo`. Иначе — `MalformedResponse` (поток оборвался без терминального события — например, `oom_exit` в эмуляторе; `Engine` классифицирует как `EngineOom` через мониторинг pidfd).
+- `done` — `true` после эмита `DoneInfo`/`ErrorInfo`.
+
+**Поля из SSE chunk'а**:
+
+- `DoneInfo::reason` — из `stop_type`: `"limit"` → `ContextLimit`, всё остальное (`"eos"`, `"stop"`, `"word"`) → `Eos`. `Stopped` из потока не приходит (выставляется `Engine` на cancel).
+- `DoneInfo::output_tokens` — `tokens_predicted`; при отсутствии — `timings.predicted_n`.
+- `DoneInfo::context_tokens` — `tokens_evaluated + tokens_predicted`; при отсутствии — `timings.prompt_n + timings.predicted_n`.
+- `DoneInfo::predicted_tok_s` — `timings.predicted_per_second`.
+- `DoneInfo::timings` — исходный объект `timings` из chunk'а (сохраняется для SSE-события `done`).
+- `ErrorInfo::input_tokens` — `error.n_prompt_tokens`; `limit` — `error.n_ctx` (для `exceed_context_size_error`; на уровне `Engine` обычно ловится по HTTP 400 до старта потока).
+
+**`[DONE]`** — стандартный терминатор OpenAI-compat; пропускается как no-op. `DoneInfo` всегда приходит отдельным chunk'ом с `stop: true` раньше.
+
 ### Ошибки
 
 Внутренние ошибки адаптера — `EngineError` (в `engine/engine_error.hpp`).

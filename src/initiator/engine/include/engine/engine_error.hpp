@@ -10,10 +10,10 @@ namespace swarm::initiator::engine {
 // Internal error Engine adapter
 enum class EngineError : std::uint8_t {
     // Lifecycle
-    AlreadyRunning,   // start() при активном процессе; §5.1: старый и новый экземпляры не сосуществуют
-    SpawnFailed,      // fork/exec не удался
-    PortBusy,         // порт занят (bind провалился)
-    ReadyTimeout,     // /health не стал 200 за отведённый срок (§5.1: verify timeout)
+    AlreadyRunning,  // start() при активном процессе; §5.1: старый и новый экземпляры не сосуществуют
+    SpawnFailed,     // fork/exec не удался
+    PortBusy,        // порт занят (bind провалился)
+    ReadyTimeout,    // /health не стал 200 за отведённый срок (§5.1: verify timeout)
 
     // HTTP to llama-server
     ConnectionFailed,   // connect/read timeout, refusal, reset

@@ -83,6 +83,55 @@ bool done() const;
 
 **`[DONE]`** — стандартный терминатор OpenAI-compat; пропускается как no-op. `DoneInfo` всегда приходит отдельным chunk'ом с `stop: true` раньше.
 
+### `EngineGenerationHandle` и `GenerationState`
+
+`EngineGenerationHandle` — конкретная реализация
+`dispatcher::GenerationHandle`, возвращаемая из `Engine::start_generation`.
+Держит `shared_ptr<GenerationState>` вместе с корутиной engine; `cancel()`
+сигналит корутине прервать работу.
+
+Заголовки: `engine/generation_state.hpp`, `engine/generation_handle.hpp`.
+
+```cpp
+struct GenerationState {
+    std::atomic<bool> cancelled{false};
+    boost::asio::cancellation_signal signal;
+};
+
+class EngineGenerationHandle final : public dispatcher::GenerationHandle {
+public:
+    explicit EngineGenerationHandle(std::shared_ptr<GenerationState> state);
+    void cancel() override;  // идемпотентен
+    const std::shared_ptr<GenerationState>& state() const noexcept;
+};
+```
+
+**Контракт `cancel()`**:
+
+- **Идемпотентен**: первый вызов — atomic exchange на `cancelled` +
+  `signal.emit(cancellation_type::all)`; повторные — no-op.
+- **Не блокирует** (согласно `dispatcher::GenerationHandle`).
+- **Только с io-потока** (`cancellation_signal::emit` не thread-safe).
+- **`cancellation_signal` не ретроактивен**: если `cancel()` вызван до
+  того, как engine назначил слот, слот не сработает. Engine **обязан**
+  явно проверять `state.cancelled.load()` в безопасных точках корутины
+  (после каждого `co_await`, до начала следующей HTTP-операции).
+
+**Что engine делает после `cancel()`** (реализуется в
+`Engine::start_generation`, коммит 7):
+
+- Слот `state.signal.slot()` присоединяется к `net::RequestOptions::cancel`
+  перед каждой HTTP-операцией. Одна `cancellation_slot` держит один
+  обработчик — при последовательных запросах (`apply-template` →
+  `tokenize` → `completion`) слот переприсваивается перед каждым.
+- Короткое замыкание между `cancel()` и следующим запросом (cancel
+  пришёл между await'ами, слот не подключён) закрывается явной
+  проверкой `cancelled`.
+- Engine эмитит `on_done(DoneReason::Stopped)` с **исходным**
+  `generation_epoch`. Dispatcher в состоянии `Cancelling` увидит
+  несовпадение epoch и освободит слот немедленно (`release_active();
+  pump();`) — без ожидания `kCancelGrace` (см. `chat_dispatcher.cpp`).
+
 ### Ошибки
 
 Внутренние ошибки адаптера — `EngineError` (в `engine/engine_error.hpp`).

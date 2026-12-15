@@ -125,9 +125,7 @@ TEST(CompletionStream, MalformedJsonReturnsError) {
 
 TEST(CompletionStream, ErrorObjectInChunk) {
     CompletionStream stream;
-    ASSERT_TRUE(stream
-                    .feed(sse(R"({"error":{"message":"boom","n_prompt_tokens":9000,"n_ctx":8192}})"))
-                    .has_value());
+    ASSERT_TRUE(stream.feed(sse(R"({"error":{"message":"boom","n_prompt_tokens":9000,"n_ctx":8192}})")).has_value());
 
     auto r = stream.next();
     auto* info = std::get_if<ErrorInfo>(&r);

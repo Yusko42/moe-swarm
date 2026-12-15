@@ -4,6 +4,7 @@ find_package(tl-expected CONFIG REQUIRED)
 add_library(swarm_engine STATIC
     src/launch_config.cpp
     src/completion_stream.cpp
+    src/generation_handle.cpp
 )
 add_library(swarm::engine ALIAS swarm_engine)
 
@@ -12,6 +13,7 @@ target_link_libraries(swarm_engine
     PUBLIC
         swarm::types
         swarm::net
+        swarm::dispatcher
         nlohmann_json::nlohmann_json
         tl::expected
 )

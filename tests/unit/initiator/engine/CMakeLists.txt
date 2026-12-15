@@ -9,3 +9,9 @@ swarm_add_test(
         SOURCES completion-stream-test.cpp
         LIBS swarm::engine
 )
+
+swarm_add_test(
+        NAME engine-generation-handle-test
+        SOURCES generation-handle-test.cpp
+        LIBS swarm::engine
+)

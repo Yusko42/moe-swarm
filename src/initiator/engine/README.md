@@ -66,11 +66,7 @@ public:
 `Failed` при неожиданной смерти процесса (не от `stop()`), с
 `last_error = ProcessKilled | ProcessCrashed`.
 
-**`start(config)`** — синхронный `fork/exec` через
-`process::ChildProcess::spawn(Role::Engine, ...)` (ставит `oom_score_adj=500`,
-`PR_SET_PDEATHSIG=SIGKILL`). Запускает фоновый монитор `pidfd` (поллинг
-`waitid(WNOWAIT)` каждые 100 мс). Не ждёт `/health` — это задача
-`wait_ready()`.
+**`start(config)`** — синхронный `fork/exec` через `process::ChildProcess::spawn(Role::Engine, ...)` (ставит `oom_score_adj=500`,⁠ `PR_SET_PDEATHSIG=SIGKILL`).⁠ Запускaeт фοнoвый монитoр `pidfd` через `asio::posix::stream_descriptor::async_wait` (event-driven, без поллинга). Не ждёт `/health` — это задача `wait_ready()`.︌
 
 **`wait_ready(timeout)`** — поллинг `GET /health` каждые 250 мс:
 - 200 → `Running`, ok;

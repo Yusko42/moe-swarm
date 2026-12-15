@@ -5,8 +5,10 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <boost/asio/bind_cancellation_slot.hpp>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/detached.hpp>
+#include <boost/asio/posix/stream_descriptor.hpp>
 #include <boost/asio/redirect_error.hpp>
 #include <boost/asio/steady_timer.hpp>
 #include <boost/asio/use_awaitable.hpp>
@@ -25,7 +27,6 @@ using std::chrono::milliseconds;
 
 constexpr auto kStopGrace = std::chrono::seconds{2};
 constexpr auto kPollInterval = milliseconds{50};
-constexpr auto kMonitorInterval = milliseconds{100};
 constexpr auto kHealthPollInterval = milliseconds{250};
 constexpr auto kPidfdIdType = static_cast<idtype_t>(P_PIDFD);
 
@@ -48,6 +49,7 @@ struct Engine::Impl {
     EventLoop& loop;
     net::HttpClient http_client;
     std::filesystem::path executable;
+    boost::asio::cancellation_signal monitor_cancel;
 
     std::optional<process::ChildProcess> child;
     LaunchConfig config;
@@ -74,35 +76,55 @@ struct Engine::Impl {
     }
 
     boost::asio::awaitable<void> monitor_process() {
+        if (!child.has_value() || child->pidfd() < 0) {
+            co_return;
+        }
+
+        // stream_descriptor owns the fd, but we call release() before exit
+        // to keep pidfd valid for ChildProcess::wait().
+        boost::asio::posix::stream_descriptor sd{loop.ioc(), child->pidfd()};
+
         while (true) {
             const auto current = state.load();
             if (current != types::RpcState::Starting && current != types::RpcState::Running) {
+                sd.release();
                 co_return;
             }
-            if (!child.has_value() || child->pidfd() < 0) {
-                co_return;
+
+            // Event-driven wait: pidfd becomes readable when process exits.
+            // Cancellation via monitor_cancel (called from stop()).
+            boost::system::error_code ec;
+            co_await sd.async_wait(
+                boost::asio::posix::stream_descriptor::wait_read,
+                boost::asio::bind_cancellation_slot(monitor_cancel.slot(),
+                                                    boost::asio::redirect_error(boost::asio::use_awaitable, ec)));
+
+            if (ec) {
+                sd.release();
+                co_return;  // Cancelled (from stop()) or error
             }
+
+            // pidfd readable -> process exited
             siginfo_t info{};
             const int rv = TEMP_FAILURE_RETRY(
                 waitid(kPidfdIdType, static_cast<id_t>(child->pidfd()), &info, WEXITED | WNOHANG | WNOWAIT));
+
             if (rv < 0) {
-                co_return;  // ECHILD or other error — already reaped or gone
+                sd.release();
+                co_return;  // ECHILD or other error
             }
+
             if (info.si_pid != 0) {
                 process::ExitStatus st;
                 st.kind = info.si_code == CLD_EXITED ? process::ExitStatus::Kind::Exited
                                                      : process::ExitStatus::Kind::Signaled;
                 st.value = info.si_status;
+                sd.release();
                 on_process_exit(st);
                 co_return;
             }
-            boost::asio::steady_timer timer{loop.ioc()};
-            timer.expires_after(kMonitorInterval);
-            boost::system::error_code ec;
-            co_await timer.async_wait(boost::asio::redirect_error(boost::asio::use_awaitable, ec));
-            if (ec) {
-                co_return;
-            }
+
+            // Spurious wakeup (rare but possible) — continue waiting
         }
     }
 };
@@ -193,6 +215,7 @@ boost::asio::awaitable<void> Engine::stop() {
         co_return;
     }
 
+    impl_->monitor_cancel.emit(boost::asio::cancellation_type::all);
     impl_->expected_stop.store(true);
     impl_->state.store(types::RpcState::Stopping);
     impl_->last_error.reset();

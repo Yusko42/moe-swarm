@@ -15,7 +15,7 @@ enum class KvCacheType : std::uint8_t { F16, Q8_0 };
 // Fields change by autopilot: converts planner::Placement
 // at LaunchConfig. Engine does not know about planner.
 struct LaunchConfig {
-    // Model and topology 
+    // Model and topology
     std::filesystem::path model_path;         // -m
     std::vector<std::string> rpc_endpoints;   // --rpc, "ip:port"; order = tensor_split
     std::vector<std::uint16_t> tensor_split;  // --tensor-split
@@ -31,14 +31,14 @@ struct LaunchConfig {
     std::optional<std::uint16_t> threads_batch;                  // --threads-batch
 
     // Memory
-    bool no_mmap = true;   // --no-mmap
-    bool mlock = false;    // --mlock
+    bool no_mmap = true;                            // --no-mmap
+    bool mlock = false;                             // --mlock
     KvCacheType kv_cache_type = KvCacheType::Q8_0;  // --cache-type-k/v (q8_0 requires -fa on)
 
     // Behavior
-    bool flash_attention = true;  // -fa on
-    bool no_context_shift = true; // --no-context-shift
-    bool no_slots = true;         // --no-slots (close stategy — close connection)
+    bool flash_attention = true;                                // -fa on
+    bool no_context_shift = true;                               // --no-context-shift
+    bool no_slots = true;                                       // --no-slots (close stategy — close connection)
     std::optional<std::string> reasoning = std::string{"off"};  // --reasoning off (Qwen3 thinking, М-04f)
 
     // Network
@@ -52,7 +52,6 @@ struct LaunchConfig {
     types::DeploymentId deployment_id = 0;
 };
 
-[[nodiscard]] std::vector<std::string> build_args(const LaunchConfig& config,
-                                                   const std::filesystem::path& executable);
+[[nodiscard]] std::vector<std::string> build_args(const LaunchConfig& config, const std::filesystem::path& executable);
 
 }  // namespace swarm::initiator::engine

@@ -35,6 +35,30 @@ std::vector<std::string> build_args(const LaunchConfig& config,
 `argv[0]` = путь к `llama-server`, далее — флаги в фиксированном порядке
 (как в §14.1).
 
+### Ошибки
+
+Внутренние ошибки адаптера — `EngineError` (в `engine/engine_error.hpp`).
+Не протокольные; на провод уходят через `to_error_code()` как
+`types::ErrorCode` в колбэках `EngineGateway` (`GenerationFailure::code`,
+`EstimateCallback`).
+
+| `EngineError` | `types::ErrorCode` | Ситуация |
+|---|---|---|
+| `AlreadyRunning` | `ProtocolError` | `start()` при активном процессе (§5.1: старый и новый экземпляры не сосуществуют) |
+| `SpawnFailed` | `EngineCrashed` | fork/exec не удался |
+| `PortBusy` | `EngineCrashed` | bind провалился |
+| `ReadyTimeout` | `DeployTimeout` | `/health` не стал 200 за отведённый срок |
+| `ConnectionFailed` | `EngineCrashed` | connect/read timeout, refusal, reset |
+| `MalformedResponse` | `ProtocolError` | JSON/SSE не разобрался |
+| `HttpClientError` | `ProtocolError` | 4xx от llama-server (кроме `exceed_context_size_error`) |
+| `HttpServerError` | `EngineCrashed` | 5xx от llama-server |
+| `ContextExceeded` | `TooLong` | 400 `exceed_context_size_error` (§1.7) |
+| `ProcessKilled` | `EngineOom` | SIGKILL не от нашего `stop()` — жертва cgroup-oomkill (`oom_score_adj=500` ставит `spawn`) |
+| `ProcessCrashed` | `EngineCrashed` | другой сигнал или non-zero exit |
+| `Cancelled` | `Cancelled` | отменили через `GenerationHandle::cancel()` |
+
+`to_string(EngineError)` — для логов, не для провода.
+
 ### Зависимости
 
 | Зависимость | Описание |

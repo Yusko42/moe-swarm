@@ -115,9 +115,7 @@ TEST_F(StaticRoutesTest, RejectsMissingDotFilesTraversalAndMethods) {
     EXPECT_EQ(post_index.status, 405);
 
     const auto outside = root_.parent_path() / (root_.filename().string() + "-outside.txt");
-    {
-        std::ofstream{outside} << "outside";
-    }
+    std::ofstream{outside} << "outside";
     std::error_code ec;
     std::filesystem::create_symlink(outside, root_ / "assets" / "link.txt", ec);
     if (!ec) {

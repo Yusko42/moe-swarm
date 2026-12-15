@@ -21,7 +21,7 @@ backend-интерфейсы (`AgentBackend`, `ChatBackend`, `StateProvider`,
 - заглушки (`StubAgentBackend`, `StubChatBackend`, `StubStateProvider`,
   `StubContextEstimator`) для автономного запуска и тестов;
 - раздача статики UI с безопасным разрешением путей, MIME, кэш-заголовками и
-  асинхронным чтением файлов (`boost::asio::stream_file`).
+  ограничением размера файла.
 
 Модуль `auth` не используется: токен И-1 фиктивный (`stub-token`), заголовок
 `Authorization` разбирается как часть протокола, но не проверяется.
@@ -180,8 +180,7 @@ Rate limiting (`net::RateLimiter`, ключ — `request.remote.host`):
 - Заголовки: `Content-Type` по расширению, `X-Content-Type-Options: nosniff`,
   `Cache-Control`: `no-cache` для `index.html` и прочих файлов,
   `public, max-age=31536000, immutable` для `/assets/...`; размер файла ≤
-  16 МиБ, чтение асинхронное (`boost::asio::stream_file`); ошибки — JSON
-  `{"error":{"code":"protocol_error"}}`.
+  16 МиБ; ошибки — JSON `{"error":{"code":"protocol_error"}}`.
 - Метод не GET для существующего статического пути → `405` (`Allow: GET`);
   отсутствие корня/файла → `404` при работающем API.
 
@@ -213,7 +212,7 @@ Rate limiting (`net::RateLimiter`, ключ — `request.remote.host`):
 | `swarm::dispatcher` | `ChatDispatcher`, `ChatEventSink`, `SseChatSink`, `parse_chat_request`, `parse_uuid`/`format_uuid`, `EngineGateway`, `ContextEstimate` |
 | `swarm::registry` | `RegistryAgentBackend` поверх `NodeRegistry`/`heartbeat_parser`; библиотека `swarm_registry` |
 | `loop/event.hpp`, `loop/event_loop.hpp` | События HTTP, `EventLoop::post`/`ioc` |
-| `nlohmann_json`, `tl::expected`, `Boost.Asio` | JSON, ошибки парсинга, корутины/таймеры/`stream_file` |
+| `nlohmann_json`, `tl::expected`, `Boost.Asio` | JSON, ошибки парсинга, корутины/таймеры |
 
 ### Инварианты
 
@@ -291,7 +290,7 @@ started → token… → done`, `too_long`/`queue_full`/`model_not_started`, о�
   `AgentBackend` не реализованы (заглушка адаптера).
 - `StaticFiles` не поддерживает `HEAD`, Range-запросы и сжатие; кэш
   `immutable` применяется ко всем `/assets/...`, а не только к хэшированным
-  именам; resolve/open файла выполняются синхронно на io-потоке.
+  именам; resolve/stat/open и чтение файла выполняются синхронно на io-потоке.
 - `EventLoop::stop()` до ответа не гарантирует `503`: сервер закрывает
   соединения при разрушении; для штатного завершения нужен graceful shutdown
   до остановки loop.

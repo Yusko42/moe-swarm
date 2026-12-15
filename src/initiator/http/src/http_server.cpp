@@ -4,11 +4,11 @@
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/redirect_error.hpp>
 #include <boost/asio/steady_timer.hpp>
-#include <boost/asio/stream_file.hpp>
 #include <boost/asio/use_awaitable.hpp>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <iostream>
 #include <memory>
@@ -247,8 +247,8 @@ asio::awaitable<void> handle_chat_events(EventLoop& loop, std::shared_ptr<std::u
     return path == "/api" || path.starts_with("/api/") || path == "/agent" || path.starts_with("/agent/");
 }
 
-asio::awaitable<void> handle_static(EventLoop& loop, const std::shared_ptr<StaticFiles>& files,
-                                    const snet::Request& request, snet::ResponseWriter& writer) {
+asio::awaitable<void> handle_static(const std::shared_ptr<StaticFiles>& files, const snet::Request& request,
+                                    snet::ResponseWriter& writer) {
     if (is_reserved_api_path(request.path) || !files || !files->available()) {
         co_await send_response(writer, make_error_response(404, "protocol_error"));
         co_return;
@@ -259,45 +259,29 @@ asio::awaitable<void> handle_static(EventLoop& loop, const std::shared_ptr<Stati
         co_return;
     }
 
-    boost::system::error_code ec;
-    asio::stream_file file(loop.ioc());
-    file.open(path->string(), asio::stream_file::read_only, ec);
+    std::error_code ec;
+    const auto size = std::filesystem::file_size(*path, ec);
     if (ec) {
-        co_await send_response(writer, make_error_response(404, "protocol_error"));
-        co_return;
-    }
-    const auto size = file.size(ec);
-    if (ec) {
-        boost::system::error_code ignored;
-        file.close(ignored);
         co_await send_response(writer, make_error_response(404, "protocol_error"));
         co_return;
     }
     if (size > kMaxStaticFileBytes) {
-        boost::system::error_code ignored;
-        file.close(ignored);
         co_await send_response(writer, make_error_response(413, "protocol_error"));
         co_return;
     }
 
     std::string body(static_cast<std::size_t>(size), '\0');
-    std::size_t offset = 0;
-    while (offset < body.size()) {
-        const auto read = co_await file.async_read_some(asio::buffer(body.data() + offset, body.size() - offset),
-                                                        asio::redirect_error(asio::use_awaitable, ec));
-        if (ec) {
-            break;
+    if (!body.empty()) {
+        std::ifstream input(*path, std::ios::binary);
+        if (!input) {
+            co_await send_response(writer, make_error_response(404, "protocol_error"));
+            co_return;
         }
-        if (read == 0) {
-            break;
+        input.read(body.data(), static_cast<std::streamsize>(body.size()));
+        if (static_cast<std::size_t>(input.gcount()) != body.size()) {
+            co_await send_response(writer, make_error_response(500, "protocol_error"));
+            co_return;
         }
-        offset += read;
-    }
-    boost::system::error_code close_ec;
-    file.close(close_ec);
-    if (ec || offset != body.size()) {
-        co_await send_response(writer, make_error_response(500, "protocol_error"));
-        co_return;
     }
 
     snet::Response response;
@@ -374,9 +358,9 @@ struct HttpServer::Impl {
                        -> asio::awaitable<void> { co_await handle_chat_events(*loop_ptr, epoch, request, writer); });
 
         const auto files = static_files;
-        const auto static_handler = [loop_ptr, files](const snet::Request& request,
-                                                      snet::ResponseWriter& writer) -> asio::awaitable<void> {
-            co_await handle_static(*loop_ptr, files, request, writer);
+        const auto static_handler = [files](const snet::Request& request,
+                                            snet::ResponseWriter& writer) -> asio::awaitable<void> {
+            co_await handle_static(files, request, writer);
         };
         server.get("/", static_handler);
         server.get("/index.html", static_handler);

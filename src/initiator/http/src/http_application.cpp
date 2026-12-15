@@ -198,6 +198,7 @@ void handle_context_estimate(const HttpContextEstimateRequest& request, const Ht
         }
     }
 
+    // NOLINTNEXTLINE(bugprone-exception-escape): intentionally owns nlohmann::json.
     struct ReplyState {
         std::function<void(HttpResponse)> reply;
         nlohmann::json messages;

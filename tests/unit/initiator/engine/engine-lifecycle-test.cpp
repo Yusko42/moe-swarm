@@ -3,6 +3,8 @@
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/detached.hpp>
 #include <boost/asio/io_context.hpp>
+#include <boost/asio/redirect_error.hpp>
+#include <boost/asio/steady_timer.hpp>
 #include <boost/asio/use_awaitable.hpp>
 #include <chrono>
 #include <exception>
@@ -246,6 +248,65 @@ TEST(EngineLifecycle, WaitReadyReportsProcessCrash) {
     loop.run();
     ASSERT_FALSE(failure);
     ASSERT_TRUE(done);
+}
+
+TEST(EngineLifecycle, WaitReadyRespectsDeadlineWhenHealthHangs) {
+    boost::asio::io_context http_io;
+    net::HttpServer server{http_io, net::ServerConfig{.bind = {"127.0.0.1", 0}}};
+    server.get("/health", [](const net::Request&, net::ResponseWriter&) -> boost::asio::awaitable<void> {
+        boost::asio::steady_timer timer{co_await boost::asio::this_coro::executor};
+        timer.expires_after(std::chrono::seconds{300});
+        boost::system::error_code ec;
+        co_await timer.async_wait(boost::asio::redirect_error(boost::asio::use_awaitable, ec));
+        co_return;
+    });
+    server.bind();
+    server.start();
+    const auto port = server.local_endpoint().port;
+    std::thread http_thread{[&] { http_io.run(); }};
+
+    EventLoop loop{[](const Event&) {}};
+    Engine engine{loop, create_fake_script("exec sleep 1000")};
+    LaunchConfig config;
+    config.model_path = "/m.gguf";
+    config.port = port;
+    ASSERT_TRUE(engine.start(config).has_value());
+
+    std::exception_ptr failure;
+    bool done = false;
+    std::chrono::milliseconds elapsed{0};
+
+    boost::asio::co_spawn(
+        loop.ioc(),
+        [&]() -> boost::asio::awaitable<void> {
+            const auto t0 = std::chrono::steady_clock::now();
+            const auto wr = co_await engine.wait_ready(std::chrono::milliseconds{2000});
+            elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0);
+            EXPECT_FALSE(wr.has_value());
+            if (!wr.has_value()) {
+                EXPECT_EQ(wr.error(), EngineError::ReadyTimeout);
+            }
+            done = true;
+            loop.stop();
+        },
+        [&failure](std::exception_ptr e) { failure = std::move(e); });
+
+    // Timeout: if loop.run() does not complete within 5 seconds, consider it a failure.
+    std::thread watchdog{[&] {
+        std::this_thread::sleep_for(std::chrono::seconds{5});
+        if (!done) {
+            loop.stop();
+        }
+    }};
+
+    loop.run();
+    watchdog.join();
+    http_io.stop();
+    http_thread.join();
+
+    ASSERT_FALSE(failure);
+    ASSERT_TRUE(done) << "Test timed out — wait_ready did not respect deadline";
+    EXPECT_LE(elapsed.count(), 3000) << "wait_ready took " << elapsed.count() << " ms; expected ~2000 ms";
 }
 
 }  // namespace

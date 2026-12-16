@@ -10,4 +10,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         SOURCES process-test.cpp
         LIBS swarm::process Threads::Threads
     )
+
+    add_subdirectory(initiator/engine)
 endif()

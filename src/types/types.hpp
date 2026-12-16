@@ -195,7 +195,7 @@ inline constexpr std::array<std::pair<NoticeCode, std::string_view>, 5> kNoticeC
 [[nodiscard]] constexpr std::optional<DeployPhase> parse_deploy_phase(std::string_view name) {
     return detail::enum_value(name, detail::kDeployPhases);
 }
-[[nodiscard]] constexpr std::optional<NodeState> parse_node_state(std::string_view name) {
+[[nodiscard]] constexpr std::optional<NodeState> parse_registry_node_state(std::string_view name) {
     return detail::enum_value(name, detail::kNodeStates);
 }
 [[nodiscard]] constexpr std::optional<RpcState> parse_rpc_state(std::string_view name) {

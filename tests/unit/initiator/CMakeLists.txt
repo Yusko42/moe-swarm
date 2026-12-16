@@ -1,3 +1,6 @@
+add_subdirectory(registry)
+add_subdirectory(engine)
+
 swarm_add_test(
     NAME    event-loop-test
     SOURCES event-loop-test.cpp
@@ -15,3 +18,5 @@ swarm_add_test(
     SOURCES http_server-test.cpp
     LIBS    initiator
 )
+
+add_subdirectory(dispatcher)

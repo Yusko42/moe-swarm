@@ -40,7 +40,11 @@ struct NodeMemory {
     std::uint64_t limit_bytes = 0;
     bool fits = false;
 };
+enum class KvCacheType { F16, Q8_0 };
+
 ModelProfile build_profile(const GgufHeader& header, std::uint64_t context_tokens = 8192);
+// Selects the engine's cache format and accounts for context padding.
+ModelProfile build_profile(const GgufHeader& header, std::uint64_t context_tokens, KvCacheType cache_type);
 std::vector<NodeMemory> estimate_ram(const ModelProfile& model, const std::vector<NodePlacement>& nodes);
 }  // namespace swarm
 #endif

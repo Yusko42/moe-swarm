@@ -125,6 +125,7 @@ TEST(RegistryStateProvider, BuildsSnapshotFromRegistryAndAddress) {
     const auto snapshot = provider.snapshot();
     EXPECT_EQ(snapshot.state, "ready");
     EXPECT_EQ(snapshot.model_state, "ready");
+    EXPECT_FALSE(snapshot.rebuild_pending);
     EXPECT_EQ(snapshot.address, "192.168.1.10:1042");
     ASSERT_EQ(snapshot.nodes.size(), 1U);
     const auto& node = snapshot.nodes.front();
@@ -135,6 +136,11 @@ TEST(RegistryStateProvider, BuildsSnapshotFromRegistryAndAddress) {
     EXPECT_TRUE(node.rtt_ms.has_value() == false);
     ASSERT_TRUE(node.work_share_pct.has_value());
     EXPECT_NEAR(*node.work_share_pct, 100.0 * 2.0 / 48.0, 0.001);
+
+    registry.set_model_state(ModelState::RebuildPending);
+    const auto rebuilding = provider.snapshot();
+    EXPECT_EQ(rebuilding.model_state, "rebuild_pending");
+    EXPECT_TRUE(rebuilding.rebuild_pending);
 }
 
 TEST(RegistryAgentBackend, LeaveAllowsExitOnNextHeartbeat) {
@@ -153,6 +159,12 @@ TEST(RegistryAgentBackend, LeaveAllowsExitOnNextHeartbeat) {
     const auto after = backend.heartbeat(make_heartbeat(join, 2));
     ASSERT_TRUE(after.has_value());
     EXPECT_EQ(after->desired.action, "leave_allowed");
+
+    const auto rejoined = backend.join(make_join_request());
+    EXPECT_EQ(rejoined.node_id, join.node_id);
+    const auto after_rejoin = backend.heartbeat(make_heartbeat(rejoined, 3));
+    ASSERT_TRUE(after_rejoin.has_value());
+    EXPECT_EQ(after_rejoin->desired.action, "measure");
 
     const auto repeated = backend.leave(LeaveRequest{.swarm_id = join.swarm_id, .node_id = join.node_id});
     EXPECT_TRUE(repeated.has_value());

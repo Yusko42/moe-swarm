@@ -383,14 +383,17 @@ TEST_F(SseRoutesTest, ServerShutdownWithActiveStreamClosesConnection) {
         std::array<char, 256> chunk{};
         boost::system::error_code read_ec;
         const auto read = socket.read_some(asio::buffer(chunk), read_ec);
-        if (read == 0 || read_ec == asio::error::eof || read_ec == asio::error::connection_reset ||
-            read_ec == asio::error::broken_pipe) {
+        if (read_ec == asio::error::eof || read_ec == asio::error::connection_reset ||
+            read_ec == asio::error::broken_pipe || read_ec == asio::error::not_connected) {
             closed = true;
             break;
         }
         if (read_ec && read_ec != asio::error::would_block && read_ec != asio::error::try_again) {
             closed = true;
             break;
+        }
+        if (read > 0) {
+            continue;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds{10});
     }

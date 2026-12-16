@@ -66,6 +66,7 @@ ChatEvent error_event(std::uint64_t id, const ErrorData& data);
 // Ядро очереди и активного слота. Все методы вызываются из одного потока
 // (цикла событий), без мьютексов.
 SubmitResult submit(ChatRequest request);
+AttachStatus attach_status(types::RequestId id) const;
 AttachStatus attach(types::RequestId id, std::shared_ptr<ChatEventSink> sink, std::uint64_t attach_epoch);
 CancelStatus cancel(types::RequestId id);
 DispatcherSnapshot snapshot() const;
@@ -85,6 +86,10 @@ void on_tick(std::chrono::steady_clock::time_point now);
 
 ### Правила диспетчера
 
+- `attach_status()` — read-only проверка доступности потока без привязки sink:
+  `UnknownRequest` для отсутствующей записи, `AlreadyAttached` для открытого
+  потока, `Finished` для закрытого, `Ok` для ещё не подключённого (включая
+  терминальный запрос с буферизованными событиями).
 - FIFO: новый запрос стартует сразу только при `Ready` и свободном слоте,
   иначе получает `queued` с причиной `busy`, `placing` или `rebuild`.
 - `request_id` уникален в пределах TTL: повтор с тем же телом возвращает `Duplicate`,

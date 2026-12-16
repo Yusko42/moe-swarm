@@ -83,7 +83,7 @@ loop).
 | `RegistryAgentBackend` | Адаптер `AgentBackend` поверх существующего `NodeRegistry`. |
 | `StubAgentBackend` | In-memory заглушка: фиксированные UUID-подобные id, `token = "stub-token"`, `desired = measure`, после `leave` — `leave_allowed`. |
 | `ChatBackend` | `submit`, `cancel`, `check_attach`, `attach`, `disconnect`, `snapshot`. |
-| `DispatcherChatBackend` | Адаптер `ChatDispatcher` (без его изменения) с локальной картой жизненного цикла запросов для pre-check SSE (`Unknown/Ok/AlreadyAttached/Finished`). |
+| `DispatcherChatBackend` | Тонкий адаптер `ChatDispatcher`: доступность запроса для SSE pre-check делегируется `ChatDispatcher::attach_status()`; локальной карты жизненного цикла и собственного TTL нет. |
 | `EngineContextEstimator` | Адаптер `EngineGateway::estimate_context`. |
 | `StubChatBackend` | Заглушка: `model_not_started`, `UnknownRequest`, пустой snapshot. |
 | `StateProvider` / `RegistryStateProvider` / `StubStateProvider` | Источник `StateSnapshot`; `RegistryStateProvider` берёт узлы/модель/замеры из `NodeRegistry` и адрес из callback; заглушка отдаёт переданный/минимальный снимок. |
@@ -148,7 +148,8 @@ Rate limiting (`net::RateLimiter`, ключ — `request.remote.host`):
   с текущим состоянием, `UnknownNode` → `404 protocol_error`;
   `node_state` из `NodeRegistry::find`;
 - `leave` → локальное множество `pending_leave`; следующий heartbeat отдаёт
-  `desired.action = "leave_allowed"`; повторный вызов идемпотентен.
+  `desired.action = "leave_allowed"`; повторный вызов идемпотентен; повторный
+  успешный `join` сбрасывает ожидающий выход.
 
 Чего нет в `NodeRegistry` и что адаптер хранит локально: `token` (фиктивный),
 `engine`, `listen.rpc_port`, `caps.flags`, полный
@@ -246,9 +247,10 @@ Rate limiting (`net::RateLimiter`, ключ — `request.remote.host`):
 - `chat-routes-test.cpp` — `/api/v1/state`, 202/дубликат, отказы чата,
   429 `Retry-After`, 413 >1 МиБ, cancel-статусы, контекст (ready/unavailable/
   error), тайм-аут зависшего backend `503 cancelled`, 405/415;
-- `dispatcher-backend-test.cpp` — `DispatcherChatBackend` lifecycle
-  (терминал, повторный `request_id` после TTL, stale disconnect, очистка),
-  `EngineContextEstimator` и отложенный callback;
+- `dispatcher-backend-test.cpp` — `DispatcherChatBackend` поверх
+  `ChatDispatcher::attach_status()` (терминал, повторный `request_id` после
+  TTL, queued-запрос дольше TTL, истечение терминальной записи по `on_tick`,
+  stale disconnect), `EngineContextEstimator` и отложенный callback;
 - `sse-routes-test.cpp` — precheck 400/404/409, заголовки/`retry`/события,
   закрытие после терминала, уведомление об обрыве, закрытие при ошибке attach,
   сквозной поток через реальный `ChatDispatcher` + fake engine, остановка
@@ -284,8 +286,9 @@ started → token… → done`, `too_long`/`queue_full`/`model_not_started`, о�
   `DispatcherChatBackend`/`EngineContextEstimator` готовы для wiring.
   `RegistryStateProvider` уже подключён (адрес, узлы registry, model state,
   base measurement, queue snapshot).
-- `ChatDispatcher::on_tick` не уведомляет `DispatcherChatBackend` об очистке;
-  адаптер ведёт собственную очистку закрытых записей по TTL.
+- Доступность запроса в `DispatcherChatBackend` полностью определяется
+  `ChatDispatcher::attach_status()`, поэтому после истечения TTL терминальной
+  записи её очистка требует вызова `ChatDispatcher::on_tick()`.
 - Проверка совместимости `engine`/подсети и реальные лимиты памяти в
   `AgentBackend` не реализованы (заглушка адаптера).
 - `StaticFiles` не поддерживает `HEAD`, Range-запросы и сжатие; кэш

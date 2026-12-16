@@ -141,7 +141,7 @@ TEST(DispatcherChatBackend, ReusedRequestIdAfterTtlBecomesAttachableAgain) {
     dispatcher::ChatDispatcher dispatcher{engine, clock};
     dispatcher.set_model_status(dispatcher::ModelStatus{
         .availability = dispatcher::ModelAvailability::Ready, .deployment_id = 1, .predicted_tok_s = 0.0});
-    DispatcherChatBackend backend{dispatcher, clock};
+    DispatcherChatBackend backend{dispatcher};
 
     const auto parsed = make_request();
     ASSERT_EQ(parsed.status, dispatcher::ParseStatus::Ok);
@@ -165,14 +165,33 @@ TEST(DispatcherChatBackend, ReusedRequestIdAfterTtlBecomesAttachableAgain) {
     EXPECT_EQ(backend.check_attach(id), dispatcher::AttachStatus::Ok);
 }
 
-TEST(DispatcherChatBackend, PrunesClosedRecordsAfterTtl) {
+TEST(DispatcherChatBackend, QueuedRequestRemainsAttachableBeyondTtl) {
     std::chrono::steady_clock::time_point now{};
     const auto clock = [&now] { return now; };
     FakeEngine engine;
     dispatcher::ChatDispatcher dispatcher{engine, clock};
     dispatcher.set_model_status(dispatcher::ModelStatus{
         .availability = dispatcher::ModelAvailability::Placing, .deployment_id = 1, .predicted_tok_s = 0.0});
-    DispatcherChatBackend backend{dispatcher, clock};
+    DispatcherChatBackend backend{dispatcher};
+    const auto parsed = make_request();
+    ASSERT_EQ(parsed.status, dispatcher::ParseStatus::Ok);
+    const auto id = parsed.request.id;
+    ASSERT_EQ(backend.submit(parsed.request).status, dispatcher::SubmitStatus::Accepted);
+
+    now += std::chrono::minutes{11};
+    dispatcher.on_tick(now);
+    EXPECT_EQ(backend.check_attach(id), dispatcher::AttachStatus::Ok);
+    EXPECT_EQ(backend.attach(id, std::make_shared<RecordingSink>(), 1), dispatcher::AttachStatus::Ok);
+}
+
+TEST(DispatcherChatBackend, ExpiredTerminalRecordBecomesUnknownAfterDispatcherTick) {
+    std::chrono::steady_clock::time_point now{};
+    const auto clock = [&now] { return now; };
+    FakeEngine engine;
+    dispatcher::ChatDispatcher dispatcher{engine, clock};
+    dispatcher.set_model_status(dispatcher::ModelStatus{
+        .availability = dispatcher::ModelAvailability::Placing, .deployment_id = 1, .predicted_tok_s = 0.0});
+    DispatcherChatBackend backend{dispatcher};
     const auto parsed = make_request();
     ASSERT_EQ(parsed.status, dispatcher::ParseStatus::Ok);
     const auto id = parsed.request.id;
@@ -182,6 +201,8 @@ TEST(DispatcherChatBackend, PrunesClosedRecordsAfterTtl) {
     EXPECT_EQ(backend.check_attach(id), dispatcher::AttachStatus::Finished);
 
     now += std::chrono::minutes{11};
+    EXPECT_EQ(backend.check_attach(id), dispatcher::AttachStatus::Finished);
+    dispatcher.on_tick(now);
     EXPECT_EQ(backend.check_attach(id), dispatcher::AttachStatus::UnknownRequest);
 }
 

@@ -1,9 +1,5 @@
 #pragma once  // NOLINT(llvm-header-guard)
 
-#include <chrono>
-#include <functional>
-#include <memory>
-
 #include "http/backend.hpp"
 
 namespace swarm::initiator::dispatcher {
@@ -13,14 +9,12 @@ class EngineGateway;
 
 namespace swarm::initiator::http {
 
-// Adapter over the existing ChatDispatcher without modifying it. Tracks a
-// minimal request lifecycle locally so the HTTP layer can pre-check SSE attach
-// statuses before starting the stream.
+// Adapter over the existing ChatDispatcher. Request availability/lifecycle is
+// always queried from the dispatcher itself (submit, attach_status, attach,
+// disconnect), so TTL and active/queued/terminal states cannot diverge.
 class DispatcherChatBackend final : public ChatBackend {
    public:
-    using Clock = std::function<std::chrono::steady_clock::time_point()>;
-
-    explicit DispatcherChatBackend(dispatcher::ChatDispatcher& dispatcher, Clock clock = {});
+    explicit DispatcherChatBackend(dispatcher::ChatDispatcher& dispatcher);
     ~DispatcherChatBackend() override = default;
 
     [[nodiscard]] dispatcher::SubmitResult submit(dispatcher::ChatRequest request) override;
@@ -31,11 +25,8 @@ class DispatcherChatBackend final : public ChatBackend {
     void disconnect(types::RequestId id, std::uint64_t attach_epoch) override;
     [[nodiscard]] dispatcher::DispatcherSnapshot snapshot() const override;
 
-    struct State;
-
    private:
     dispatcher::ChatDispatcher& dispatcher_;
-    std::shared_ptr<State> state_;
 };
 
 class EngineContextEstimator final : public ContextEstimator {

@@ -66,6 +66,8 @@ JoinReply RegistryAgentBackend::join(const JoinRequest& request) {
         NodeCaps{.cores = static_cast<unsigned int>(request.cores), .memory_bandwidth_bps = request.mem_bw_Bps},
         request.listen_iface);
 
+    pending_leave_.erase(record.node_id);
+
     JoinReply reply;
     reply.swarm_id = swarm_id_;
     reply.node_id = external_node_id(record.node_id);
@@ -154,6 +156,7 @@ StateSnapshot RegistryStateProvider::snapshot() const {
     const auto model_state = registry_.model_state();
     result.state = swarm_state_for(model_state);
     result.model_state = std::string{types::to_string(model_state)};
+    result.rebuild_pending = model_state == ModelState::RebuildPending;
     if (address_) {
         result.address = address_();
     }

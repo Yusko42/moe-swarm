@@ -5,17 +5,30 @@
 #include <optional>
 #include <span>
 #include <stdexcept>
+#include <type_traits>
 #include <vector>
 
 #include "measure.hpp"
 
 namespace swarm::measure {
+namespace {
+
+std::chrono::duration<long double, MeasureClock::period> elapsed(MeasureClock::time_point start,
+                                                                 MeasureClock::time_point end) {
+    using UnsignedTicks = std::make_unsigned_t<MeasureClock::rep>;
+    // Порядок меток проверен вызывающим кодом; беззнаковая разность не переполняет знаковый тип.
+    const auto ticks = static_cast<UnsignedTicks>(end.time_since_epoch().count()) -
+                       static_cast<UnsignedTicks>(start.time_since_epoch().count());
+    return std::chrono::duration<long double, MeasureClock::period>{static_cast<long double>(ticks)};
+}
+
+}  // namespace
 
 swarm::types::RttUs measure_rtt(MeasureClock::time_point sent, MeasureClock::time_point received) {
     if (received < sent) {
         throw std::invalid_argument("Время ответа предшествует отправке");
     }
-    const auto us = std::chrono::duration<long double, std::micro>(received - sent).count();
+    const auto us = std::chrono::duration<long double, std::micro>(elapsed(sent, received)).count();
     if (us > std::numeric_limits<swarm::types::RttUs>::max()) {
         throw std::overflow_error("RTT не помещается в RttUs");
     }
@@ -33,7 +46,7 @@ std::optional<swarm::types::BandwidthBps> TransferMeasure::sample(swarm::types::
     if (now == started_) {
         return std::nullopt;
     }
-    const auto seconds = std::chrono::duration<long double>(now - started_).count();
+    const auto seconds = std::chrono::duration<long double>(elapsed(started_, now)).count();
     const auto rate = static_cast<long double>(total_bytes - initial_bytes_) / seconds;
     if (!std::isfinite(rate) || rate >= std::ldexp(1.0L, 64)) {
         throw std::overflow_error("Измеренная полоса не помещается в BandwidthBps");

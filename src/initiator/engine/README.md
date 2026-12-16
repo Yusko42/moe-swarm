@@ -1,4 +1,4 @@
-# Модуль `swarm::initiator::engine`
+# Модуль swarm::initiator::engine
 
 ## Ответственность
 

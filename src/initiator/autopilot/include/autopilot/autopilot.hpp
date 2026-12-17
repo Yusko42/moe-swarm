@@ -3,11 +3,15 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
+#include <string>
 #include <string_view>
+#include <vector>
 
 #include "autopilot/autopilot_config.hpp"
 #include "autopilot/deploy_context.hpp"
 #include "engine/engine_error.hpp"
+#include "registry/states.hpp"
 #include "types/types.hpp"
 
 namespace swarm::initiator {
@@ -25,6 +29,13 @@ class Engine;
 }  // namespace engine
 
 namespace autopilot {
+
+// Layer range actually observed on a node after the model has loaded.
+// node_id is the registry's internal id ("n1", "n2", ...).
+struct ObservedLayers {
+    std::string node_id;
+    LayerRange range;
+};
 
 // Autopilot owns the swarm-level deployment state machine.
 //
@@ -53,6 +64,11 @@ class Autopilot {
     // The console reader will bind this to print messages to stdout.
     using ConsoleCallback = std::function<void(std::string_view)>;
 
+    // Source of the actual placement for the verify phase (§4.6).
+    // Returning nullopt means "no verified source is wired yet" ([Э-03c]);
+    // the planned ranges are then used, so verification is a no-op pass.
+    using PlacementProbe = std::function<std::optional<std::vector<ObservedLayers>>()>;
+
     struct Dependencies {
         EventLoop* loop = nullptr;
         NodeRegistry* registry = nullptr;
@@ -60,6 +76,7 @@ class Autopilot {
         engine::Engine* engine = nullptr;
         TimerService* timers = nullptr;
         ConsoleCallback on_console_message{};
+        PlacementProbe placement_probe{};
     };
 
     Autopilot(AutopilotConfig config, Dependencies deps);
@@ -89,24 +106,13 @@ class Autopilot {
     [[nodiscard]] types::SwarmState state() const noexcept;
     [[nodiscard]] types::DeployPhase phase() const noexcept;
     [[nodiscard]] types::DeploymentId deployment_id() const noexcept;
+    [[nodiscard]] std::optional<double> actual_tok_s() const noexcept;
+    // Code of the last failed deployment; cleared on a new /start.
+    [[nodiscard]] std::optional<types::ErrorCode> last_error_code() const noexcept;
 
    private:
     struct Impl;
-    std::unique_ptr<Impl> impl_;
-
-    // Private helpers for state transitions
-    void start_phase(types::DeployPhase phase);
-    void abort_deployment(std::string_view reason);
-
-    // Phase transitions
-    void advance_phase();
-
-    // Engine callbacks (called from coroutine on io-thread)
-    void on_engine_ready(types::DeploymentId deployment_id);
-    void on_engine_failed(types::DeploymentId deployment_id, engine::EngineError error);
-
-    // Complete deployment successfully (after verify phase)
-    void complete_deployment();
+    std::shared_ptr<Impl> impl_;
 };
 
 }  // namespace autopilot

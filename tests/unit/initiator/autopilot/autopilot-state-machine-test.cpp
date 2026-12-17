@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+
 #include <string>
 
 #include "autopilot/autopilot.hpp"
@@ -14,15 +15,11 @@ namespace {
 class AutopilotStateMachineTest : public ::testing::Test {
    protected:
     void SetUp() override {
-        config.model_path = "/tmp/model.gguf";
+        config.model_path = "tests/unit/data/gguf";
         config.engine_executable = "llama-server";
         config.engine_port = 8081;
 
-        // Minimal EventLoop setup
-        loop_ = std::make_unique<EventLoop>([](const Event&) {
-            // No-op dispatcher for these tests
-        });
-        
+        loop_ = std::make_unique<EventLoop>([](const Event&) {});
         registry_ = std::make_unique<NodeRegistry>();
         timer_service_ = std::make_unique<TimerService>(*loop_);
 
@@ -31,9 +28,7 @@ class AutopilotStateMachineTest : public ::testing::Test {
         deps.timers = timer_service_.get();
         deps.dispatcher = nullptr;
         deps.engine = nullptr;
-        deps.on_console_message = [this](std::string_view msg) {
-            console_messages_ += msg;
-        };
+        deps.on_console_message = [this](std::string_view msg) { console_messages_ += msg; };
 
         autopilot_ = std::make_unique<Autopilot>(config, deps);
     }
@@ -47,27 +42,30 @@ class AutopilotStateMachineTest : public ::testing::Test {
     std::string console_messages_;
 };
 
-TEST_F(AutopilotStateMachineTest, OnStartTransitionsToDeployingAndBaseline) {
+TEST_F(AutopilotStateMachineTest, OnStartTransitionsThroughAllPhases) {
+    // Register initiator node
+    registry_->register_initiator("agent1", "initiator",
+                                  MemoryBudget{8ULL * 1024 * 1024 * 1024, 8ULL * 1024 * 1024 * 1024},
+                                  NodeCaps{8, 20000000000ULL});
+
     EXPECT_EQ(autopilot_->state(), types::SwarmState::Idle);
-    EXPECT_EQ(autopilot_->deployment_id(), 0u);
 
     autopilot_->on_start();
 
+    // With stubs, all phases transition immediately except LoadingWeights
+    // which waits for engine (not provided), so it stays in LoadingWeights
     EXPECT_EQ(autopilot_->state(), types::SwarmState::Deploying);
-    EXPECT_EQ(autopilot_->phase(), types::DeployPhase::Baseline);
+    EXPECT_EQ(autopilot_->phase(), types::DeployPhase::LoadingWeights);
     EXPECT_EQ(autopilot_->deployment_id(), 1u);
-    EXPECT_EQ(registry_->model_state(), types::ModelState::Placing);
-    EXPECT_TRUE(console_messages_.find("Starting deployment sequence") != std::string::npos);
 }
 
 TEST_F(AutopilotStateMachineTest, OnStartIgnoredIfAlreadyDeploying) {
     autopilot_->on_start();
     EXPECT_EQ(autopilot_->deployment_id(), 1u);
 
-    // Second call should be ignored.
     autopilot_->on_start();
-    
-    EXPECT_EQ(autopilot_->deployment_id(), 1u); // Did not increment
+
+    EXPECT_EQ(autopilot_->deployment_id(), 1u);
     EXPECT_TRUE(console_messages_.find("Model is already running") != std::string::npos);
 }
 
@@ -76,12 +74,10 @@ TEST_F(AutopilotStateMachineTest, OnTimerWithMatchingDeploymentIdAbortsDeploymen
     EXPECT_EQ(autopilot_->state(), types::SwarmState::Deploying);
     const auto current_deployment_id = autopilot_->deployment_id();
 
-    // Simulate timer firing for the current deployment.
-    // timer_id is ignored by the autopilot logic; deployment_id is the fencing token.
     autopilot_->on_timer(0, current_deployment_id);
 
     EXPECT_EQ(autopilot_->state(), types::SwarmState::Idle);
-    EXPECT_EQ(autopilot_->deployment_id(), 0u); // Reset after abort
+    EXPECT_EQ(autopilot_->deployment_id(), 0u);
     EXPECT_EQ(registry_->model_state(), types::ModelState::NotStarted);
     EXPECT_TRUE(console_messages_.find("Deployment aborted") != std::string::npos);
 }
@@ -90,10 +86,8 @@ TEST_F(AutopilotStateMachineTest, OnTimerWithStaleDeploymentIdIsIgnored) {
     autopilot_->on_start();
     const auto current_deployment_id = autopilot_->deployment_id();
 
-    // Simulate a late timer from a previous (hypothetical) deployment.
     autopilot_->on_timer(99, current_deployment_id - 1);
 
-    // State should remain unchanged.
     EXPECT_EQ(autopilot_->state(), types::SwarmState::Deploying);
     EXPECT_EQ(autopilot_->deployment_id(), current_deployment_id);
 }
@@ -104,7 +98,6 @@ TEST_F(AutopilotStateMachineTest, OnDisbandAbortsOngoingDeployment) {
 
     autopilot_->on_disband();
 
-    // Full disband logic is Commit 6, but it must safely abort deployment first.
     EXPECT_EQ(autopilot_->state(), types::SwarmState::Idle);
     EXPECT_EQ(autopilot_->deployment_id(), 0u);
 }

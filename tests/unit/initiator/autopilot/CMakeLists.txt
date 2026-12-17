@@ -9,3 +9,15 @@ swarm_add_test(
     SOURCES autopilot-state-machine-test.cpp
     LIBS swarm::autopilot swarm::registry swarm::loop
 )
+
+swarm_add_test(
+    NAME autopilot-planner-bridge-test
+    SOURCES planner-bridge-test.cpp
+    LIBS swarm::autopilot
+)
+
+swarm_add_test(
+    NAME autopilot-verify-test
+    SOURCES autopilot-verify-test.cpp
+    LIBS swarm::autopilot swarm::registry
+)

@@ -2,11 +2,16 @@
 
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/detached.hpp>
-#include <boost/asio/use_awaitable.hpp>
 #include <chrono>
+#include <exception>
+#include <memory>
+#include <optional>
 #include <string>
+#include <tuple>
 #include <utility>
+#include <vector>
 
+#include "autopilot/detail/planner_bridge.hpp"
 #include "dispatcher/chat_dispatcher.hpp"
 #include "engine/engine.hpp"
 #include "loop/event.hpp"
@@ -14,14 +19,14 @@
 #include "loop/timer_service.hpp"
 #include "model_profile.hpp"
 #include "planner/planner.hpp"
+#include "planner/prediction.hpp"
 #include "registry/node_registry.hpp"
-#include "types/types.hpp"
 
 namespace swarm::initiator::autopilot {
 
 namespace {
 
-[[nodiscard]] std::chrono::milliseconds get_phase_timeout(const AutopilotConfig& config, types::DeployPhase phase) {
+[[nodiscard]] std::chrono::milliseconds phase_timeout(const AutopilotConfig& config, types::DeployPhase phase) {
     switch (phase) {
         case types::DeployPhase::Baseline:
             return config.timeouts.baseline;
@@ -38,172 +43,107 @@ namespace {
         case types::DeployPhase::Verify:
             return config.timeouts.verify;
     }
-    return config.timeouts.baseline;
+    return config.timeouts.verify;
 }
 
-// Build NodeSet from registry snapshot for planner.
-// NOTE: types::NodeId is UUID (array<uint8_t, 16>), but NodeRegistry uses
-// internal string IDs ("n1", "n2"). This is a known contract mismatch
-// (see review on commit 1). For now, we leave node_id as default (empty UUID)
-// and rely on vector order matching between NodeSet::rpc and Placement::rpc.
-// TODO: Unify identifier types across Autopilot, Registry, and Planner.
-[[nodiscard]] planner::NodeSet build_node_set(const std::vector<NodeRecord>& records,
-                                              const std::string& initiator_node_id) {
-    planner::NodeSet nodes;
-
-    for (const auto& record : records) {
-        if (record.node_id == initiator_node_id) {
-            nodes.initiator_memory_limit_bytes = record.memory_limit_bytes;
-            nodes.initiator_mem_bw_Bps = record.caps.memory_bandwidth_bps;
-        } else if (record.state == types::NodeState::Assigned || record.state == types::NodeState::Idle) {
-            planner::RpcNode rpc_node;
-            // node_id left as default (empty UUID) — see note above
-            rpc_node.memory_limit_bytes = record.memory_limit_bytes;
-            rpc_node.state = record.state;
-            rpc_node.bandwidth_Bps = record.observed.measurements.bandwidth_bps;
-            rpc_node.rtt_us = record.observed.measurements.rtt_us;
-            rpc_node.cpu_cores = record.caps.cores;
-            rpc_node.mem_bw_Bps = record.caps.memory_bandwidth_bps;
-            nodes.rpc.push_back(rpc_node);
-        }
+[[nodiscard]] std::optional<types::DeployPhase> next_phase(types::DeployPhase phase) {
+    switch (phase) {
+        case types::DeployPhase::Baseline:
+            return types::DeployPhase::Measure;
+        case types::DeployPhase::Measure:
+            return types::DeployPhase::Plan;
+        case types::DeployPhase::Plan:
+            return types::DeployPhase::RpcStart;
+        case types::DeployPhase::RpcStart:
+            return types::DeployPhase::LoadingWeights;
+        case types::DeployPhase::LoadingWeights:
+            return types::DeployPhase::Warmup;
+        case types::DeployPhase::Warmup:
+            return types::DeployPhase::Verify;
+        case types::DeployPhase::Verify:
+            return std::nullopt;
     }
-
-    return nodes;
-}
-
-// Build LaunchConfig from Placement for engine.
-// Matches Placement::rpc shares with NodeRecord by vector index (order is
-// preserved by planner invariant: NodeSet::rpc order == Placement::rpc order).
-[[nodiscard]] engine::LaunchConfig build_launch_config(const AutopilotConfig& config,
-                                                       const planner::Placement& placement,
-                                                       const std::vector<NodeRecord>& records,
-                                                       const std::string& initiator_node_id,
-                                                       types::DeploymentId deployment_id) {
-    engine::LaunchConfig launch_config;
-    launch_config.model_path = config.model_path;
-    launch_config.port = config.engine_port;
-    launch_config.deployment_id = deployment_id;
-
-    // Filter only neighbor nodes (exclude initiator) in the same order as build_node_set
-    std::vector<const NodeRecord*> neighbor_records;
-    for (const auto& record : records) {
-        if (record.node_id != initiator_node_id &&
-            (record.state == types::NodeState::Assigned || record.state == types::NodeState::Idle)) {
-            neighbor_records.push_back(&record);
-        }
-    }
-
-    // Build RPC endpoints from placement, matching by index
-    for (std::size_t i = 0; i < placement.rpc.size(); ++i) {
-        if (i < neighbor_records.size()) {
-            const auto& record = *neighbor_records[i];
-            std::string endpoint = record.rpc_host + ":" + std::to_string(record.observed.rpc_port);
-            launch_config.rpc_endpoints.push_back(endpoint);
-        }
-    }
-
-    // Convert tensor_split from uint32_t to uint16_t
-    launch_config.tensor_split.reserve(placement.tensor_split.size());
-    for (const auto& value : placement.tensor_split) {
-        launch_config.tensor_split.push_back(static_cast<std::uint16_t>(value));
-    }
-
-    launch_config.n_gpu_layers = placement.n_gpu_layers;
-    launch_config.main_gpu = placement.main_gpu;
-
-    return launch_config;
+    return std::nullopt;
 }
 
 }  // namespace
 
-struct Autopilot::Impl {
+// The state machine lives here; Autopilot is a thin facade. A detached
+// coroutine captures weak_from_this(), so the state may outlive the facade.
+struct Autopilot::Impl : std::enable_shared_from_this<Autopilot::Impl> {
     AutopilotConfig config;
     Dependencies deps;
     types::SwarmState state = types::SwarmState::Idle;
     DeployContext current;
     types::DeploymentId next_deployment_id = 0;
+    std::optional<types::ErrorCode> last_error;
 
-    // Cached model profile (loaded once per swarm lifetime)
-    std::optional<swarm::ModelProfile> model_profile;
-    std::string initiator_node_id;  // Set during first on_start
+    // Model metadata is read once per swarm lifetime; the GGUF header itself is
+    // not retained (it holds the whole tokenizer vocabulary).
+    std::optional<ModelProfile> model;
+    std::optional<planner::PredictionProfile> prediction;
+    detail::PlannerInput planner_input;
 
-    Impl(AutopilotConfig cfg, Dependencies d) : config(std::move(cfg)), deps(std::move(d)) {}
+    // Set by ~Autopilot. The injected dependencies are not owned by us and may
+    // already be destroyed while a coroutine still holds this state alive.
+    // Every resume point checks this flag.
+    bool shutting_down = false;
+
+    Impl(AutopilotConfig cfg, Dependencies value) : config(std::move(cfg)), deps(std::move(value)) {}
+
+    void start_deployment();
+    void request_disband();
+    void handle_timer(types::DeploymentId deployment_id);
+
+    void start_phase(types::DeployPhase phase);
+    void advance_phase();
+    void run_plan_phase();
+    void run_rpc_start_phase();
+    void run_loading_phase();
+    void run_verify_phase();
+    void complete_deployment();
+    void abort_deployment(types::ErrorCode code, std::string_view reason);
+
+    void handle_engine_ready(types::DeploymentId deployment_id);
+    void handle_engine_failed(types::DeploymentId deployment_id, engine::EngineError error);
+
+    void cancel_phase_timer();
+    void stop_engine();
+    void notify(std::string_view message) const;
 };
 
+// -----------------------------------------------------------------------------
+// Facade
+// -----------------------------------------------------------------------------
+
 Autopilot::Autopilot(AutopilotConfig config, Dependencies deps)
-    : impl_(std::make_unique<Impl>(std::move(config), std::move(deps))) {}
+    : impl_(std::make_shared<Impl>(std::move(config), std::move(deps))) {}
 
 Autopilot::~Autopilot() {
-    if (impl_->current.timer_id != 0 && impl_->deps.timers != nullptr) {
-        impl_->deps.timers->cancel(impl_->current.timer_id);
-    }
+    // Order matters: flag first, so a coroutine resuming after this point bails
+    // out instead of touching dependencies it does not own.
+    impl_->shutting_down = true;
+    impl_->cancel_phase_timer();
 }
 
-void Autopilot::on_start() {
-    if (impl_->state == types::SwarmState::Deploying || impl_->state == types::SwarmState::Ready) {
-        if (impl_->deps.on_console_message) {
-            impl_->deps.on_console_message("Model is already running\n");
-        }
-        return;
-    }
+void Autopilot::on_start() { impl_->start_deployment(); }
 
-    impl_->next_deployment_id++;
-
-    impl_->current = DeployContext{.deployment_id = impl_->next_deployment_id,
-                                   .phase = types::DeployPhase::Baseline,
-                                   .phase_started_at = std::chrono::steady_clock::now(),
-                                   .placement = std::nullopt,
-                                   .timer_id = 0,
-                                   .baseline_done = false};
-
-    impl_->state = types::SwarmState::Deploying;
-
-    if (impl_->deps.registry != nullptr) {
-        impl_->deps.registry->set_model_state(types::ModelState::Placing);
-
-        // Find initiator node_id (first node with role == Initiator)
-        auto snapshot = impl_->deps.registry->snapshot();
-        for (const auto& record : snapshot) {
-            if (record.role == NodeRole::Initiator) {
-                impl_->initiator_node_id = record.node_id;
-                break;
-            }
-        }
-    }
-
-    if (impl_->deps.on_console_message) {
-        impl_->deps.on_console_message("Starting deployment sequence (phase: baseline)\n");
-    }
-
-    start_phase(types::DeployPhase::Baseline);
-}
-
-void Autopilot::on_disband() {
-    if (impl_->state == types::SwarmState::Deploying) {
-        abort_deployment("Disband requested");
-    }
-}
+void Autopilot::on_disband() { impl_->request_disband(); }
 
 void Autopilot::on_node_joined(std::string_view /*node_id*/) {
-    // TODO(commit 5): Schedule rebuild if state == Ready.
+    // TODO(rebuild): schedule a rebuild when state == Ready.
 }
 
 void Autopilot::on_node_left(std::string_view /*node_id*/) {
-    // TODO(commit 5): Schedule rebuild if state == Ready.
+    // TODO(rebuild): schedule a rebuild when state == Ready.
 }
 
 void Autopilot::on_node_lost(std::string_view /*node_id*/) {
-    // TODO(commit 5): Abort current deployment or schedule rebuild.
+    // TODO(rebuild): abort the current attempt or schedule a rebuild.
 }
 
 void Autopilot::on_timer(std::uint64_t /*timer_id*/, types::DeploymentId deployment_id) {
-    if (deployment_id != impl_->current.deployment_id) {
-        return;
-    }
-
-    if (impl_->state == types::SwarmState::Deploying) {
-        abort_deployment("Phase timeout exceeded");
-    }
+    impl_->handle_timer(deployment_id);
 }
 
 types::SwarmState Autopilot::state() const noexcept { return impl_->state; }
@@ -212,256 +152,341 @@ types::DeployPhase Autopilot::phase() const noexcept { return impl_->current.pha
 
 types::DeploymentId Autopilot::deployment_id() const noexcept { return impl_->current.deployment_id; }
 
-void Autopilot::start_phase(types::DeployPhase phase) {
-    impl_->current.phase = phase;
-    impl_->current.phase_started_at = std::chrono::steady_clock::now();
+std::optional<double> Autopilot::actual_tok_s() const noexcept { return impl_->current.actual_tok_s; }
 
-    if (impl_->current.timer_id != 0 && impl_->deps.timers != nullptr) {
-        impl_->deps.timers->cancel(impl_->current.timer_id);
-        impl_->current.timer_id = 0;
+std::optional<types::ErrorCode> Autopilot::last_error_code() const noexcept { return impl_->last_error; }
+
+// -----------------------------------------------------------------------------
+// State machine
+// -----------------------------------------------------------------------------
+
+void Autopilot::Impl::notify(std::string_view message) const {
+    if (deps.on_console_message) {
+        deps.on_console_message(message);
+    }
+}
+
+void Autopilot::Impl::cancel_phase_timer() {
+    if (current.timer_id != 0 && deps.timers != nullptr) {
+        deps.timers->cancel(current.timer_id);
+    }
+    current.timer_id = 0;
+}
+
+void Autopilot::Impl::start_deployment() {
+    // Invariant: the old and new model instances never coexist (§3.1).
+    if (state == types::SwarmState::Deploying || state == types::SwarmState::Ready) {
+        notify("Модель уже запущена\n");
+        return;
     }
 
-    if (impl_->deps.timers != nullptr) {
-        const auto timeout = get_phase_timeout(impl_->config, phase);
-        Event timer_event = TimerExpired{0, impl_->current.deployment_id};
-        impl_->current.timer_id = impl_->deps.timers->schedule(timeout, std::move(timer_event));
+    last_error.reset();
+    next_deployment_id += 1;
+    current = DeployContext{};
+    current.deployment_id = next_deployment_id;
+    state = types::SwarmState::Deploying;
+
+    if (deps.registry != nullptr) {
+        deps.registry->set_model_state(types::ModelState::Placing);
+    }
+    if (deps.dispatcher != nullptr) {
+        dispatcher::ModelStatus status;
+        status.availability = dispatcher::ModelAvailability::Placing;
+        status.deployment_id = current.deployment_id;
+        deps.dispatcher->set_model_status(status);
+    }
+
+    notify("Начало развёртывания\n");
+    start_phase(types::DeployPhase::Baseline);
+}
+
+void Autopilot::Impl::request_disband() {
+    // Full disband (desired: disband, 3 s confirmations, exit(0)) is a later
+    // commit. For now an in-flight deployment is aborted safely.
+    if (state == types::SwarmState::Deploying) {
+        abort_deployment(types::ErrorCode::Disbanded, "Запрошено расформирование");
+    }
+}
+
+void Autopilot::Impl::handle_timer(types::DeploymentId deployment_id) {
+    // Fencing token: stale timers from aborted attempts are ignored.
+    if (deployment_id != current.deployment_id) {
+        return;
+    }
+    if (state != types::SwarmState::Deploying) {
+        return;
+    }
+    // A verify deadline means the probe never answered (ФТ-1 п.6.3).
+    const auto code =
+        current.phase == types::DeployPhase::Verify ? types::ErrorCode::ProbeTimeout : types::ErrorCode::DeployTimeout;
+    abort_deployment(code, "Превышено время ожидания фазы");
+}
+
+void Autopilot::Impl::start_phase(types::DeployPhase phase) {
+    cancel_phase_timer();
+    current.phase = phase;
+    current.phase_started_at = std::chrono::steady_clock::now();
+
+    if (deps.timers != nullptr) {
+        Event event = TimerExpired{0, current.deployment_id};
+        current.timer_id = deps.timers->schedule(phase_timeout(config, phase), std::move(event));
     }
 
     switch (phase) {
         case types::DeployPhase::Baseline:
-            if (impl_->deps.on_console_message) {
-                impl_->deps.on_console_message("Baseline measurement (stub)\n");
-            }
-            impl_->current.baseline_done = true;
+            // TODO(baseline): real S1 measurement, cached in the registry.
+            current.baseline_done = true;
             advance_phase();
-            break;
-
-        case types::DeployPhase::Measure:
-            if (impl_->deps.on_console_message) {
-                impl_->deps.on_console_message("Node measurements (stub)\n");
-            }
-            advance_phase();
-            break;
-
-        case types::DeployPhase::Plan: {
-            if (impl_->deps.on_console_message) {
-                impl_->deps.on_console_message("Planning placement...\n");
-            }
-
-            if (impl_->deps.registry == nullptr) {
-                abort_deployment("Registry not available");
-                break;
-            }
-
-            if (!impl_->model_profile.has_value()) {
-                try {
-                    auto header = swarm::read_gguf_header(impl_->config.model_path.string());
-                    impl_->model_profile = swarm::build_profile(header);
-                } catch (const std::exception& e) {
-                    abort_deployment(std::string("Failed to load model profile: ") + e.what());
-                    break;
-                }
-            }
-
-            auto snapshot = impl_->deps.registry->snapshot();
-            auto nodes = build_node_set(snapshot, impl_->initiator_node_id);
-
-            planner::Settings settings;
-            auto placement_result = planner::plan(*impl_->model_profile, nodes, settings);
-
-            if (!placement_result) {
-                auto error_code = placement_result.error().code;
-                std::string error_msg = "Planning failed: ";
-                if (error_code == types::ErrorCode::InsufficientMemory) {
-                    error_msg += "insufficient memory";
-                } else {
-                    error_msg += "unknown error";
-                }
-                abort_deployment(error_msg);
-                break;
-            }
-
-            impl_->current.placement = std::move(placement_result.value());
-
-            if (impl_->deps.on_console_message) {
-                impl_->deps.on_console_message("Placement planned successfully\n");
-            }
-
-            advance_phase();
-            break;
-        }
-
-        case types::DeployPhase::RpcStart: {
-            if (impl_->deps.on_console_message) {
-                impl_->deps.on_console_message("Starting RPC servers...\n");
-            }
-
-            if (impl_->deps.engine == nullptr || !impl_->current.placement.has_value()) {
-                abort_deployment("Engine or placement not available");
-                break;
-            }
-
-            auto snapshot = impl_->deps.registry->snapshot();
-            auto launch_config = build_launch_config(impl_->config, *impl_->current.placement, snapshot,
-                                                     impl_->initiator_node_id, impl_->current.deployment_id);
-
-            auto start_result = impl_->deps.engine->start(launch_config);
-            if (!start_result) {
-                abort_deployment("Failed to start engine");
-                break;
-            }
-
-            if (impl_->deps.on_console_message) {
-                impl_->deps.on_console_message("Engine started, waiting for ready...\n");
-            }
-
-            advance_phase();
-            break;
-        }
-
-        case types::DeployPhase::LoadingWeights: {
-            if (impl_->deps.on_console_message) {
-                impl_->deps.on_console_message("Loading weights...\n");
-            }
-
-            if (impl_->deps.engine == nullptr || impl_->deps.loop == nullptr) {
-                abort_deployment("Engine or loop not available");
-                break;
-            }
-
-            auto deployment_id = impl_->current.deployment_id;
-            auto timeout = get_phase_timeout(impl_->config, types::DeployPhase::LoadingWeights);
-
-            boost::asio::co_spawn(
-                impl_->deps.loop->ioc(),
-                [this, deployment_id, timeout]() -> boost::asio::awaitable<void> {
-                    auto result = co_await impl_->deps.engine->wait_ready(timeout);
-                    if (result) {
-                        on_engine_ready(deployment_id);
-                    } else {
-                        on_engine_failed(deployment_id, result.error());
-                    }
-                },
-                boost::asio::detached);
-            break;
-        }
-
-        case types::DeployPhase::Warmup:
-            if (impl_->deps.on_console_message) {
-                impl_->deps.on_console_message("Warmup (stub)\n");
-            }
-            advance_phase();
-            break;
-
-        case types::DeployPhase::Verify:
-            if (impl_->deps.on_console_message) {
-                impl_->deps.on_console_message("Verification (stub)\n");
-            }
-            complete_deployment();
-            break;
-    }
-}
-
-void Autopilot::advance_phase() {
-    types::DeployPhase next_phase = types::DeployPhase::Baseline;  // Default, will be overwritten
-    switch (impl_->current.phase) {
-        case types::DeployPhase::Baseline:
-            next_phase = types::DeployPhase::Measure;
             break;
         case types::DeployPhase::Measure:
-            next_phase = types::DeployPhase::Plan;
+            // TODO(measure): CPU / RAM / RTT collection.
+            advance_phase();
             break;
         case types::DeployPhase::Plan:
-            next_phase = types::DeployPhase::RpcStart;
+            run_plan_phase();
             break;
         case types::DeployPhase::RpcStart:
-            next_phase = types::DeployPhase::LoadingWeights;
+            run_rpc_start_phase();
             break;
         case types::DeployPhase::LoadingWeights:
-            next_phase = types::DeployPhase::Warmup;
+            run_loading_phase();
             break;
         case types::DeployPhase::Warmup:
-            next_phase = types::DeployPhase::Verify;
+            // TODO(warmup): graph warm-up currently happens during engine load.
+            advance_phase();
             break;
         case types::DeployPhase::Verify:
-            abort_deployment("Unexpected phase transition from Verify");
-            return;
+            run_verify_phase();
+            break;
     }
-
-    start_phase(next_phase);
 }
 
-void Autopilot::on_engine_ready(types::DeploymentId deployment_id) {
-    if (deployment_id != impl_->current.deployment_id) {
+void Autopilot::Impl::advance_phase() {
+    const auto next = next_phase(current.phase);
+    if (!next.has_value()) {
+        complete_deployment();
+        return;
+    }
+    start_phase(*next);
+}
+
+void Autopilot::Impl::run_plan_phase() {
+    if (deps.registry == nullptr) {
+        abort_deployment(types::ErrorCode::ProtocolError, "Реестр узлов недоступен");
         return;
     }
 
-    if (impl_->state != types::SwarmState::Deploying || impl_->current.phase != types::DeployPhase::LoadingWeights) {
+    if (!model.has_value()) {
+        try {
+            const auto header = read_gguf_header(config.model_path.string());
+            model = build_profile(header, types::kContextLimit, KvCacheType::Q8_0);
+            prediction = planner::build_prediction_profile(header, *model);
+        } catch (const std::exception& error) {
+            abort_deployment(types::ErrorCode::ProtocolError,
+                             std::string("Не удалось прочитать модель: ") + error.what());
+            return;
+        }
+    }
+
+    const auto records = deps.registry->snapshot();
+    planner_input = detail::build_planner_input(records);
+
+    planner::Settings settings;
+    settings.prediction = prediction;
+
+    auto result = planner::plan(*model, planner_input.nodes, settings);
+    if (!result.has_value()) {
+        const auto& error = result.error();
+        if (error.code == types::ErrorCode::InsufficientMemory) {
+            const auto required = error.required_bytes.value_or(0) / types::kGib;
+            const auto provided = error.provided_bytes / types::kGib;
+            abort_deployment(types::ErrorCode::InsufficientMemory,
+                             "Недостаточно оперативной памяти роя: требуется " + std::to_string(required) +
+                                 " ГБ, предоставлено " + std::to_string(provided));
+            return;
+        }
+        abort_deployment(error.code, "Планировщик отклонил раскладку");
         return;
     }
 
-    if (impl_->deps.on_console_message) {
-        impl_->deps.on_console_message("Engine is ready\n");
-    }
-
+    current.placement = std::move(result.value());
+    notify("План размещения готов\n");
     advance_phase();
 }
 
-void Autopilot::on_engine_failed(types::DeploymentId deployment_id, engine::EngineError error) {
-    if (deployment_id != impl_->current.deployment_id) {
+void Autopilot::Impl::run_rpc_start_phase() {
+    if (deps.registry == nullptr || !current.placement.has_value()) {
+        abort_deployment(types::ErrorCode::ProtocolError, "Раскладка недоступна");
         return;
     }
 
-    if (impl_->state != types::SwarmState::Deploying || impl_->current.phase != types::DeployPhase::LoadingWeights) {
-        return;
+    // DesiredState carries (deployment_id, layers); the registry contract has no
+    // `action` field yet, so this pair is the RPC start command.
+    const auto ranges = detail::planned_ranges(*current.placement, planner_input.ids, planner_input.initiator_node_id);
+    for (const auto& item : ranges) {
+        if (item.node_id == planner_input.initiator_node_id) {
+            continue;
+        }
+        DesiredState desired;
+        desired.deployment_id = current.deployment_id;
+        desired.layers = item.range;
+        deps.registry->set_desired(item.node_id, desired);
     }
 
-    std::string error_msg = "Engine failed: " + std::string(engine::to_string(error));
-    abort_deployment(error_msg);
+    // TODO(rpc_start): wait for observed.rpc_state == Running from heartbeats.
+    advance_phase();
 }
 
-void Autopilot::complete_deployment() {
-    if (impl_->current.timer_id != 0 && impl_->deps.timers != nullptr) {
-        impl_->deps.timers->cancel(impl_->current.timer_id);
-        impl_->current.timer_id = 0;
+void Autopilot::Impl::run_loading_phase() {
+    if (deps.engine == nullptr || deps.loop == nullptr || !current.placement.has_value()) {
+        abort_deployment(types::ErrorCode::ProtocolError, "Движок недоступен");
+        return;
     }
 
-    if (impl_->deps.registry != nullptr) {
-        impl_->deps.registry->set_model_state(types::ModelState::Ready);
+    const auto records = deps.registry->snapshot();
+    const auto launch = detail::build_launch_config(config.model_path, config.engine_port, *current.placement,
+                                                    planner_input.ids, records, current.deployment_id);
+
+    const auto started = deps.engine->start(launch);
+    if (!started.has_value()) {
+        abort_deployment(engine::to_error_code(started.error()), "Не удалось запустить движок");
+        return;
     }
 
-    if (impl_->deps.dispatcher != nullptr) {
+    const auto deployment_id = current.deployment_id;
+    const auto timeout = phase_timeout(config, types::DeployPhase::LoadingWeights);
+
+    boost::asio::co_spawn(
+        deps.loop->ioc(),
+        [weak = weak_from_this(), deployment_id, timeout]() -> boost::asio::awaitable<void> {
+            // self keeps the state alive across the suspension; shutting_down
+            // tells us the facade (and possibly the dependencies) are gone.
+            auto self = weak.lock();
+            if (!self || self->shutting_down) {
+                co_return;
+            }
+            auto result = co_await self->deps.engine->wait_ready(timeout);
+            if (self->shutting_down) {
+                co_return;
+            }
+            if (result.has_value()) {
+                self->handle_engine_ready(deployment_id);
+            } else {
+                self->handle_engine_failed(deployment_id, result.error());
+            }
+        },
+        boost::asio::detached);
+}
+
+void Autopilot::Impl::run_verify_phase() {
+    if (deps.registry == nullptr || !current.placement.has_value()) {
+        abort_deployment(types::ErrorCode::ProtocolError, "Раскладка недоступна");
+        return;
+    }
+
+    // §4.6: compare the actual placement with the plan. No verified source of
+    // the actual ranges exists yet ([Э-03c]); without a probe the planned ranges
+    // are recorded, so the check is a pass-through.
+    std::vector<ObservedLayers> observed;
+    if (deps.placement_probe) {
+        auto probed = deps.placement_probe();
+        if (probed.has_value()) {
+            observed = std::move(*probed);
+        }
+    }
+    if (observed.empty()) {
+        for (const auto& item :
+             detail::planned_ranges(*current.placement, planner_input.ids, planner_input.initiator_node_id)) {
+            observed.push_back(ObservedLayers{item.node_id, item.range});
+        }
+    }
+
+    for (const auto& item : observed) {
+        std::ignore = deps.registry->mark_verified(item.node_id, current.deployment_id, item.range);
+    }
+    for (const auto& item : observed) {
+        if (deps.registry->placement_mismatch(item.node_id)) {
+            abort_deployment(types::ErrorCode::PlacementMismatch, "Раскладка не совпала с планом");
+            return;
+        }
+    }
+
+    // TODO(probe): fixed 256-token probe request and actual tok/s (next commit).
+    complete_deployment();
+}
+
+void Autopilot::Impl::complete_deployment() {
+    cancel_phase_timer();
+
+    const auto predicted = current.placement.has_value() ? current.placement->predicted_tok_s : 0.0;
+    const auto reported = current.actual_tok_s.value_or(predicted);
+
+    if (deps.registry != nullptr) {
+        deps.registry->set_model_state(types::ModelState::Ready);
+    }
+    if (deps.dispatcher != nullptr) {
         dispatcher::ModelStatus status;
         status.availability = dispatcher::ModelAvailability::Ready;
-        status.deployment_id = impl_->current.deployment_id;
-        status.predicted_tok_s = impl_->current.placement.has_value() ? impl_->current.placement->predicted_tok_s : 0.0;
-        impl_->deps.dispatcher->set_model_status(status);
+        status.deployment_id = current.deployment_id;
+        status.predicted_tok_s = predicted;
+        deps.dispatcher->set_model_status(status);
     }
 
-    impl_->state = types::SwarmState::Ready;
-
-    if (impl_->deps.on_console_message) {
-        double speed = impl_->current.placement.has_value() ? impl_->current.placement->predicted_tok_s : 0.0;
-        impl_->deps.on_console_message("Model ready. Predicted speed: " + std::to_string(speed) + " tok/s\n");
-    }
+    state = types::SwarmState::Ready;
+    notify("Модель готова. Скорость генерации " + std::to_string(reported) + " т/с\n");
 }
 
-void Autopilot::abort_deployment(std::string_view reason) {
-    if (impl_->current.timer_id != 0 && impl_->deps.timers != nullptr) {
-        impl_->deps.timers->cancel(impl_->current.timer_id);
-        impl_->current.timer_id = 0;
+void Autopilot::Impl::stop_engine() {
+    if (deps.engine == nullptr || deps.loop == nullptr) {
+        return;
+    }
+    // Captures only the engine pointer: the owner must destroy Autopilot before
+    // Engine, and the EventLoop must still be running.
+    boost::asio::co_spawn(
+        deps.loop->ioc(), [engine = deps.engine]() -> boost::asio::awaitable<void> { co_await engine->stop(); },
+        boost::asio::detached);
+}
+
+void Autopilot::Impl::abort_deployment(types::ErrorCode code, std::string_view reason) {
+    cancel_phase_timer();
+    stop_engine();
+
+    if (deps.registry != nullptr) {
+        deps.registry->set_model_state(types::ModelState::NotStarted);
+    }
+    if (deps.dispatcher != nullptr) {
+        dispatcher::StopRequest request;
+        request.code = code;
+        request.message = std::string(reason);
+        deps.dispatcher->stop_all(request);
     }
 
-    if (impl_->deps.registry != nullptr) {
-        impl_->deps.registry->set_model_state(types::ModelState::NotStarted);
-    }
+    last_error = code;
+    state = types::SwarmState::Idle;
+    current = DeployContext{};
 
-    impl_->state = types::SwarmState::Idle;
-    impl_->current = DeployContext{};
+    notify(std::string(reason) + "\n");
+}
 
-    if (impl_->deps.on_console_message) {
-        impl_->deps.on_console_message(std::string("Deployment aborted: ") + std::string(reason) + "\n");
+void Autopilot::Impl::handle_engine_ready(types::DeploymentId deployment_id) {
+    if (deployment_id != current.deployment_id) {
+        return;
     }
+    if (state != types::SwarmState::Deploying || current.phase != types::DeployPhase::LoadingWeights) {
+        return;
+    }
+    advance_phase();
+}
+
+void Autopilot::Impl::handle_engine_failed(types::DeploymentId deployment_id, engine::EngineError error) {
+    if (deployment_id != current.deployment_id) {
+        return;
+    }
+    if (state != types::SwarmState::Deploying || current.phase != types::DeployPhase::LoadingWeights) {
+        return;
+    }
+    abort_deployment(engine::to_error_code(error),
+                     std::string("Движок не готов: ") + std::string(engine::to_string(error)));
 }
 
 }  // namespace swarm::initiator::autopilot

@@ -60,6 +60,10 @@ TEST_F(AutopilotStateMachineTest, OnStartTransitionsThroughAllPhases) {
     EXPECT_EQ(autopilot_->state(), types::SwarmState::Deploying);
     EXPECT_EQ(autopilot_->phase(), types::DeployPhase::LoadingWeights);
     EXPECT_EQ(autopilot_->deployment_id(), 1u);
+    const auto baseline = registry_->base_measurement();
+    ASSERT_TRUE(baseline.has_value());
+    EXPECT_EQ(baseline->mode, BaseMeasurementMode::RamAndSsd);
+    EXPECT_DOUBLE_EQ(baseline->gen_tps, 0.0);
 }
 
 TEST_F(AutopilotStateMachineTest, OnStartIgnoredIfAlreadyDeploying) {

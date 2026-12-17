@@ -15,6 +15,7 @@
 #include "autopilot/detail/planner_bridge.hpp"
 #include "dispatcher/chat_dispatcher.hpp"
 #include "engine/engine.hpp"
+#include "engine/launch_config.hpp"
 #include "loop/event.hpp"
 #include "loop/event_loop.hpp"
 #include "loop/timer_service.hpp"
@@ -87,6 +88,7 @@ struct Autopilot::Impl : std::enable_shared_from_this<Autopilot::Impl> {
     std::optional<planner::PredictionProfile> prediction;
     // S1 is measured once per swarm lifetime.
     bool baseline_cached = false;
+    std::unique_ptr<dispatcher::GenerationHandle> baseline_generation;
     detail::PlannerInput planner_input;
 
     bool engine_stop_in_progress = false;
@@ -115,6 +117,9 @@ struct Autopilot::Impl : std::enable_shared_from_this<Autopilot::Impl> {
 
     void start_phase(types::DeployPhase phase);
     void advance_phase();
+    void run_baseline_phase();
+    void finish_baseline(types::DeploymentId deployment_id, std::optional<double> generation_tok_s);
+    void run_measure_phase();
     void run_plan_phase();
     void run_rpc_start_phase();
     void run_loading_phase();
@@ -196,6 +201,9 @@ void Autopilot::Impl::start_deployment() {
     }
 
     last_error.reset();
+    if (deps.registry != nullptr && deps.registry->base_measurement().has_value()) {
+        baseline_cached = true;
+    }
     next_deployment_id += 1;
     current = DeployContext{};
     current.deployment_id = next_deployment_id;
@@ -235,6 +243,12 @@ void Autopilot::Impl::handle_timer(std::uint64_t timer_id, types::DeploymentId d
     if (state != types::SwarmState::Deploying) {
         return;
     }
+    if (current.phase == types::DeployPhase::Baseline) {
+        notify("Базовый замер не выполнен за отведённое время; развёртывание продолжается\n");
+        finish_baseline(deployment_id, std::nullopt);
+        return;
+    }
+
     // A verify deadline means the probe never answered (ФТ-1 п.6.3).
     const auto code =
         current.phase == types::DeployPhase::Verify ? types::ErrorCode::ProbeTimeout : types::ErrorCode::DeployTimeout;
@@ -253,14 +267,10 @@ void Autopilot::Impl::start_phase(types::DeployPhase phase) {
 
     switch (phase) {
         case types::DeployPhase::Baseline:
-            // TODO(baseline): real S1 measurement, cached in the registry.
-            baseline_cached = true;
-            current.baseline_done = true;
-            advance_phase();
+            run_baseline_phase();
             break;
         case types::DeployPhase::Measure:
-            // TODO(measure): CPU / RAM / RTT collection.
-            advance_phase();
+            run_measure_phase();
             break;
         case types::DeployPhase::Plan:
             run_plan_phase();
@@ -288,6 +298,130 @@ void Autopilot::Impl::advance_phase() {
         return;
     }
     start_phase(*next);
+}
+
+void Autopilot::Impl::run_baseline_phase() {
+    if (deps.engine == nullptr || deps.loop == nullptr) {
+        finish_baseline(current.deployment_id, std::nullopt);
+        return;
+    }
+
+    engine::LaunchConfig launch;
+    launch.model_path = config.model_path;
+    launch.port = config.engine_port;
+    launch.load_mode = engine::LoadMode::Mmap;
+    launch.deployment_id = current.deployment_id;
+
+    const auto started = deps.engine->start(launch);
+    if (!started.has_value()) {
+        finish_baseline(current.deployment_id, std::nullopt);
+        return;
+    }
+
+    const auto deployment_id = current.deployment_id;
+    const auto timeout = phase_timeout(config, types::DeployPhase::Baseline);
+    boost::asio::co_spawn(
+        deps.loop->ioc(),
+        [weak = weak_from_this(), deployment_id, timeout]() -> boost::asio::awaitable<void> {
+            auto self = weak.lock();
+            if (!self || self->shutting_down) {
+                co_return;
+            }
+            const auto ready = co_await self->deps.engine->wait_ready(timeout);
+            if (self->shutting_down || self->state != types::SwarmState::Deploying ||
+                self->current.deployment_id != deployment_id || self->current.phase != types::DeployPhase::Baseline) {
+                co_return;
+            }
+            if (!ready.has_value()) {
+                self->finish_baseline(deployment_id, std::nullopt);
+                co_return;
+            }
+
+            dispatcher::GenerationRequest request;
+            request.deployment_id = deployment_id;
+            request.payload = std::make_shared<const nlohmann::json>(nlohmann::json{
+                {"messages", nlohmann::json::array({
+                                 nlohmann::json{{"role", "user"}, {"content", "Count from one to ten."}},
+                             })},
+                {"max_new_tokens", 256},
+            });
+
+            dispatcher::GenerationCallbacks callbacks;
+            callbacks.on_done = [weak, deployment_id](dispatcher::GenerationDone result) {
+                if (auto locked = weak.lock(); locked && !locked->shutting_down) {
+                    locked->finish_baseline(deployment_id, result.predicted_tok_s);
+                }
+            };
+            callbacks.on_error = [weak, deployment_id](dispatcher::GenerationFailure) {
+                if (auto locked = weak.lock(); locked && !locked->shutting_down) {
+                    locked->finish_baseline(deployment_id, std::nullopt);
+                }
+            };
+            self->baseline_generation = self->deps.engine->start_generation(request, std::move(callbacks));
+            if (!self->baseline_generation) {
+                self->finish_baseline(deployment_id, std::nullopt);
+            }
+        },
+        boost::asio::detached);
+}
+
+void Autopilot::Impl::finish_baseline(types::DeploymentId deployment_id, std::optional<double> generation_tok_s) {
+    if (state != types::SwarmState::Deploying || current.deployment_id != deployment_id ||
+        current.phase != types::DeployPhase::Baseline || baseline_cached) {
+        return;
+    }
+
+    cancel_phase_timer();
+    baseline_generation.reset();
+    baseline_cached = true;
+    current.baseline_done = true;
+
+    if (deps.registry != nullptr) {
+        BaseMeasurement measurement;
+        measurement.mode = BaseMeasurementMode::RamAndSsd;
+        measurement.gen_tps = generation_tok_s.value_or(0.0);
+        measurement.captured_at = std::chrono::steady_clock::now();
+        std::ignore = deps.registry->set_base_measurement(measurement);
+    }
+
+    if (generation_tok_s.has_value() && *generation_tok_s > 0.0) {
+        notify("Один ПК: " + std::to_string(*generation_tok_s) + " т/с (RAM + SSD, mmap)\n");
+    } else {
+        notify("Один ПК: не измерено\n");
+    }
+
+    stop_engine_then([weak = weak_from_this(), deployment_id]() {
+        if (auto self = weak.lock(); self && !self->shutting_down && self->state == types::SwarmState::Deploying &&
+                                     self->current.deployment_id == deployment_id &&
+                                     self->current.phase == types::DeployPhase::Baseline) {
+            self->advance_phase();
+        }
+    });
+}
+
+void Autopilot::Impl::run_measure_phase() {
+    if (deps.registry == nullptr) {
+        advance_phase();
+        return;
+    }
+
+    const auto records = deps.registry->snapshot();
+    std::size_t measured_memory = 0;
+    std::size_t measured_rtt = 0;
+    std::size_t measured_bandwidth = 0;
+    for (const auto& record : records) {
+        if (record.role == NodeRole::Initiator) {
+            continue;
+        }
+        measured_memory += record.memory_available_bytes > 0 ? 1U : 0U;
+        measured_rtt += record.observed.measurements.rtt_us > 0 ? 1U : 0U;
+        measured_bandwidth += record.observed.measurements.bandwidth_bps > 0 ? 1U : 0U;
+    }
+
+    // Agent-reported values are authoritative; bandwidth remains a passive estimate in MVP.
+    notify("Замеры узлов получены: память " + std::to_string(measured_memory) + ", RTT " +
+           std::to_string(measured_rtt) + ", полоса " + std::to_string(measured_bandwidth) + "\n");
+    advance_phase();
 }
 
 void Autopilot::Impl::run_plan_phase() {

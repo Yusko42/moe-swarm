@@ -1,6 +1,11 @@
 #include "create_command.hpp"
 
+#include "http/http_application.hpp"
 #include "http/http_server.hpp"
+#include "http/registry_backend.hpp"
+#include "http/static_files.hpp"
+#include "http/stubs.hpp"
+#include "loop/event_loop.hpp"
 #include "registry/node_registry.hpp"
 
 #ifdef _WIN32
@@ -11,11 +16,16 @@
 #endif
 
 #include <CLI/CLI.hpp>
+#include <charconv>
 #include <cstdlib>
 #include <iostream>
+#include <memory>
 #include <stdexcept>
+#include <utility>
 
 #include "create_options.hpp"
+#include "process/memory_scope.hpp"
+#include "types/types.hpp"
 
 namespace swarm::initiator {
 namespace {
@@ -68,6 +78,7 @@ int run_create(const CreateCliArguments& args) {
     }
 
     const auto& options = std::get<CreateOptions>(result);
+    process::ensure_memory_scope(options.memory_gib * types::kGib);
 
 #ifndef NDEBUG
     std::clog << "Файл модели: " << args.model << '\n';
@@ -76,13 +87,20 @@ int run_create(const CreateCliArguments& args) {
 #endif
 
     swarm::initiator::NodeRegistry registry;
-    swarm::initiator::HttpServer server{registry, options.port};
+    auto bound_address = std::make_shared<std::string>();
+    auto dependencies = swarm::initiator::http::make_default_dependencies();
+    dependencies.agent = std::make_shared<swarm::initiator::http::RegistryAgentBackend>(registry);
+    dependencies.state = std::make_shared<swarm::initiator::http::RegistryStateProvider>(
+        registry, [bound_address] { return *bound_address; });
+    EventLoop loop{swarm::initiator::http::make_event_dispatcher(std::move(dependencies))};
+    swarm::initiator::http::HttpServer server{loop, options.port, swarm::initiator::http::default_ui_options()};
     if (!server.bind()) {
         std::cerr << "Порт " << options.port << " занят. Укажите другой параметром --port\n";
         return EXIT_FAILURE;
     }
+    *bound_address = server.address();
     std::cout << "Рой создан. Адрес: " << server.address() << std::endl;
-    server.run();
+    loop.run();
 
     return EXIT_SUCCESS;
 }

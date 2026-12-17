@@ -22,11 +22,6 @@ target_link_libraries(swarm_registry
         nlohmann_json::nlohmann_json
 )
 
-add_subdirectory(http)
-add_subdirectory(model_profile)
-add_subdirectory(planner)
-add_subdirectory(autopilot)
-
 add_library(initiator STATIC
     create_options.cpp
     create_command.cpp
@@ -46,9 +41,17 @@ target_link_libraries(initiator
         tl::expected
         nlohmann_json::nlohmann_json
     PRIVATE
+        swarm::console
+        model_profile
         CLI11::CLI11
 )
 
 if(TARGET swarm::process)
     target_link_libraries(initiator PRIVATE swarm::process)
 endif()
+
+add_subdirectory(http)
+add_subdirectory(model_profile)
+add_subdirectory(planner)
+add_subdirectory(autopilot)
+add_subdirectory(console)

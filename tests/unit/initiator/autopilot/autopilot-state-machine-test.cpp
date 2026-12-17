@@ -124,7 +124,7 @@ TEST_F(AutopilotStateMachineTest, DisbandPublishesCommandAndWaitsForNeighborResu
     EXPECT_FALSE(shutdown_called);
     const auto updated = registry_->find(neighbor.node_id);
     ASSERT_TRUE(updated.has_value());
-    EXPECT_EQ(updated->desired.action, "disband");
+    EXPECT_EQ(updated->desired.action, types::AgentCommand::Disband);
     EXPECT_GT(updated->desired.command_id, 0U);
 }
 
@@ -140,7 +140,7 @@ TEST_F(AutopilotStateMachineTest, DisbandCompletesAfterSucceededCommandResult) {
     autopilot_->on_disband();
     const auto desired = registry_->find(neighbor.node_id);
     ASSERT_TRUE(desired.has_value());
-    ASSERT_EQ(desired->desired.action, "disband");
+    ASSERT_EQ(desired->desired.action, types::AgentCommand::Disband);
 
     ObservedState observed;
     observed.seq = 1;
@@ -176,7 +176,7 @@ TEST_F(AutopilotStateMachineTest, DisbandDoesNotWaitForLostNeighbor) {
     autopilot_->on_disband();
 
     EXPECT_TRUE(shutdown_called);
-    EXPECT_EQ(registry_->find(neighbor.node_id)->desired.action, "measure");
+    EXPECT_EQ(registry_->find(neighbor.node_id)->desired.action, types::AgentCommand::Measure);
 }
 
 TEST_F(AutopilotStateMachineTest, OnDisbandTransitionsDeployingToDisbanding) {

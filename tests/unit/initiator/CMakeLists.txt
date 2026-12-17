@@ -1,4 +1,5 @@
 add_subdirectory(registry)
+add_subdirectory(console)
 add_subdirectory(engine)
 
 swarm_add_test(

@@ -298,9 +298,9 @@ void Autopilot::Impl::publish_disband() {
 
             DesiredState desired;
             desired.deployment_id = current.deployment_id;
-            desired.action = "disband";
+            desired.action = types::AgentCommand::Disband;
             desired.command_id = disband_command_id;
-            if (deps.registry->set_desired(node.node_id, std::move(desired))) {
+            if (deps.registry->set_desired(node.node_id, desired)) {
                 disband_pending_nodes.push_back(node.node_id);
             }
         }

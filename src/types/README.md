@@ -65,6 +65,7 @@
 | `NodeState` | `joining`, `measuring`, `idle`, `assigned`, `leaving`, `left`, `lost`, `rejected` |
 | `RpcState` | `absent`, `starting`, `loading`, `running`, `stopping`, `stopped`, `failed` |
 | `Action` | `noop`, `measure`, `rpc_running`, `rpc_stopped`, `leave_allowed`, `disband` |
+| `AgentCommand` | `measure`, `prepare`, `release`, `message`, `leave_done`, `disband` |
 | `QueueReason` | `busy`, `placing`, `rebuild` |
 | `DoneReason` | `eos`, `context_limit`, `stopped` |
 | `NoticeCode` | `rebuild_pending`, `rebuilding`, `weights_transfer`, `node_lost`, `swarm_rebuilt` |
@@ -105,8 +106,8 @@
 
 - `to_string(value)` → `std::string_view` с точным значением в snake_case;
 - `parse_swarm_state`, `parse_model_state`, `parse_deploy_phase`, `parse_node_state`,
-  `parse_rpc_state`, `parse_action`, `parse_queue_reason`, `parse_done_reason`,
-  `parse_notice_code`, `parse_error_code` принимают `std::string_view` и возвращают
+  `parse_rpc_state`, `parse_action`, `parse_agent_command`, `parse_queue_reason`,
+  `parse_done_reason`, `parse_notice_code`, `parse_error_code` принимают `std::string_view` и возвращают
   `std::optional` соответствующего перечисления.
 
 Разбор чувствителен к регистру, пробелы не удаляет. Неизвестная строка возвращает

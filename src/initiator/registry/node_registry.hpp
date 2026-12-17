@@ -107,7 +107,7 @@ class NodeRegistry {
 
     // Desired / observed reconciliation.
     bool set_desired(const std::string& node_id, DesiredState desired);
-    ObserveResult observe(const std::string& node_id, ObservedState observed);
+    ObserveResult observe(const std::string& node_id, const ObservedState& observed);
 
     // Node explicitly leaving the swarm (FT-2.3.1 "Выход").
     bool mark_left(const std::string& node_id);

@@ -11,8 +11,8 @@ backend-интерфейсы (`AgentBackend`, `ChatBackend`, `StateProvider`,
 
 Реализованный объём:
 
-- маршруты И-1 (§6.1): `POST /agent/v1/join`, `/heartbeat`, `/leave`;
-- маршруты И-2 (§6.2): `GET /api/v1/state`, `POST /api/v1/chat`,
+- маршруты агента — `POST /agent/v1/join`, `/heartbeat`, `/leave`;
+- маршруты клиентского API — `GET /api/v1/state`, `POST /api/v1/chat`,
   `POST /api/v1/chat/{request_id}/cancel`, `POST /api/v1/context/estimate`,
   `GET /api/v1/chat/{request_id}/events` (SSE);
 - адаптеры существующих модулей: `RegistryAgentBackend` поверх `NodeRegistry`,
@@ -23,7 +23,7 @@ backend-интерфейсы (`AgentBackend`, `ChatBackend`, `StateProvider`,
 - раздача статики UI с безопасным разрешением путей, MIME, кэш-заголовками и
   ограничением размера файла.
 
-Модуль `auth` не используется: токен И-1 фиктивный (`stub-token`), заголовок
+Модуль `auth` не используется: токен агента фиктивный (`stub-token`), заголовок
 `Authorization` разбирается как часть протокола, но не проверяется.
 
 ## Контракт
@@ -38,8 +38,8 @@ backend-интерфейсы (`AgentBackend`, `ChatBackend`, `StateProvider`,
 | `http/registry_backend.hpp` | `RegistryAgentBackend` и `RegistryStateProvider` поверх существующего `NodeRegistry`. |
 | `http/dispatcher_backend.hpp` | `DispatcherChatBackend` и `EngineContextEstimator` поверх `ChatDispatcher`/`EngineGateway`. |
 | `http/stubs.hpp` | Заглушки backend'ов (`StubAgentBackend`, `StubChatBackend`, `StubStateProvider`, `StubContextEstimator`) и `make_default_dependencies()`. |
-| `http/agent_protocol.hpp` | Разбор, валидация и сериализация сообщений И-1 (`join`/`heartbeat`/`leave`). |
-| `http/chat_protocol.hpp` | Общие JSON-ответы/ошибки и проверка `Content-Type` для И-2. |
+| `http/agent_protocol.hpp` | Разбор, валидация и сериализация сообщений агента (`join`/`heartbeat`/`leave`). |
+| `http/chat_protocol.hpp` | Общие JSON-ответы/ошибки и проверка `Content-Type` для клиентского API. |
 | `http/state_json.hpp` | Сериализация `StateSnapshot` в JSON `/api/v1/state`. |
 | `http/static_files.hpp` | `StaticFiles` (корень, безопасное разрешение путей, MIME) и `default_ui_options()`. |
 
@@ -100,7 +100,7 @@ int port() const;
 EventLoop::Dispatcher make_event_dispatcher(HttpDependencies dependencies);
 ```
 
-### Маршруты И-1
+### Маршруты агента
 
 Общие проверки: `Content-Type: application/json` (допускается параметр
 `charset`), иначе `415 protocol_error`; `X-Protocol-Version: 1`, иначе
@@ -121,7 +121,7 @@ Rate limiting (`net::RateLimiter`, ключ — `request.remote.host`):
   `Retry-After: 1`;
 - `heartbeat`: burst 20, refill 100 мс.
 
-### Маршруты И-2
+### Маршруты клиентского API
 
 | Method + Path | Успех | Ошибки/особенности |
 |---|---|---|
@@ -147,9 +147,10 @@ Rate limiting (`net::RateLimiter`, ключ — `request.remote.host`):
   `NodeRegistry::observe(node_id, observed)`; `Stale`/`VersionMismatch` → `200`
   с текущим состоянием, `UnknownNode` → `404 protocol_error`;
   `node_state` из `NodeRegistry::find`;
-- `leave` → локальное множество `pending_leave`; следующий heartbeat отдаёт
-  `desired.action = "leave_allowed"`; повторный вызов идемпотентен; повторный
+- После `leave` следующий пульс возвращает `desired.action = "leave_allowed"`.
+  Выход завершается по истечении срока последнего пульса. Повторный
   успешный `join` сбрасывает ожидающий выход.
+- При роспуске `disband` имеет приоритет над `leave_allowed`.
 
 Чего нет в `NodeRegistry` и что адаптер хранит локально: `token` (фиктивный),
 `engine`, `listen.rpc_port`, `caps.flags`, полный
@@ -158,11 +159,10 @@ Rate limiting (`net::RateLimiter`, ключ — `request.remote.host`):
 `last_error`. `swarm_id`/`node_id` отдаются в UUID-формате через локальную
 биекцию `внешний UUID ↔ внутренний id`; `swarm_id` фиксирован `kStubSwarmId`.
 
-В `create_command.cpp` создаётся `NodeRegistry`, `RegistryAgentBackend`,
-`RegistryStateProvider` (с адресом, обновляемым после `bind()`),
-`EventLoop{make_event_dispatcher(deps)}` и `HttpServer` с
-`default_ui_options()`. `ChatBackend`/`ContextEstimator` в `create_command`
-пока остаются заглушками до появления экземпляра `EngineGateway`/`ChatDispatcher`.
+В `create_command.cpp` HTTP и консоль используют общий `RegistryStateProvider`.
+Он получает адрес после `bind()`, число слоёв из профиля GGUF и данные
+очереди из `DispatcherChatBackend`. Если число слоёв неизвестно, поле
+`work_share_pct` равно `null`.
 
 ### Статика UI
 
@@ -194,7 +194,7 @@ Rate limiting (`net::RateLimiter`, ключ — `request.remote.host`):
 | Неверный `X-Protocol-Version` / `body.protocol_version` | 409 | `node_incompatible` |
 | Битый JSON, отсутствующие/неверные поля | 400 | `protocol_error` |
 | Неизвестный `node_id`/`swarm_id` в heartbeat/leave | 404 | `protocol_error` |
-| Превышен rate limit И-1 | 429 + `Retry-After: 1` | `protocol_error` |
+| Превышен лимит запросов агента | 429 + `Retry-After: 1` | `protocol_error` |
 | Отказы чата | 400/409/413/429 | `protocol_error`/`queue_full`/`page_busy`/`model_not_started`/`disbanded` |
 | Неизвестный запрос отмены/SSE | 404 | `protocol_error` |
 | SSE уже подключён/завершён | 409 | `protocol_error` |
@@ -240,7 +240,7 @@ Rate limiting (`net::RateLimiter`, ключ — `request.remote.host`):
   заголовки `HttpResponse`, счётчики событий, повторный bind;
 - `agent-protocol-test.cpp` — разбор/валидация join/heartbeat/leave,
   транспортные ошибки, сериализация;
-- `agent-routes-test.cpp` — сквозные И-1 через loopback, идемпотентность,
+- `agent-routes-test.cpp` — запросы агента через loopback, идемпотентность,
   ошибки, stale seq, rate limit join/heartbeat, leave-валидация, 405 на GET;
 - `registry-backend-test.cpp` — `RegistryAgentBackend` с реальным
   `NodeRegistry` и `RegistryStateProvider`;
@@ -270,7 +270,7 @@ python -B -m unittest discover -s tests/integration -v
 ```
 
 Контрактные сценарии `tests/integration/engine_emulator/CONTRACTS.md`
-проверяются HTTP-тестами маршрутов И-1/И-2 и SSE (fake engine/backend, включая
+проверяются HTTP-тестами маршрутов агента, клиентского API и SSE (fake engine/backend, включая
 сквозной поток `HTTP → ChatDispatcher → SseChatSink → SSE`): `202 → accepted →
 started → token… → done`, `too_long`/`queue_full`/`model_not_started`, отмена
 из очереди/активного, `reset attempt=2`/`insufficient_memory`/роспуск

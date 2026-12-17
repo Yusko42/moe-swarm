@@ -118,14 +118,14 @@ class MemoryScopeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, socket.socket() as listener:
             model = Path(directory) / LITERAL
             model.touch()
-            listener.bind(("127.0.0.1", 0))
-            listener.listen()
+            # create selects a LAN address when available. Reserve the port on every IPv4 interface.
+            listener.bind(("0.0.0.0", 0))
             port = str(listener.getsockname()[1])
             create = [SWARM, "create", "--model", str(model), "--port", port, "--memory", "2"]
             self.assert_unavailable(scope(create, memory=MEMORY))
             result = scope(create)
             self.assertNotEqual(result.returncode, 0)
-            self.assertIn(f"Порт {port} занят", result.stderr)
+            self.assertIn(f"Порт {port} занят. Укажите другой параметром --port", result.stderr)
             self.assertNotIn("cgroup_unavailable", result.stderr)
 
 

@@ -13,13 +13,14 @@
 ### Типы
 | Тип | Описание |
 |-----|----------|
-| `Event` | `std::variant<HttpAgentJoinRequest, HttpAgentHeartbeatRequest, HttpAgentLeaveRequest, HttpGetStateRequest, HttpChatSubmitRequest, HttpChatCancelRequest, HttpContextEstimateRequest, HttpChatEventsPrecheckRequest, HttpChatAttachRequest, HttpChatStreamDisconnected, TimerExpired, ProcessExited, ConsoleCommand, ShutdownRequested>`. Все альтернативы копируемы и перемещаемы; `std::visit` даёт исчерпывающий switch на этапе компиляции. |
+| `Event` | `std::variant<HttpAgentJoinRequest, HttpAgentHeartbeatRequest, HttpAgentLeaveRequest, HttpGetStateRequest, HttpChatSubmitRequest, HttpChatCancelRequest, HttpContextEstimateRequest, HttpChatEventsPrecheckRequest, HttpChatAttachRequest, HttpChatStreamDisconnected, TimerExpired, ProcessExited, ConsoleCommand, ShutdownRequested, LeaveTimeout>`. Все альтернативы копируемы и перемещаемы; `std::visit` даёт исчерпывающий switch на этапе компиляции. |
 | `HttpResponse` | `{int status; std::string content_type{"application/json"}; std::vector<std::pair<std::string, std::string>> headers; std::string body;}`. |
 | HTTP-события | `HttpAgentJoinRequest`, `HttpAgentHeartbeatRequest`, `HttpAgentLeaveRequest`, `HttpGetStateRequest`, `HttpChatSubmitRequest`, `HttpChatCancelRequest`, `HttpContextEstimateRequest`, `HttpChatEventsPrecheckRequest`, `HttpChatAttachRequest`, `HttpChatStreamDisconnected`. Поле `reply` — continuation, диспетчер вызывает её на io-потоке; она не должна блокировать. `HttpChatStreamDisconnected` ответа не имеет. |
 | `TimerExpired` | `{std::uint64_t timer_id;}`. |
 | `ProcessExited` | `{std::int64_t pid; int exit_code;}`. Заполняется watcher'ом процессов (вне модуля). |
 | `ConsoleCommand` | `{std::string line;}`. |
-| `ShutdownRequested` | Зарезервировано для graceful drain; сейчас не используется. |
+| `ShutdownRequested` | EOF консоли завершает цикл после обработки последних команд и начатого роспуска. |
+| `LeaveTimeout` | Проверка времени последнего пульса узла после разрешения выхода. |
 | `EventLoop` | Обёртка над `boost::asio::io_context`. `post` thread-safe, `run` — ровно один поток, `stop` thread-safe, `ioc()` — для регистрации async-операций (HTTP-акцептор, таймеры). |
 | `TimerService` | `asio::steady_timer` на `EventLoop::ioc()`. `schedule`/`cancel` — **только с io-потока** (обычно из диспетчера). |
 
@@ -64,4 +65,4 @@ bool cancel(std::uint64_t timer_id);         // true — таймер сущес
 - Не знает про HTTP-маршруты, JSON, `NodeRegistry` — это `Dispatcher` и `http/`.
 - Не управляет процессами (`SIGCHLD` → `ProcessExited` — отдельный watcher).
 - Не обрабатывает сигналы (`SIGINT`/`SIGTERM`) — это `main.cpp`, вызывает `loop.stop()`.
-- Не реализует SSE и клиентский HTTP — это задача #19309 (`src/net/`).
+- За SSE и клиентский HTTP отвечает модуль `swarm::net` (`src/net/`).

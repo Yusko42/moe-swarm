@@ -21,3 +21,9 @@ swarm_add_test(
     SOURCES autopilot-verify-test.cpp
     LIBS swarm::autopilot swarm::registry
 )
+
+swarm_add_test(
+    NAME autopilot-rebuild-test
+    SOURCES autopilot-rebuild-test.cpp
+    LIBS swarm::autopilot swarm::registry swarm::dispatcher swarm::loop
+)

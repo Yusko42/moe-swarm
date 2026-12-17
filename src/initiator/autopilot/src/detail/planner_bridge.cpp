@@ -78,8 +78,7 @@ PlannerInput build_planner_input(const std::vector<NodeRecord>& records) {
 
 engine::LaunchConfig build_launch_config(const std::filesystem::path& model_path, std::uint16_t port,
                                          const planner::Placement& placement, const NodeIdMap& ids,
-                                         const std::vector<NodeRecord>& records,
-                                         types::DeploymentId deployment_id) {
+                                         const std::vector<NodeRecord>& records, types::DeploymentId deployment_id) {
     engine::LaunchConfig config;
     config.model_path = model_path;
     config.port = port;
@@ -93,9 +92,8 @@ engine::LaunchConfig build_launch_config(const std::filesystem::path& model_path
         if (!node_id.has_value()) {
             continue;
         }
-        const auto it = std::ranges::find_if(records, [&](const NodeRecord& record) {
-            return record.node_id == *node_id;
-        });
+        const auto it =
+            std::ranges::find_if(records, [&](const NodeRecord& record) { return record.node_id == *node_id; });
         if (it == records.end()) {
             continue;
         }

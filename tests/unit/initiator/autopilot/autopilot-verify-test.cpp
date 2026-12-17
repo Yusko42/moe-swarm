@@ -15,9 +15,9 @@ class AutopilotVerifyTest : public ::testing::Test {
         registry_.register_initiator("a1", "initiator", MemoryBudget{8ULL * types::kGib, 16ULL * types::kGib},
                                      NodeCaps{8U, 20'000'000'000ULL});
         for (const auto& name : {std::string{"n2"}, std::string{"n3"}}) {
-            auto record = registry_.join(name, name, NodeRole::Neighbor,
-                                         MemoryBudget{8ULL * types::kGib, 16ULL * types::kGib},
-                                         NodeCaps{8U, 20'000'000'000ULL}, "10.0.0.2");
+            auto record =
+                registry_.join(name, name, NodeRole::Neighbor, MemoryBudget{8ULL * types::kGib, 16ULL * types::kGib},
+                               NodeCaps{8U, 20'000'000'000ULL}, "10.0.0.2");
             DesiredState desired;
             desired.deployment_id = kDeployment;
             desired.layers = LayerRange{0U, 15U};

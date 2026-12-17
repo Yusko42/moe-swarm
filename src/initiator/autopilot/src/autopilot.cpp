@@ -66,6 +66,8 @@ namespace {
     return std::nullopt;
 }
 
+enum class NodeEventKind : std::uint8_t { Joined, Left, Lost };
+
 }  // namespace
 
 // The state machine lives here; Autopilot is a thin facade. A detached
@@ -82,6 +84,8 @@ struct Autopilot::Impl : std::enable_shared_from_this<Autopilot::Impl> {
     // not retained (it holds the whole tokenizer vocabulary).
     std::optional<ModelProfile> model;
     std::optional<planner::PredictionProfile> prediction;
+    // S1 is measured once per swarm lifetime.
+    bool baseline_cached = false;
     detail::PlannerInput planner_input;
 
     // Set by ~Autopilot. The injected dependencies are not owned by us and may
@@ -94,6 +98,12 @@ struct Autopilot::Impl : std::enable_shared_from_this<Autopilot::Impl> {
     void start_deployment();
     void request_disband();
     void handle_timer(types::DeploymentId deployment_id);
+
+    void handle_node_event(NodeEventKind kind, std::string_view node_id);
+    void handle_node_event_during_deploying(NodeEventKind kind, std::string_view node_id);
+    void handle_node_event_during_ready(NodeEventKind kind, std::string_view node_id);
+    void start_rebuild();
+    [[nodiscard]] bool all_rpc_ready() const;
 
     void start_phase(types::DeployPhase phase);
     void advance_phase();
@@ -130,17 +140,11 @@ void Autopilot::on_start() { impl_->start_deployment(); }
 
 void Autopilot::on_disband() { impl_->request_disband(); }
 
-void Autopilot::on_node_joined(std::string_view /*node_id*/) {
-    // TODO(rebuild): schedule a rebuild when state == Ready.
-}
+void Autopilot::on_node_joined(std::string_view node_id) { impl_->handle_node_event(NodeEventKind::Joined, node_id); }
 
-void Autopilot::on_node_left(std::string_view /*node_id*/) {
-    // TODO(rebuild): schedule a rebuild when state == Ready.
-}
+void Autopilot::on_node_left(std::string_view node_id) { impl_->handle_node_event(NodeEventKind::Left, node_id); }
 
-void Autopilot::on_node_lost(std::string_view /*node_id*/) {
-    // TODO(rebuild): abort the current attempt or schedule a rebuild.
-}
+void Autopilot::on_node_lost(std::string_view node_id) { impl_->handle_node_event(NodeEventKind::Lost, node_id); }
 
 void Autopilot::on_timer(std::uint64_t /*timer_id*/, types::DeploymentId deployment_id) {
     impl_->handle_timer(deployment_id);
@@ -196,8 +200,12 @@ void Autopilot::Impl::start_deployment() {
         deps.dispatcher->set_model_status(status);
     }
 
-    notify("Начало развёртывания\n");
-    start_phase(types::DeployPhase::Baseline);
+    notify("Начало развёртывания");
+    if (baseline_cached) {
+        start_phase(types::DeployPhase::Measure);
+    } else {
+        start_phase(types::DeployPhase::Baseline);
+    }
 }
 
 void Autopilot::Impl::request_disband() {
@@ -235,6 +243,7 @@ void Autopilot::Impl::start_phase(types::DeployPhase phase) {
     switch (phase) {
         case types::DeployPhase::Baseline:
             // TODO(baseline): real S1 measurement, cached in the registry.
+            baseline_cached = true;
             current.baseline_done = true;
             advance_phase();
             break;
@@ -315,11 +324,10 @@ void Autopilot::Impl::run_plan_phase() {
 }
 
 void Autopilot::Impl::run_rpc_start_phase() {
-    if (deps.registry == nullptr || !current.placement.has_value()) {
+    if (deps.registry == nullptr || deps.loop == nullptr || !current.placement.has_value()) {
         abort_deployment(types::ErrorCode::ProtocolError, "Раскладка недоступна");
         return;
     }
-
     // DesiredState carries (deployment_id, layers); the registry contract has no
     // `action` field yet, so this pair is the RPC start command.
     const auto ranges = detail::planned_ranges(*current.placement, planner_input.ids, planner_input.initiator_node_id);
@@ -332,9 +340,41 @@ void Autopilot::Impl::run_rpc_start_phase() {
         desired.layers = item.range;
         deps.registry->set_desired(item.node_id, desired);
     }
-
-    // TODO(rpc_start): wait for observed.rpc_state == Running from heartbeats.
-    advance_phase();
+    // Poll until every planned neighbour reports Running with our deployment_id.
+    // The phase timer (15 s) provides the outer deadline.
+    const auto deployment_id = current.deployment_id;
+    boost::asio::co_spawn(
+        deps.loop->ioc(),
+        [weak = weak_from_this(), deployment_id]() -> boost::asio::awaitable<void> {
+            while (true) {
+                auto self = weak.lock();
+                if (!self || self->shutting_down) {
+                    co_return;
+                }
+                if (self->state != types::SwarmState::Deploying) {
+                    co_return;
+                }
+                if (self->current.deployment_id != deployment_id) {
+                    co_return;
+                }
+                if (self->current.phase != types::DeployPhase::RpcStart) {
+                    co_return;
+                }
+                if (self->all_rpc_ready()) {
+                    self->advance_phase();
+                    co_return;
+                }
+                boost::asio::steady_timer timer{self->deps.loop->ioc()};
+                timer.expires_after(std::chrono::milliseconds{250});
+                try {
+                    co_await timer.async_wait(boost::asio::use_awaitable);
+                } catch (const boost::system::system_error&) {
+                    // Timer cancelled or io_context stopped — exit the poll loop.
+                    co_return;
+                }
+            }
+        },
+        boost::asio::detached);
 }
 
 void Autopilot::Impl::run_loading_phase() {
@@ -487,6 +527,121 @@ void Autopilot::Impl::handle_engine_failed(types::DeploymentId deployment_id, en
     }
     abort_deployment(engine::to_error_code(error),
                      std::string("Движок не готов: ") + std::string(engine::to_string(error)));
+}
+
+// -----------------------------------------------------------------------------
+// Composition changes
+// -----------------------------------------------------------------------------
+
+void Autopilot::Impl::handle_node_event(NodeEventKind kind, std::string_view node_id) {
+    switch (state) {
+        case types::SwarmState::Idle:
+            // Node is added/removed in the registry; the model is not running.
+            // The next /start will use the current composition.
+            break;
+        case types::SwarmState::Deploying:
+            handle_node_event_during_deploying(kind, node_id);
+            break;
+        case types::SwarmState::Ready:
+            handle_node_event_during_ready(kind, node_id);
+            break;
+        case types::SwarmState::Disbanding:
+        case types::SwarmState::Failed:
+            break;
+    }
+}
+
+void Autopilot::Impl::handle_node_event_during_deploying(NodeEventKind kind, std::string_view node_id) {
+    if (kind == NodeEventKind::Lost) {
+        // FT-1 p.6.2: exclude the node, restart from measure.
+        // The lost node is already marked Lost in the registry, so
+        // build_planner_input will filter it out on the next attempt.
+        notify("Узел " + std::string(node_id) + " недоступен. Размещение начато заново");
+        start_rebuild();
+        return;
+    }
+    // Joined / Left during deployment: FT-4 p.5.3 says the change takes
+    // effect after the current deployment completes. In MVP we do not
+    // track deferred composition changes; the next /start or the next
+    // rebuild will pick up the current registry snapshot.
+    // TODO(rebuild-deferred): remember pending composition changes and
+    // trigger a rebuild right after complete_deployment.
+}
+
+void Autopilot::Impl::handle_node_event_during_ready(NodeEventKind kind, std::string_view node_id) {
+    notify("Узел " + std::string(node_id) + ": изменение состава, перестройка роя");
+    if (deps.dispatcher == nullptr) {
+        // No dispatcher wired: rebuild immediately.
+        start_rebuild();
+        return;
+    }
+    // FT-4 p.3.5 / FT-6: drain the active answer before rebuilding,
+    // except for a lost node where the backend is already dead.
+    const auto policy = (kind == NodeEventKind::Lost) ? dispatcher::RebuildPolicy::RestartActive
+                                                      : dispatcher::RebuildPolicy::DrainActive;
+    const auto notice = (kind == NodeEventKind::Lost) ? types::NoticeCode::NodeLost : types::NoticeCode::RebuildPending;
+
+    if (deps.registry != nullptr) {
+        deps.registry->set_model_state(types::ModelState::RebuildPending);
+    }
+    dispatcher::RebuildRequest request;
+    request.policy = policy;
+    request.notice = notice;
+    request.on_drained = [weak = weak_from_this()]() {
+        auto self = weak.lock();
+        if (!self || self->shutting_down) {
+            return;
+        }
+        self->start_rebuild();
+    };
+    deps.dispatcher->begin_rebuild(std::move(request));
+}
+
+void Autopilot::Impl::start_rebuild() {
+    // A rebuild is a fresh deployment with an incremented deployment_id.
+    // The old and new engine instances never coexist (§3.1).
+    cancel_phase_timer();
+    stop_engine();
+
+    next_deployment_id += 1;
+    current = DeployContext{};
+    current.deployment_id = next_deployment_id;
+
+    state = types::SwarmState::Deploying;
+    if (deps.registry != nullptr) {
+        deps.registry->set_model_state(types::ModelState::Placing);
+    }
+    if (deps.dispatcher != nullptr) {
+        dispatcher::ModelStatus status;
+        status.availability = dispatcher::ModelAvailability::Placing;
+        status.deployment_id = current.deployment_id;
+        deps.dispatcher->set_model_status(status);
+    }
+    // Baseline (S1) is never repeated (FT-1 p.4.1).
+    start_phase(types::DeployPhase::Measure);
+}
+
+bool Autopilot::Impl::all_rpc_ready() const {
+    if (deps.registry == nullptr || !current.placement.has_value()) {
+        return true;
+    }
+    const auto ranges = detail::planned_ranges(*current.placement, planner_input.ids, planner_input.initiator_node_id);
+    for (const auto& item : ranges) {
+        if (item.node_id == planner_input.initiator_node_id) {
+            continue;
+        }
+        auto record = deps.registry->find(item.node_id);
+        if (!record.has_value()) {
+            return false;
+        }
+        if (record->observed.rpc_state != types::RpcState::Running) {
+            return false;
+        }
+        if (record->observed.deployment_id != current.deployment_id) {
+            return false;
+        }
+    }
+    return true;
 }
 
 }  // namespace swarm::initiator::autopilot

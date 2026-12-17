@@ -143,15 +143,17 @@ TEST(PlannerPrediction, SeparatesTransportFromNormalizedComputeTimes) {
 
 TEST(PlannerPrediction, UsesLayerOrderAndOnlyParticipatingNeighbors) {
     const auto model = make_model(3);
-    auto idle = assigned_node(1);
-    idle.state = types::NodeState::Idle;
-    idle.mem_bw_Bps = 0;
+    // A lost node must not participate despite having enough memory. Idle is
+    // deliberately not used here: since v0.6 an idle node is placement-eligible.
+    auto unavailable = assigned_node(1);
+    unavailable.state = types::NodeState::Lost;
+    unavailable.mem_bw_Bps = 0;
     auto small = assigned_node(2);
     small.memory_limit_bytes = 1;
     auto last = assigned_node(3);
     last.rtt_us = 3000;
     const NodeSet nodes{.initiator_memory_limit_bytes = 4 * types::kGib,
-                        .rpc = {idle, assigned_node(4), small, last},
+                        .rpc = {unavailable, assigned_node(4), small, last},
                         .initiator_mem_bw_Bps = 400 * kMiB};
     Settings settings;
     settings.rpc_passes = 3;

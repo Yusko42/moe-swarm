@@ -30,7 +30,6 @@ add_subdirectory(autopilot)
 add_library(initiator STATIC
     create_options.cpp
     create_command.cpp
-    loop/timer_service.cpp
 )
 target_include_directories(initiator PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(initiator

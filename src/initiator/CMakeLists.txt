@@ -6,6 +6,7 @@ find_package(tl-expected CONFIG REQUIRED)
 
 add_subdirectory(dispatcher)
 add_subdirectory(engine)
+add_subdirectory(loop)
 
 add_library(swarm_registry STATIC
     registry/node_registry.cpp
@@ -36,7 +37,8 @@ target_link_libraries(initiator
         swarm::dispatcher
         swarm::registry
         swarm::http
-        swarm::autopilot 
+        swarm::autopilot
+        swarm::loop
         Boost::boost
         Threads::Threads
         tl::expected

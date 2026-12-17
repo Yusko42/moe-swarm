@@ -92,6 +92,10 @@ class Autopilot {
    private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
+
+    // Private helpers for state transitions
+    void start_phase(types::DeployPhase phase);
+    void abort_deployment(std::string_view reason);
 };
 
 }  // namespace autopilot

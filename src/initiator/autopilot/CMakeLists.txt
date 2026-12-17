@@ -1,5 +1,3 @@
-find_package(tl-expected CONFIG REQUIRED)
-
 add_library(swarm_autopilot STATIC
     src/autopilot.cpp
 )
@@ -18,9 +16,8 @@ target_link_libraries(swarm_autopilot
         swarm::dispatcher
         swarm::engine
         swarm::planner
-        tl::expected
     PRIVATE
-        swarm::net
+        swarm::loop
 )
 
 target_compile_features(swarm_autopilot PUBLIC cxx_std_20)

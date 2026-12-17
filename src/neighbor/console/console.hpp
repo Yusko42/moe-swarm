@@ -10,6 +10,8 @@
 
 #include "types/types.hpp"
 
+namespace swarm::neighbor {
+
 /** @brief Согласованный снимок данных агента для вывода в терминал. */
 struct NeighborConsoleStatus {
     std::string swarm_address;
@@ -86,3 +88,5 @@ class NeighborConsole {
     class Session;
     std::shared_ptr<Session> session_;
 };
+
+}  // namespace swarm::neighbor

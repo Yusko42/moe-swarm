@@ -7,24 +7,34 @@
 #include <boost/asio/io_context.hpp>
 #include <memory>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "types/types.hpp"
 
+namespace swarm::neighbor {
 namespace {
 
 class ConsoleActions final : public NeighborConsoleActions {
    public:
     [[nodiscard]] NeighborConsoleStatus status() const override { return snapshot_; }
-    void request_leave(bool force) override { leave_requests_.push_back(force); }
+    void request_leave(bool force) override {
+        leave_requests_.push_back(force);
+        if (std::exchange(fail_next_leave_, false)) {
+            throw std::runtime_error("ошибка выхода");
+        }
+    }
+    void fail_next_leave() { fail_next_leave_ = true; }
     NeighborConsoleStatus& snapshot() { return snapshot_; }
     [[nodiscard]] const std::vector<bool>& leave_requests() const { return leave_requests_; }
 
    private:
     NeighborConsoleStatus snapshot_;
     std::vector<bool> leave_requests_;
+    bool fail_next_leave_ = false;
 };
 
 class NeighborConsoleTest : public ::testing::Test {
@@ -131,4 +141,106 @@ TEST_F(NeighborConsoleTest, DestructionCancelsPendingReadWithoutRequestingExit) 
     EXPECT_TRUE(text().empty());
 }
 
+struct NoticeCase {
+    NeighborConsoleNotice notice;
+    swarm::types::ModelState model_state;
+    const char* expected;
+    bool terminal;
+};
+
+class NeighborConsoleNoticeTest : public NeighborConsoleTest, public ::testing::WithParamInterface<NoticeCase> {};
+
+TEST_P(NeighborConsoleNoticeTest, PrintsExactMessageAndStopsInputForTerminalEvents) {
+    const auto& scenario = GetParam();
+    actions().snapshot() = {.swarm_address = "192.168.1.10:1042",
+                            .model_state = scenario.model_state,
+                            .provided_bytes = 8 * swarm::types::kGib,
+                            .used_bytes = 5 * swarm::types::kGib,
+                            .active_answers = 1};
+    console().notify(scenario.notice);
+    EXPECT_EQ(text(), scenario.expected);
+    if (scenario.terminal) {
+        send("/leave\n");
+        console().notify(NeighborConsoleNotice::Connected);
+        EXPECT_EQ(text(), scenario.expected);
+        EXPECT_TRUE(actions().leave_requests().empty());
+    }
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    AgentNotices, NeighborConsoleNoticeTest,
+    ::testing::Values(NoticeCase{NeighborConsoleNotice::Connected, swarm::types::ModelState::NotStarted,
+                                 "Вы в рое 192.168.1.10:1042. Отдано 8.00 ГБ, занято 5.00 ГБ\n"
+                                 "Узел подключён. Ожидание запуска модели\n",
+                                 false},
+                      NoticeCase{NeighborConsoleNotice::Connected, swarm::types::ModelState::Ready,
+                                 "Вы в рое 192.168.1.10:1042. Отдано 8.00 ГБ, занято 5.00 ГБ\n", false},
+                      NoticeCase{NeighborConsoleNotice::ConnectionFailed, swarm::types::ModelState::NotStarted,
+                                 "Рой по адресу 192.168.1.10:1042 не отвечает. Проверьте адрес и сеть\n", true},
+                      NoticeCase{NeighborConsoleNotice::JoinWaitingForAnswers, swarm::types::ModelState::Answering,
+                                 "Узел будет включён в работу после текущих ответов\n", false},
+                      NoticeCase{NeighborConsoleNotice::JoinWaitingForPlacement, swarm::types::ModelState::Placing,
+                                 "Подключение завершится после размещения модели\n", false},
+                      NoticeCase{NeighborConsoleNotice::LeaveWaitingForAnswers, swarm::types::ModelState::Answering,
+                                 "Идут ответы пользователям: 1. Выход будет выполнен после них. "
+                                 "Чтобы выйти сразу, введите /leave ещё раз\n",
+                                 false},
+                      NoticeCase{NeighborConsoleNotice::LeaveWaitingForPlacement, swarm::types::ModelState::Placing,
+                                 "Идёт размещение модели. Выход будет выполнен после него\n", false},
+                      NoticeCase{NeighborConsoleNotice::Left, swarm::types::ModelState::Ready,
+                                 "Вы вышли из роя. Память освобождена: 8.00 ГБ\n", true},
+                      NoticeCase{NeighborConsoleNotice::Disbanded, swarm::types::ModelState::NotStarted,
+                                 "Рой расформирован Инициатором. Память освобождена\n", true},
+                      NoticeCase{NeighborConsoleNotice::ConnectionLost, swarm::types::ModelState::Ready,
+                                 "Связь с роем потеряна. Память освобождена\n", true}));
+
+TEST_F(NeighborConsoleTest, StatusWithoutMemoryMeasurementsPrintsNoData) {
+    actions().snapshot() = {.swarm_address = "192.168.1.10:1042",
+                            .state = swarm::types::NodeState::Idle,
+                            .provided_bytes = 8 * swarm::types::kGib};
+    send("/status\n");
+    EXPECT_EQ(text(),
+              "Адрес роя: 192.168.1.10:1042\n"
+              "Состояние: Подключен\n"
+              "Отдано: 8.00 ГБ\n"
+              "Занято: нет данных\n"
+              "Веса: нет данных\n"
+              "KV: нет данных\n"
+              "Буферы (оценка): нет данных\n");
+}
+
+TEST_F(NeighborConsoleTest, StatusDistinguishesZeroMemoryFromMissingMeasurements) {
+    actions().snapshot() = {.swarm_address = "192.168.1.10:1042",
+                            .state = swarm::types::NodeState::Idle,
+                            .provided_bytes = 8 * swarm::types::kGib,
+                            .used_bytes = 0,
+                            .weights_bytes = 0,
+                            .base_bytes = 0};
+    send("/status\n");
+    EXPECT_EQ(text(),
+              "Адрес роя: 192.168.1.10:1042\n"
+              "Состояние: Подключен\n"
+              "Отдано: 8.00 ГБ\n"
+              "Занято: 0.00 ГБ\n"
+              "Веса: 0.00 ГБ\n"
+              "KV: нет данных\n"
+              "Буферы (оценка): нет данных\n");
+}
+
+TEST_F(NeighborConsoleTest, FailedFirstLeaveDoesNotMakeNextRequestForced) {
+    actions().fail_next_leave();
+    send("/leave\n/leave\n/leave\n");
+    EXPECT_EQ(actions().leave_requests(), (std::vector<bool>{false, false, true}));
+    EXPECT_EQ(text(), "Не удалось выполнить команду: ошибка выхода\n");
+}
+
+TEST_F(NeighborConsoleTest, FailedForcedLeaveKeepsPreviouslyAcceptedLeaveRequest) {
+    send("/leave\n");
+    actions().fail_next_leave();
+    send("/leave\n/leave\n");
+    EXPECT_EQ(actions().leave_requests(), (std::vector<bool>{false, true, true}));
+    EXPECT_EQ(text(), "Не удалось выполнить команду: ошибка выхода\n");
+}
+
 }  // namespace
+}  // namespace swarm::neighbor

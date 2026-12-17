@@ -26,6 +26,8 @@
 
 #include "types/types.hpp"
 
+namespace swarm::neighbor {
+
 class NeighborConsole::Session final : public std::enable_shared_from_this<Session> {
    public:
     Session(boost::asio::io_context& context, NeighborConsoleActions& actions, std::ostream& output, int input_fd)
@@ -285,3 +287,5 @@ void NeighborConsole::start() { session_->start(); }
 void NeighborConsole::stop() { session_->stop(); }
 
 void NeighborConsole::notify(NeighborConsoleNotice notice) { session_->notify(notice); }
+
+}  // namespace swarm::neighbor

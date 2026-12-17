@@ -157,7 +157,9 @@ class AgentTest : public ::testing::Test {
                 }
                 if (disband_on_running_ && body.at("rpc").at("state") == "stopped") final_snapshot_seen_ = true;
                 if (change_version_ && pulses_.size() == 2) assignment_ = desired("noop");
-                if (change_version_ && pulses_.size() == 3) EXPECT_EQ(body.at("rpc").at("state"), "running");
+                if (change_version_ && pulses_.size() == 3) {
+                    EXPECT_EQ(body.at("rpc").at("state"), "running");
+                }
                 if (!heartbeat_hook_ && !change_version_ && !fail_pulses_ && !disband_on_running_ && !leave_received_) {
                     if (pulses_.size() == 2) assignment_ = desired("noop");
                     if (pulses_.size() == 3) assignment_ = desired("measure");

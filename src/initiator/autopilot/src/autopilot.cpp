@@ -2,6 +2,7 @@
 
 #include <utility>
 
+#include "console/messages.hpp"
 #include "dispatcher/chat_dispatcher.hpp"
 #include "engine/engine.hpp"
 #include "loop/event_loop.hpp"
@@ -28,14 +29,18 @@ Autopilot::~Autopilot() = default;
 void Autopilot::on_start() {
     // TODO: drive Idle -> Deploying, start baseline phase.
     if (impl_->deps.on_console_message) {
-        impl_->deps.on_console_message("Starting deployment sequence...\n");
+        impl_->deps.on_console_message(impl_->state == types::SwarmState::Ready ? console::messages::kAlreadyStarted
+                                                                                : console::messages::kBaseline);
     }
 }
 
 void Autopilot::on_disband() {
     // TODO: drive any state -> Disbanding.
     if (impl_->deps.on_console_message) {
-        impl_->deps.on_console_message("Disbanding swarm...\n");
+        impl_->deps.on_console_message(console::messages::kDisbanded);
+    }
+    if (impl_->deps.loop) {
+        impl_->deps.loop->stop();
     }
 }
 

@@ -42,6 +42,7 @@ target_link_libraries(initiator
         tl::expected
         nlohmann_json::nlohmann_json
     PRIVATE
+        swarm::console
         CLI11::CLI11
 )
 
@@ -52,3 +53,4 @@ endif()
 add_subdirectory(model_profile)
 add_subdirectory(planner)
 add_subdirectory(autopilot)
+add_subdirectory(console)

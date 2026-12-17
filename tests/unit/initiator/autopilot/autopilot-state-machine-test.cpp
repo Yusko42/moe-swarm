@@ -21,7 +21,11 @@ class AutopilotStateMachineTest : public ::testing::Test {
         config.engine_executable = "llama-server";
         config.engine_port = 8081;
 
-        loop_ = std::make_unique<EventLoop>([](const Event&) {});
+        loop_ = std::make_unique<EventLoop>([this](const Event& event) {
+            if (const auto* timer = std::get_if<TimerExpired>(&event); timer != nullptr && autopilot_ != nullptr) {
+                autopilot_->on_timer(timer->timer_id, timer->deployment_id);
+            }
+        });
         registry_ = std::make_unique<NodeRegistry>();
         timer_service_ = std::make_unique<TimerService>(*loop_);
 
@@ -97,29 +101,92 @@ TEST_F(AutopilotStateMachineTest, OnTimerWithStaleDeploymentIdIsIgnored) {
     EXPECT_EQ(autopilot_->deployment_id(), current_deployment_id);
 }
 
-TEST_F(AutopilotStateMachineTest, DeploymentIdRemainsMonotonicAcrossFailedStarts) {
+TEST_F(AutopilotStateMachineTest, DeploymentIdIsPreservedDuringDisband) {
     autopilot_->on_start();
-    const auto first_deployment_id = autopilot_->deployment_id();
+    const auto deployment_id = autopilot_->deployment_id();
+
     autopilot_->on_disband();
 
-    ASSERT_EQ(autopilot_->state(), types::SwarmState::Idle);
-    EXPECT_EQ(autopilot_->deployment_id(), first_deployment_id);
-    ASSERT_TRUE(autopilot_->last_error_code().has_value());
-
-    autopilot_->on_start();
-
-    EXPECT_GT(autopilot_->deployment_id(), first_deployment_id);
+    EXPECT_EQ(autopilot_->state(), types::SwarmState::Disbanding);
+    EXPECT_EQ(autopilot_->deployment_id(), deployment_id);
     EXPECT_FALSE(autopilot_->last_error_code().has_value());
 }
 
-TEST_F(AutopilotStateMachineTest, OnDisbandAbortsOngoingDeployment) {
+TEST_F(AutopilotStateMachineTest, DisbandPublishesCommandAndWaitsForNeighborResult) {
+    const auto neighbor = registry_->join("agent-neighbor", "neighbor", 8ULL * 1024 * 1024 * 1024, "127.0.0.1");
+    bool shutdown_called = false;
+    deps.on_shutdown = [&shutdown_called] { shutdown_called = true; };
+    autopilot_ = std::make_unique<Autopilot>(config, deps);
+
+    autopilot_->on_disband();
+
+    EXPECT_EQ(autopilot_->state(), types::SwarmState::Disbanding);
+    EXPECT_FALSE(shutdown_called);
+    const auto updated = registry_->find(neighbor.node_id);
+    ASSERT_TRUE(updated.has_value());
+    EXPECT_EQ(updated->desired.action, "disband");
+    EXPECT_GT(updated->desired.command_id, 0U);
+}
+
+TEST_F(AutopilotStateMachineTest, DisbandCompletesAfterSucceededCommandResult) {
+    const auto neighbor = registry_->join("agent-neighbor", "neighbor", 8ULL * 1024 * 1024 * 1024, "127.0.0.1");
+    bool shutdown_called = false;
+    deps.on_shutdown = [this, &shutdown_called] {
+        shutdown_called = true;
+        loop_->stop();
+    };
+    autopilot_ = std::make_unique<Autopilot>(config, deps);
+
+    autopilot_->on_disband();
+    const auto desired = registry_->find(neighbor.node_id);
+    ASSERT_TRUE(desired.has_value());
+    ASSERT_EQ(desired->desired.action, "disband");
+
+    ObservedState observed;
+    observed.seq = 1;
+    observed.command_results.push_back(CommandResult{
+        .command_id = desired->desired.command_id,
+        .status = CommandResultStatus::Succeeded,
+        .error = std::nullopt,
+    });
+    EXPECT_EQ(registry_->observe(neighbor.node_id, observed), ObserveResult::Ok);
+
+    loop_->run();
+    EXPECT_TRUE(shutdown_called);
+}
+
+TEST_F(AutopilotStateMachineTest, DisbandWithoutNeighborsShutsDownImmediately) {
+    bool shutdown_called = false;
+    deps.on_shutdown = [&shutdown_called] { shutdown_called = true; };
+    autopilot_ = std::make_unique<Autopilot>(config, deps);
+
+    autopilot_->on_disband();
+
+    EXPECT_EQ(autopilot_->state(), types::SwarmState::Disbanding);
+    EXPECT_TRUE(shutdown_called);
+}
+
+TEST_F(AutopilotStateMachineTest, DisbandDoesNotWaitForLostNeighbor) {
+    const auto neighbor = registry_->join("agent-lost", "lost-neighbor", 8ULL * 1024 * 1024 * 1024, "127.0.0.1");
+    ASSERT_TRUE(registry_->mark_lost(neighbor.node_id));
+    bool shutdown_called = false;
+    deps.on_shutdown = [&shutdown_called] { shutdown_called = true; };
+    autopilot_ = std::make_unique<Autopilot>(config, deps);
+
+    autopilot_->on_disband();
+
+    EXPECT_TRUE(shutdown_called);
+    EXPECT_EQ(registry_->find(neighbor.node_id)->desired.action, "measure");
+}
+
+TEST_F(AutopilotStateMachineTest, OnDisbandTransitionsDeployingToDisbanding) {
     autopilot_->on_start();
     EXPECT_EQ(autopilot_->state(), types::SwarmState::Deploying);
 
     const auto deployment_id = autopilot_->deployment_id();
     autopilot_->on_disband();
 
-    EXPECT_EQ(autopilot_->state(), types::SwarmState::Idle);
+    EXPECT_EQ(autopilot_->state(), types::SwarmState::Disbanding);
     EXPECT_EQ(autopilot_->deployment_id(), deployment_id);
 }
 

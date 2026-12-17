@@ -47,8 +47,8 @@ using types::RpcState;
 | `LayerRange` | `initiator` | `[first, end)`, `empty()` при `first >= end` |
 | `Measurements` | `initiator` | `rtt_us` (0 = не измерено), `bandwidth_bps` (0 = не измерено), `cpu_score` — §7.4. Реестр хранит, не измеряет |
 | `NodeCaps` | `initiator` | `cores`, `memory_bandwidth_bps` — §6.1 caps; для `planner` |
-| `DesiredState` | `initiator` | `deployment_id` + `layers` — что autopilot/planner хочет видеть на узле |
-| `ObservedState` | `initiator` | `deployment_id` + `rpc_state` + `rpc_port` + `seq` + `measurements` + `last_seen` — что узел репортит в heartbeat (§6.1). **Не содержит `layers`**: раскладка приходит отдельным `mark_verified()` от autopilot |
+| `DesiredState` | `initiator` | `deployment_id` + `layers` + `action` + `command_id` — желаемая раскладка и команда агенту |
+| `ObservedState` | `initiator` | `deployment_id` + `rpc_state` + `rpc_port` + `seq` + `measurements` + `command_results` + `last_seen` — что узел репортит в heartbeat (§6.1). **Не содержит `layers`**: раскладка приходит отдельным `mark_verified()` от autopilot |
 | `VerifiedLayers` | `initiator` | `deployment_id` + `range` — результат сверки autopilot'ом. Недействителен для другого `deployment_id` |
 | `BaseMeasurement` | `initiator` | `mode` + `prompt_tps` + `gen_tps` + `captured_at` |
 | `MemoryBudget` | `initiator` | `limit_bytes` + `available_bytes` — лимит `--memory` и `MemAvailable` при подключении |

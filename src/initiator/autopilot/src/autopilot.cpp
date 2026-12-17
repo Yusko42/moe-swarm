@@ -102,6 +102,10 @@ struct Autopilot::Impl : std::enable_shared_from_this<Autopilot::Impl> {
     bool rebuild_pending = false;
     bool composition_changed_during_deploying = false;
     std::vector<std::function<void()>> after_engine_stop;
+    std::uint64_t next_command_id = 0;
+    std::uint64_t disband_command_id = 0;
+    std::chrono::steady_clock::time_point disband_deadline{};
+    std::vector<std::string> disband_pending_nodes;
 
     // Set by ~Autopilot. The injected dependencies are not owned by us and may
     // already be destroyed while a coroutine still holds this state alive.
@@ -112,6 +116,10 @@ struct Autopilot::Impl : std::enable_shared_from_this<Autopilot::Impl> {
 
     void start_deployment();
     void request_disband();
+    void publish_disband();
+    void poll_disband();
+    void finish_disband();
+    void schedule_disband_poll();
     void handle_timer(std::uint64_t timer_id, types::DeploymentId deployment_id);
 
     void handle_node_event(NodeEventKind kind, std::string_view node_id);
@@ -202,6 +210,10 @@ void Autopilot::Impl::start_deployment() {
         notify("Модель уже запущена\n");
         return;
     }
+    if (state == types::SwarmState::Disbanding || state == types::SwarmState::Failed) {
+        notify("Рой уже завершается\n");
+        return;
+    }
     if (engine_stop_in_progress) {
         start_pending = true;
         return;
@@ -235,16 +247,152 @@ void Autopilot::Impl::start_deployment() {
 }
 
 void Autopilot::Impl::request_disband() {
-    // Full disband (desired: disband, 3 s confirmations, exit(0)) is a later
-    // commit. For now an in-flight deployment is aborted safely.
-    if (state == types::SwarmState::Deploying) {
-        abort_deployment(types::ErrorCode::Disbanded, "Запрошено расформирование");
+    if (state == types::SwarmState::Disbanding || state == types::SwarmState::Failed) {
+        return;
+    }
+
+    cancel_phase_timer();
+    start_pending = false;
+    rebuild_pending = false;
+    composition_changed_during_deploying = false;
+    state = types::SwarmState::Disbanding;
+    if (verify_generation) {
+        verify_generation->cancel();
+        verify_generation.reset();
+    }
+    if (baseline_generation) {
+        baseline_generation->cancel();
+        baseline_generation.reset();
+    }
+    if (deps.registry != nullptr) {
+        deps.registry->set_model_state(types::ModelState::NotStarted);
+    }
+    if (deps.dispatcher != nullptr) {
+        dispatcher::StopRequest request;
+        request.code = types::ErrorCode::Disbanded;
+        request.message = "Рой расформирован";
+        deps.dispatcher->stop_all(request);
+    }
+
+    stop_engine_then([self = shared_from_this()] { self->publish_disband(); });
+}
+
+void Autopilot::Impl::publish_disband() {
+    if (shutting_down || state != types::SwarmState::Disbanding) {
+        return;
+    }
+
+    disband_command_id = ++next_command_id;
+    disband_pending_nodes.clear();
+    if (deps.registry != nullptr) {
+        for (const auto& node : deps.registry->snapshot()) {
+            if (node.role != NodeRole::Neighbor) {
+                continue;
+            }
+            const auto now = std::chrono::steady_clock::now();
+            if (node.state == types::NodeState::Lost || node.state == types::NodeState::Left ||
+                deps.registry->is_stale(node.node_id, now, AvailabilityContext::Ready)) {
+                notify("Узел " + node.name + " недоступен, о роспуске не уведомлён\n");
+                continue;
+            }
+
+            DesiredState desired;
+            desired.deployment_id = current.deployment_id;
+            desired.action = "disband";
+            desired.command_id = disband_command_id;
+            if (deps.registry->set_desired(node.node_id, std::move(desired))) {
+                disband_pending_nodes.push_back(node.node_id);
+            }
+        }
+    }
+
+    disband_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds{3000};
+    notify("Ожидание подтверждений роспуска\n");
+    if (disband_pending_nodes.empty()) {
+        poll_disband();
+        return;
+    }
+    if (deps.timers == nullptr) {
+        disband_deadline = std::chrono::steady_clock::now();
+        poll_disband();
+        return;
+    }
+    schedule_disband_poll();
+}
+
+void Autopilot::Impl::schedule_disband_poll() {
+    cancel_phase_timer();
+    Event event = TimerExpired{0, current.deployment_id};
+    current.timer_id = deps.timers->schedule(std::chrono::milliseconds{100}, std::move(event));
+}
+
+void Autopilot::Impl::poll_disband() {
+    if (state != types::SwarmState::Disbanding || shutting_down) {
+        return;
+    }
+
+    auto pending = disband_pending_nodes.begin();
+    while (pending != disband_pending_nodes.end()) {
+        const auto node = deps.registry != nullptr ? deps.registry->find(*pending) : std::nullopt;
+        bool completed = false;
+        if (node.has_value()) {
+            const auto now = std::chrono::steady_clock::now();
+            if (node->state == types::NodeState::Lost || node->state == types::NodeState::Left ||
+                (deps.registry != nullptr && deps.registry->is_stale(*pending, now, AvailabilityContext::Ready))) {
+                notify("Узел " + node->name + " недоступен, о роспуске не уведомлён\n");
+                completed = true;
+            }
+            const auto result =
+                std::find_if(node->observed.command_results.begin(), node->observed.command_results.end(),
+                             [this](const CommandResult& item) { return item.command_id == disband_command_id; });
+            if (!completed && result != node->observed.command_results.end()) {
+                completed =
+                    result->status == CommandResultStatus::Succeeded || result->status == CommandResultStatus::Failed;
+                if (result->status == CommandResultStatus::Failed) {
+                    notify("Узел " + node->name + " сообщил об ошибке роспуска\n");
+                }
+            }
+        } else {
+            completed = true;
+        }
+        if (completed) {
+            pending = disband_pending_nodes.erase(pending);
+        } else {
+            ++pending;
+        }
+    }
+
+    if (disband_pending_nodes.empty()) {
+        finish_disband();
+        return;
+    }
+    if (std::chrono::steady_clock::now() >= disband_deadline) {
+        for (const auto& node_id : disband_pending_nodes) {
+            const auto node = deps.registry != nullptr ? deps.registry->find(node_id) : std::nullopt;
+            notify("Узел " + (node.has_value() ? node->name : node_id) + " не подтвердил роспуск\n");
+        }
+        finish_disband();
+        return;
+    }
+    schedule_disband_poll();
+}
+
+void Autopilot::Impl::finish_disband() {
+    cancel_phase_timer();
+    disband_pending_nodes.clear();
+    notify("Рой расформирован\n");
+    if (deps.on_shutdown) {
+        deps.on_shutdown();
     }
 }
 
 void Autopilot::Impl::handle_timer(std::uint64_t timer_id, types::DeploymentId deployment_id) {
     // Both identifiers fence callbacks from previous phases and deployments.
     if (deployment_id != current.deployment_id || timer_id == 0 || timer_id != current.timer_id) {
+        return;
+    }
+    if (state == types::SwarmState::Disbanding) {
+        poll_disband();
         return;
     }
     if (state != types::SwarmState::Deploying) {
@@ -358,7 +506,7 @@ void Autopilot::Impl::run_baseline_phase() {
                     locked->finish_baseline(deployment_id, result.predicted_tok_s);
                 }
             };
-            callbacks.on_error = [weak, deployment_id](dispatcher::GenerationFailure) {
+            callbacks.on_error = [weak, deployment_id](const dispatcher::GenerationFailure&) {
                 if (auto locked = weak.lock(); locked && !locked->shutting_down) {
                     locked->finish_baseline(deployment_id, std::nullopt);
                 }
@@ -693,7 +841,7 @@ void Autopilot::Impl::run_verify_phase() {
         self->current.actual_tok_s = result.predicted_tok_s;
         self->complete_deployment();
     };
-    callbacks.on_error = [weak = weak_from_this(), deployment_id](dispatcher::GenerationFailure failure) {
+    callbacks.on_error = [weak = weak_from_this(), deployment_id](const dispatcher::GenerationFailure& failure) {
         auto self = weak.lock();
         if (!self || self->shutting_down || self->state != types::SwarmState::Deploying ||
             self->current.deployment_id != deployment_id || self->current.phase != types::DeployPhase::Verify) {

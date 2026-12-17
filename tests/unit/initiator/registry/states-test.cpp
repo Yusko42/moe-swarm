@@ -103,6 +103,17 @@ TEST(DesiredState, DefaultIsMeasureWithNoDeploymentAndNoLayers) {
     EXPECT_EQ(state.action, "measure");
 }
 
+TEST(CommandResultStatus, ParsesAndSerializesAllStates) {
+    constexpr std::array statuses{CommandResultStatus::Accepted, CommandResultStatus::Running,
+                                  CommandResultStatus::Succeeded, CommandResultStatus::Failed};
+    for (const auto status : statuses) {
+        const auto parsed = parse_command_result_status(to_string(status));
+        ASSERT_TRUE(parsed.has_value());
+        EXPECT_EQ(*parsed, status);
+    }
+    EXPECT_FALSE(parse_command_result_status("unknown").has_value());
+}
+
 TEST(ObservedState, DefaultIsStoppedWithoutPort) {
     const ObservedState state;
     EXPECT_EQ(state.deployment_id, kNoDeployment);

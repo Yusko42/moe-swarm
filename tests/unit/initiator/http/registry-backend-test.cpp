@@ -38,6 +38,10 @@ namespace {
     request.rtt_us = 420;
     request.bandwidth_bps = 112000000ULL;
     request.cpu_score = 1.0;
+    request.command_results = {
+        CommandResult{.command_id = 9, .status = CommandResultStatus::Succeeded, .error = std::nullopt},
+        CommandResult{.command_id = 10, .status = CommandResultStatus::Failed, .error = "rpc_failed"},
+    };
     return request;
 }
 
@@ -100,6 +104,8 @@ TEST(RegistryAgentBackend, HeartbeatObservesAndDropsStaleSequence) {
     nodes = registry.snapshot();
     EXPECT_EQ(nodes.front().observed.seq, 1U);
     EXPECT_EQ(nodes.front().observed.rpc_state, RpcState::Running);
+    ASSERT_EQ(nodes.front().observed.command_results.size(), 2U);
+    EXPECT_EQ(nodes.front().observed.command_results.front().command_id, 9U);
 
     auto unknown = make_heartbeat(join, 2);
     unknown.node_id = "00000000-0000-4000-8000-000000000999";
@@ -148,9 +154,22 @@ TEST(RegistryAgentBackend, LeaveAllowsExitOnNextHeartbeat) {
     RegistryAgentBackend backend{registry};
     const auto join = backend.join(make_join_request());
 
-    const auto before = backend.heartbeat(make_heartbeat(join, 1));
+    auto initial_heartbeat = make_heartbeat(join, 1);
+    const auto before = backend.heartbeat(initial_heartbeat);
     ASSERT_TRUE(before.has_value());
     EXPECT_EQ(before->desired.action, "measure");
+    EXPECT_EQ(before->confirmed_command_ids, std::vector<std::uint64_t>({9, 10}));
+
+    const auto stale = backend.heartbeat(initial_heartbeat);
+    ASSERT_TRUE(stale.has_value());
+    EXPECT_TRUE(stale->confirmed_command_ids.empty());
+
+    const auto next = backend.heartbeat(make_heartbeat(join, 2));
+    ASSERT_TRUE(next.has_value());
+    EXPECT_TRUE(next->confirmed_command_ids.empty());
+    const auto retained = registry.snapshot().front().observed.command_results;
+    ASSERT_EQ(retained.size(), 2U);
+    EXPECT_EQ(retained.front().command_id, 9U);
 
     const auto leave = backend.leave(LeaveRequest{.swarm_id = join.swarm_id, .node_id = join.node_id});
     ASSERT_TRUE(leave.has_value());
@@ -169,10 +188,12 @@ TEST(RegistryAgentBackend, LeaveAllowsExitOnNextHeartbeat) {
     const auto node = registry.snapshot().front();
     auto desired = node.desired;
     desired.action = "disband";
+    desired.command_id = 42;
     ASSERT_TRUE(registry.set_desired(node.node_id, desired));
     const auto disband = backend.heartbeat(make_heartbeat(rejoined, 4));
     ASSERT_TRUE(disband.has_value());
     EXPECT_EQ(disband->desired.action, "disband");
+    EXPECT_EQ(disband->desired.command_id, 42U);
 
     const auto repeated = backend.leave(LeaveRequest{.swarm_id = join.swarm_id, .node_id = join.node_id});
     EXPECT_TRUE(repeated.has_value());

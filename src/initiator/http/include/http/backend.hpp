@@ -64,6 +64,7 @@ struct HeartbeatRequest {
     std::optional<double> cpu_score;
 
     std::optional<std::string> last_error;
+    std::vector<CommandResult> command_results;
 };
 
 struct LeaveRequest {
@@ -74,6 +75,7 @@ struct LeaveRequest {
 struct DesiredAction {
     std::string action = "noop";
     types::DeploymentId deployment_id = 0;
+    std::uint64_t command_id = 0;
     std::optional<types::Bytes> mem_limit_bytes;
     std::optional<std::uint32_t> rpc_mem_mib;
     std::optional<std::uint32_t> threads;
@@ -81,8 +83,8 @@ struct DesiredAction {
 
     DesiredAction() = default;
     // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
-    DesiredAction(std::string action_value, types::DeploymentId deployment)
-        : action(std::move(action_value)), deployment_id(deployment) {}
+    DesiredAction(std::string action_value, types::DeploymentId deployment, std::uint64_t command = 0)
+        : action(std::move(action_value)), deployment_id(deployment), command_id(command) {}
 };
 
 struct JoinReply {
@@ -98,6 +100,7 @@ struct HeartbeatReply {
     std::uint64_t server_ts_mono_ns = 0;
     std::string node_state{"idle"};
     DesiredAction desired;
+    std::vector<std::uint64_t> confirmed_command_ids;
     std::uint32_t next_heartbeat_ms = kDefaultHeartbeatMs;
     std::uint32_t loss_timeout_ms = kDefaultLossTimeoutMs;
 };

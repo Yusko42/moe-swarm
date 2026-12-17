@@ -67,6 +67,7 @@ class Autopilot {
     // Source of the actual placement for the verify phase (§4.6). The callback
     // must return every node in the placement; missing data fails verification.
     using PlacementProbe = std::function<std::optional<std::vector<ObservedLayers>>()>;
+    using ShutdownCallback = std::function<void()>;
 
     struct Dependencies {
         EventLoop* loop = nullptr;
@@ -76,6 +77,7 @@ class Autopilot {
         TimerService* timers = nullptr;
         ConsoleCallback on_console_message{};
         PlacementProbe placement_probe{};
+        ShutdownCallback on_shutdown{};
     };
 
     Autopilot(AutopilotConfig config, Dependencies deps);

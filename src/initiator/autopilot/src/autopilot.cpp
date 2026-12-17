@@ -1,7 +1,6 @@
 #include "autopilot/autopilot.hpp"
 
 #include <algorithm>
-
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/detached.hpp>
 #include <chrono>
@@ -590,7 +589,8 @@ void Autopilot::Impl::run_warmup_phase() {
 
     const auto deployment_id = current.deployment_id;
     boost::asio::co_spawn(
-        deps.loop->ioc(), [weak = weak_from_this(), deployment_id]() -> boost::asio::awaitable<void> {
+        deps.loop->ioc(),
+        [weak = weak_from_this(), deployment_id]() -> boost::asio::awaitable<void> {
             auto self = weak.lock();
             if (!self || self->shutting_down) {
                 co_return;
@@ -601,8 +601,7 @@ void Autopilot::Impl::run_warmup_phase() {
                 co_return;
             }
             if (!result.has_value()) {
-                self->abort_deployment(engine::to_error_code(result.error()),
-                                       "Не удалось прогреть граф модели");
+                self->abort_deployment(engine::to_error_code(result.error()), "Не удалось прогреть граф модели");
                 co_return;
             }
             if (result->output_tokens == 0) {
@@ -616,13 +615,11 @@ void Autopilot::Impl::run_warmup_phase() {
 
 void Autopilot::Impl::run_verify_phase() {
     if (deps.registry == nullptr || deps.engine == nullptr || !current.placement.has_value()) {
-        abort_deployment(types::ErrorCode::ProtocolError,
-                         "Раскладка или движок недоступны для проверки");
+        abort_deployment(types::ErrorCode::ProtocolError, "Раскладка или движок недоступны для проверки");
         return;
     }
     if (!deps.placement_probe) {
-        abort_deployment(types::ErrorCode::ProtocolError,
-                         "Источник фактической раскладки не подключён");
+        abort_deployment(types::ErrorCode::ProtocolError, "Источник фактической раскладки не подключён");
         return;
     }
 
@@ -635,8 +632,7 @@ void Autopilot::Impl::run_verify_phase() {
         return;
     }
     if (!probed.has_value() || probed->empty()) {
-        abort_deployment(types::ErrorCode::PlacementMismatch,
-                         "Фактическая раскладка не получена");
+        abort_deployment(types::ErrorCode::PlacementMismatch, "Фактическая раскладка не получена");
         return;
     }
 
@@ -691,8 +687,7 @@ void Autopilot::Impl::run_verify_phase() {
         }
         self->verify_generation.reset();
         if (result.output_tokens == 0 || result.predicted_tok_s <= 0.0) {
-            self->abort_deployment(types::ErrorCode::ProbeTimeout,
-                                   "Пробный запрос не вернул токены");
+            self->abort_deployment(types::ErrorCode::ProbeTimeout, "Пробный запрос не вернул токены");
             return;
         }
         self->current.actual_tok_s = result.predicted_tok_s;
@@ -705,14 +700,12 @@ void Autopilot::Impl::run_verify_phase() {
             return;
         }
         self->verify_generation.reset();
-        self->abort_deployment(failure.code,
-                               "Пробный запрос завершился ошибкой: " + failure.message);
+        self->abort_deployment(failure.code, "Пробный запрос завершился ошибкой: " + failure.message);
     };
 
     verify_generation = deps.engine->start_generation(request, std::move(callbacks));
     if (!verify_generation) {
-        abort_deployment(types::ErrorCode::ProbeTimeout,
-                         "Не удалось запустить пробный запрос");
+        abort_deployment(types::ErrorCode::ProbeTimeout, "Не удалось запустить пробный запрос");
     }
 }
 

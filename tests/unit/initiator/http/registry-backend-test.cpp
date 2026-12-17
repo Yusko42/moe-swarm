@@ -166,6 +166,14 @@ TEST(RegistryAgentBackend, LeaveAllowsExitOnNextHeartbeat) {
     ASSERT_TRUE(after_rejoin.has_value());
     EXPECT_EQ(after_rejoin->desired.action, "measure");
 
+    const auto node = registry.snapshot().front();
+    auto desired = node.desired;
+    desired.action = "disband";
+    ASSERT_TRUE(registry.set_desired(node.node_id, desired));
+    const auto disband = backend.heartbeat(make_heartbeat(rejoined, 4));
+    ASSERT_TRUE(disband.has_value());
+    EXPECT_EQ(disband->desired.action, "disband");
+
     const auto repeated = backend.leave(LeaveRequest{.swarm_id = join.swarm_id, .node_id = join.node_id});
     EXPECT_TRUE(repeated.has_value());
 

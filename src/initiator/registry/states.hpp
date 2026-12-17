@@ -153,6 +153,8 @@ struct NodeCaps {
 struct DesiredState {
     std::uint64_t deployment_id = kNoDeployment;
     std::optional<LayerRange> layers;
+    // Agent command requested by the initiator (e.g. measure, prepare, release, disband).
+    std::string action = "measure";
 };
 
 struct ObservedState {

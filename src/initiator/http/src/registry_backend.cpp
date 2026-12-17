@@ -74,7 +74,7 @@ JoinReply RegistryAgentBackend::join(const JoinRequest& request) {
     reply.token = std::string{kStubToken};
     reply.heartbeat_ms = kDefaultHeartbeatMs;
     reply.loss_timeout_ms = kDefaultLossTimeoutMs;
-    reply.desired = DesiredAction{"measure", record.desired.deployment_id};
+    reply.desired = DesiredAction{record.desired.action, record.desired.deployment_id};
     return reply;
 }
 
@@ -126,7 +126,7 @@ std::optional<HeartbeatReply> RegistryAgentBackend::heartbeat(const HeartbeatReq
     reply.server_ts_mono_ns = steady_now_ns();
     reply.node_state = std::string{types::to_string(updated->state)};
     const bool leaving = pending_leave_.find(internal_node_id) != pending_leave_.end();
-    reply.desired = DesiredAction{leaving ? "leave_allowed" : "measure", updated->desired.deployment_id};
+    reply.desired = DesiredAction{leaving ? "leave_allowed" : updated->desired.action, updated->desired.deployment_id};
     reply.next_heartbeat_ms = kDefaultHeartbeatMs;
     reply.loss_timeout_ms = kDefaultLossTimeoutMs;
     return reply;

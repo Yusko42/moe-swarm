@@ -53,8 +53,6 @@ types::SwarmState Autopilot::state() const noexcept { return impl_->state; }
 
 types::DeployPhase Autopilot::phase() const noexcept { return impl_->current.phase; }
 
-types::DeploymentId Autopilot::deployment_id() const noexcept {
-    return impl_->current.deployment_id;
-}
+types::DeploymentId Autopilot::deployment_id() const noexcept { return impl_->current.deployment_id; }
 
 }  // namespace swarm::initiator::autopilot

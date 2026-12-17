@@ -5,7 +5,7 @@
 #include <string>
 #include <string_view>
 
-// §6. Producers pass the formatted text to on_console_message.
+// Producers pass the formatted text to on_console_message.
 namespace swarm::initiator::console::messages {
 
 inline constexpr std::string_view kBaseline = "Замер скорости одного ПК";

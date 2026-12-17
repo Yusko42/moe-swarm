@@ -2,7 +2,7 @@
 
 Модуль `swarm::initiator::console` подключается к `swarm create` через
 цель CMake `swarm::console`. Публичный интерфейс находится в
-[`console.hpp`](console.hpp), тексты уведомлений §6 — в [`messages.hpp`](messages.hpp).
+[`console.hpp`](console.hpp), тексты уведомлений — в [`messages.hpp`](messages.hpp).
 
 ## Ввод и диспетчеризация
 
@@ -51,4 +51,4 @@ RTT, долю расчёта и состояние каждого узла. Пр
 После [сборки](../../../docs/build.md) выполните
 `ctest --test-dir build -R 'Console|RegistryAgentBackend' --output-on-failure`.
 Тесты охватывают ввод через канал, порядок событий, команды, снимки,
-строки §6 и повторную регистрацию узлов.
+тексты уведомлений и повторную регистрацию узлов.

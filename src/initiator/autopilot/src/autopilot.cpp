@@ -17,36 +17,43 @@ struct Autopilot::Impl {
     DeployContext current;
     types::DeploymentId next_deployment_id = 1;
 
-    Impl(AutopilotConfig cfg, Dependencies d) : config(std::move(cfg)), deps(d) {}
+    Impl(AutopilotConfig cfg, Dependencies d) : config(std::move(cfg)), deps(std::move(d)) {}
 };
 
 Autopilot::Autopilot(AutopilotConfig config, Dependencies deps)
-    : impl_(std::make_unique<Impl>(std::move(config), deps)) {}
+    : impl_(std::make_unique<Impl>(std::move(config), std::move(deps))) {}
 
 Autopilot::~Autopilot() = default;
 
 void Autopilot::on_start() {
     // TODO: drive Idle -> Deploying, start baseline phase.
+    if (impl_->deps.on_console_message) {
+        impl_->deps.on_console_message("Starting deployment sequence...\n");
+    }
 }
 
 void Autopilot::on_disband() {
     // TODO: drive any state -> Disbanding.
+    if (impl_->deps.on_console_message) {
+        impl_->deps.on_console_message("Disbanding swarm...\n");
+    }
 }
 
-void Autopilot::on_node_joined(const types::NodeId& /*node_id*/) {
+void Autopilot::on_node_joined(std::string_view /*node_id*/) {
     // TODO: schedule rebuild if state == Ready.
 }
 
-void Autopilot::on_node_left(const types::NodeId& /*node_id*/) {
+void Autopilot::on_node_left(std::string_view /*node_id*/) {
     // TODO: schedule rebuild if state == Ready.
 }
 
-void Autopilot::on_node_lost(const types::NodeId& /*node_id*/) {
+void Autopilot::on_node_lost(std::string_view /*node_id*/) {
     // TODO: abort current deployment or schedule rebuild.
 }
 
-void Autopilot::on_timer(std::uint64_t /*timer_id*/) {
+void Autopilot::on_timer(std::uint64_t /*timer_id*/, types::DeploymentId /*deployment_id*/) {
     // TODO: phase deadline expired -> fail deployment -> Idle.
+    // The deployment_id check ensures we ignore stale timers from previous attempts.
 }
 
 types::SwarmState Autopilot::state() const noexcept { return impl_->state; }

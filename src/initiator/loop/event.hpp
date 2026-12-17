@@ -8,6 +8,8 @@
 #include <variant>
 #include <vector>
 
+#include "types/types.hpp"
+
 namespace swarm::initiator {
 
 namespace dispatcher {
@@ -85,6 +87,7 @@ struct HttpChatStreamDisconnected {
 
 struct TimerExpired {
     std::uint64_t timer_id = 0;
+    types::DeploymentId deployment_id = 0;  // Added to allow autopilot to ignore stale timers after rebuild/cancel
 };
 
 struct ProcessExited {

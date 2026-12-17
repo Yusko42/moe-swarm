@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "model_profile.hpp"
+#include "planner/prediction.hpp"
 #include "types/types.hpp"
 
 namespace swarm::planner {
@@ -30,8 +31,8 @@ struct Placement {
     std::uint16_t main_gpu = 0;               // Index into rpc. Ignored for a CPU-only plan.
     types::Bytes initiator_budget_bytes = 0;  // Available for block and pinned weights after KV and reserves.
     types::Bytes pinned_bytes = 0;            // All nonblock tensors reserved on the initiator.
-    double predicted_tok_s = 0;               // v0 has no speed estimate.
-    std::vector<double> work_share;           // Empty in v0.
+    double predicted_tok_s = 0;               // Zero when the estimate is unavailable.
+    std::vector<double> work_share;           // Initiator, then rpc in device order. Empty without an estimate.
 
     friend bool operator==(const Placement&, const Placement&) = default;
 };
@@ -43,11 +44,13 @@ struct RpcNode {
     types::BandwidthBps bandwidth_Bps = 0;
     types::RttUs rtt_us = 0;
     std::uint32_t cpu_cores = 0;
+    types::BandwidthBps mem_bw_Bps = 0;
 };
 
 struct NodeSet {
     types::Bytes initiator_memory_limit_bytes = 0;
     std::vector<RpcNode> rpc;  // In engine device order. Only assigned neighbors are eligible.
+    types::BandwidthBps initiator_mem_bw_Bps = 0;
 };
 
 struct ComputeReserve {
@@ -66,6 +69,8 @@ struct Settings {
     std::uint32_t ubatch = 256;
     std::map<std::uint32_t, ComputeReserve> compute_by_ubatch{
         {128, {300 * kMiB, 150 * kMiB}}, {256, {450 * kMiB, 225 * kMiB}}, {512, {600 * kMiB, 300 * kMiB}}};
+    std::uint32_t rpc_passes = 2;
+    std::optional<PredictionProfile> prediction = std::nullopt;
 };
 
 struct PlanError {

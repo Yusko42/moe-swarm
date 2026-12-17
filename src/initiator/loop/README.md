@@ -13,9 +13,9 @@
 ### Типы
 | Тип | Описание |
 |-----|----------|
-| `Event` | `std::variant<HttpJoinRequest, HttpHeartbeatRequest, TimerExpired, ProcessExited, ConsoleCommand, ShutdownRequested>`. Все альтернативы копируемы и перемещаемы; `std::visit` даёт исчерпывающий switch на этапе компиляции. |
-| `HttpResponse` | `{int status; std::string content_type{"application/json"}; std::string body;}`. |
-| `HttpJoinRequest` / `HttpHeartbeatRequest` | `{std::string body; std::function<void(HttpResponse)> reply;}`. `reply` — continuation, диспетчер вызывает её на io-потоке; она не должна блокировать. |
+| `Event` | `std::variant<HttpAgentJoinRequest, HttpAgentHeartbeatRequest, HttpAgentLeaveRequest, HttpGetStateRequest, HttpChatSubmitRequest, HttpChatCancelRequest, HttpContextEstimateRequest, HttpChatEventsPrecheckRequest, HttpChatAttachRequest, HttpChatStreamDisconnected, TimerExpired, ProcessExited, ConsoleCommand, ShutdownRequested>`. Все альтернативы копируемы и перемещаемы; `std::visit` даёт исчерпывающий switch на этапе компиляции. |
+| `HttpResponse` | `{int status; std::string content_type{"application/json"}; std::vector<std::pair<std::string, std::string>> headers; std::string body;}`. |
+| HTTP-события | `HttpAgentJoinRequest`, `HttpAgentHeartbeatRequest`, `HttpAgentLeaveRequest`, `HttpGetStateRequest`, `HttpChatSubmitRequest`, `HttpChatCancelRequest`, `HttpContextEstimateRequest`, `HttpChatEventsPrecheckRequest`, `HttpChatAttachRequest`, `HttpChatStreamDisconnected`. Поле `reply` — continuation, диспетчер вызывает её на io-потоке; она не должна блокировать. `HttpChatStreamDisconnected` ответа не имеет. |
 | `TimerExpired` | `{std::uint64_t timer_id;}`. |
 | `ProcessExited` | `{std::int64_t pid; int exit_code;}`. Заполняется watcher'ом процессов (вне модуля). |
 | `ConsoleCommand` | `{std::string line;}`. |
@@ -53,7 +53,7 @@ bool cancel(std::uint64_t timer_id);         // true — таймер сущес
 ### Инварианты
 - **Один владелец состояния.** `NodeRegistry`, `Autopilot`, `Dispatcher` мутируются только в `Dispatcher`, только на io-потоке, вызвавшем `run()`.
 - **`EventLoop::run` — ровно один поток.** Второй `run()` — ошибка проектирования; `io_context` рассчитан на один поток, но `post()` можно звать из любого.
-- **`Event` не содержит указателей на изменяемое состояние.** Только значения и `std::function<void(HttpResponse)>`.
+- **`Event` не содержит указателей на изменяемое состояние.** Только значения, `std::shared_ptr` на sink в `HttpChatAttachRequest` и `std::function<void(HttpResponse)>`.
 - **Все дедлайны — на `steady_clock`.** `system_clock` — только для записи «человеческого» времени в журнал.
 - **`TimerExpired` срабатывает ровно один раз**, если не было `cancel`. После срабатывания или отмены запись удаляется.
 - **`stop()` идемпотентен.** Сбрасывает `work_guard` и делает `ioc.stop()`.

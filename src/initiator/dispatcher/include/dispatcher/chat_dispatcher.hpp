@@ -110,6 +110,7 @@ class ChatDispatcher {
     ChatDispatcher& operator=(ChatDispatcher&&) = delete;
 
     [[nodiscard]] SubmitResult submit(ChatRequest request);
+    [[nodiscard]] AttachStatus attach_status(types::RequestId id) const;
     [[nodiscard]] AttachStatus attach(types::RequestId id, std::shared_ptr<ChatEventSink> sink,
                                       std::uint64_t attach_epoch);
     [[nodiscard]] CancelStatus cancel(types::RequestId id);

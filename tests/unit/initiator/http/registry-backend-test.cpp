@@ -1,0 +1,179 @@
+#include <gtest/gtest.h>
+
+#include <cstdint>
+#include <optional>
+#include <string>
+
+#include "http/registry_backend.hpp"
+#include "registry/node_registry.hpp"
+#include "types/types.hpp"
+
+namespace swarm::initiator::http {
+namespace {
+
+[[nodiscard]] JoinRequest make_join_request() {
+    JoinRequest request;
+    request.node_hw_id = std::string(64, 'b');
+    request.hostname = "neighbor-1";
+    request.engine = EngineInfo{.commit = "abc", .binary_sha256 = "def", .ggml_rpc_version = 3};
+    request.ram_bytes = 8589934592ULL;
+    request.mem_available_bytes = 12884901888ULL;
+    request.cores = 8;
+    request.flags = {"avx2"};
+    request.mem_bw_Bps = 21000000000ULL;
+    request.listen_iface = "192.168.1.51";
+    request.rpc_port = 50052;
+    return request;
+}
+
+[[nodiscard]] HeartbeatRequest make_heartbeat(const JoinReply& join, std::uint64_t seq) {
+    HeartbeatRequest request;
+    request.swarm_id = join.swarm_id;
+    request.node_id = join.node_id;
+    request.seq = seq;
+    request.ts_mono_ns = 123456789ULL;
+    request.rpc_state = RpcState::Running;
+    request.deployment_id = 7;
+    request.rpc_port = 50052;
+    request.rtt_us = 420;
+    request.bandwidth_bps = 112000000ULL;
+    request.cpu_score = 1.0;
+    return request;
+}
+
+TEST(RegistryAgentBackend, JoinUsesExistingNodeRegistry) {
+    NodeRegistry registry;
+    RegistryAgentBackend backend{registry};
+
+    const auto request = make_join_request();
+    const auto reply = backend.join(request);
+    EXPECT_EQ(reply.swarm_id, std::string{kStubSwarmId});
+    EXPECT_EQ(reply.token, std::string{kStubToken});
+    EXPECT_FALSE(reply.node_id.empty());
+    EXPECT_EQ(reply.heartbeat_ms, kDefaultHeartbeatMs);
+    EXPECT_EQ(reply.loss_timeout_ms, kDefaultLossTimeoutMs);
+    EXPECT_EQ(reply.desired.action, "measure");
+    EXPECT_EQ(reply.desired.deployment_id, 0);
+
+    const auto nodes = registry.snapshot();
+    ASSERT_EQ(nodes.size(), 1U);
+    const auto& node = nodes.front();
+    EXPECT_EQ(node.name, "neighbor-1");
+    EXPECT_EQ(node.role, NodeRole::Neighbor);
+    EXPECT_EQ(node.memory_limit_bytes, request.ram_bytes);
+    EXPECT_EQ(node.memory_available_bytes, request.mem_available_bytes);
+    EXPECT_EQ(node.caps.cores, 8U);
+    EXPECT_EQ(node.caps.memory_bandwidth_bps, request.mem_bw_Bps);
+    EXPECT_EQ(node.rpc_host, "192.168.1.51");
+
+    const auto duplicate = backend.join(request);
+    EXPECT_EQ(duplicate.node_id, reply.node_id);
+    EXPECT_EQ(registry.snapshot().size(), 1U);
+}
+
+TEST(RegistryAgentBackend, HeartbeatObservesAndDropsStaleSequence) {
+    NodeRegistry registry;
+    RegistryAgentBackend backend{registry};
+    const auto join = backend.join(make_join_request());
+
+    const auto result = backend.heartbeat(make_heartbeat(join, 1));
+    ASSERT_TRUE(result.has_value());
+    EXPECT_EQ(result->node_state, "idle");
+    EXPECT_EQ(result->desired.action, "measure");
+    EXPECT_EQ(result->next_heartbeat_ms, kDefaultHeartbeatMs);
+    EXPECT_GT(result->server_ts_mono_ns, 0U);
+
+    auto nodes = registry.snapshot();
+    ASSERT_EQ(nodes.size(), 1U);
+    EXPECT_EQ(nodes.front().observed.seq, 1U);
+    EXPECT_EQ(nodes.front().observed.rpc_state, RpcState::Running);
+    EXPECT_EQ(nodes.front().observed.deployment_id, 7U);
+    EXPECT_EQ(nodes.front().observed.rpc_port, 50052U);
+    EXPECT_EQ(nodes.front().observed.measurements.rtt_us, 420U);
+    EXPECT_EQ(nodes.front().observed.measurements.bandwidth_bps, 112000000ULL);
+    EXPECT_DOUBLE_EQ(nodes.front().observed.measurements.cpu_score, 1.0);
+
+    auto stale = make_heartbeat(join, 1);
+    stale.rpc_state = RpcState::Failed;
+    const auto stale_result = backend.heartbeat(stale);
+    ASSERT_TRUE(stale_result.has_value());
+    nodes = registry.snapshot();
+    EXPECT_EQ(nodes.front().observed.seq, 1U);
+    EXPECT_EQ(nodes.front().observed.rpc_state, RpcState::Running);
+
+    auto unknown = make_heartbeat(join, 2);
+    unknown.node_id = "00000000-0000-4000-8000-000000000999";
+    EXPECT_FALSE(backend.heartbeat(unknown).has_value());
+
+    auto wrong_swarm = make_heartbeat(join, 2);
+    wrong_swarm.swarm_id = "00000000-0000-4000-8000-000000000999";
+    EXPECT_FALSE(backend.heartbeat(wrong_swarm).has_value());
+}
+
+TEST(RegistryStateProvider, BuildsSnapshotFromRegistryAndAddress) {
+    NodeRegistry registry;
+    RegistryAgentBackend agent{registry};
+    const auto join = agent.join(make_join_request());
+    EXPECT_FALSE(join.node_id.empty());
+    registry.set_model_state(ModelState::Ready);
+    const auto nodes = registry.snapshot();
+    ASSERT_EQ(nodes.size(), 1U);
+    const auto& internal_node_id = nodes.front().node_id;
+    ASSERT_TRUE(registry.mark_verified(internal_node_id, 1, LayerRange{.first = 0, .end = 2}));
+
+    RegistryStateProvider provider{registry, [] { return std::string{"192.168.1.10:1042"}; }};
+    const auto snapshot = provider.snapshot();
+    EXPECT_EQ(snapshot.state, "ready");
+    EXPECT_EQ(snapshot.model_state, "ready");
+    EXPECT_FALSE(snapshot.rebuild_pending);
+    EXPECT_EQ(snapshot.address, "192.168.1.10:1042");
+    ASSERT_EQ(snapshot.nodes.size(), 1U);
+    const auto& node = snapshot.nodes.front();
+    EXPECT_EQ(node.name, "neighbor-1");
+    EXPECT_EQ(node.role, "neighbor");
+    EXPECT_DOUBLE_EQ(node.memory_gb, 8.0);
+    EXPECT_EQ(node.layers, std::vector<std::uint16_t>({0, 1}));
+    EXPECT_TRUE(node.rtt_ms.has_value() == false);
+    ASSERT_TRUE(node.work_share_pct.has_value());
+    EXPECT_NEAR(*node.work_share_pct, 100.0 * 2.0 / 48.0, 0.001);
+
+    registry.set_model_state(ModelState::RebuildPending);
+    const auto rebuilding = provider.snapshot();
+    EXPECT_EQ(rebuilding.model_state, "rebuild_pending");
+    EXPECT_TRUE(rebuilding.rebuild_pending);
+}
+
+TEST(RegistryAgentBackend, LeaveAllowsExitOnNextHeartbeat) {
+    NodeRegistry registry;
+    RegistryAgentBackend backend{registry};
+    const auto join = backend.join(make_join_request());
+
+    const auto before = backend.heartbeat(make_heartbeat(join, 1));
+    ASSERT_TRUE(before.has_value());
+    EXPECT_EQ(before->desired.action, "measure");
+
+    const auto leave = backend.leave(LeaveRequest{.swarm_id = join.swarm_id, .node_id = join.node_id});
+    ASSERT_TRUE(leave.has_value());
+    EXPECT_TRUE(leave->requested);
+
+    const auto after = backend.heartbeat(make_heartbeat(join, 2));
+    ASSERT_TRUE(after.has_value());
+    EXPECT_EQ(after->desired.action, "leave_allowed");
+
+    const auto rejoined = backend.join(make_join_request());
+    EXPECT_EQ(rejoined.node_id, join.node_id);
+    const auto after_rejoin = backend.heartbeat(make_heartbeat(rejoined, 3));
+    ASSERT_TRUE(after_rejoin.has_value());
+    EXPECT_EQ(after_rejoin->desired.action, "measure");
+
+    const auto repeated = backend.leave(LeaveRequest{.swarm_id = join.swarm_id, .node_id = join.node_id});
+    EXPECT_TRUE(repeated.has_value());
+
+    EXPECT_FALSE(
+        backend.leave(LeaveRequest{.swarm_id = join.swarm_id, .node_id = "00000000-0000-4000-8000-000000000999"})
+            .has_value());
+}
+
+}  // namespace
+
+}  // namespace swarm::initiator::http

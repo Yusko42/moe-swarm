@@ -7,12 +7,25 @@ find_package(tl-expected CONFIG REQUIRED)
 add_subdirectory(dispatcher)
 add_subdirectory(engine)
 
+add_library(swarm_registry STATIC
+    registry/node_registry.cpp
+    heartbeat_parser.cpp
+)
+add_library(swarm::registry ALIAS swarm_registry)
+target_include_directories(swarm_registry PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(swarm_registry
+    PUBLIC
+        swarm::types
+        swarm::net
+        tl::expected
+        nlohmann_json::nlohmann_json
+)
+
+add_subdirectory(http)
+
 add_library(initiator STATIC
     create_options.cpp
     create_command.cpp
-    heartbeat_parser.cpp
-    registry/node_registry.cpp
-    http/http_server.cpp
     loop/timer_service.cpp
 )
 target_include_directories(initiator PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
@@ -21,6 +34,9 @@ target_link_libraries(initiator
         swarm::types
         swarm::net
         swarm::dispatcher
+        swarm::registry
+        swarm::http
+        swarm::autopilot 
         Boost::boost
         Threads::Threads
         tl::expected
@@ -35,3 +51,4 @@ endif()
 
 add_subdirectory(model_profile)
 add_subdirectory(planner)
+add_subdirectory(autopilot)

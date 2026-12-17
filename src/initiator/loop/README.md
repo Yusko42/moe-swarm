@@ -65,4 +65,4 @@ bool cancel(std::uint64_t timer_id);         // true — таймер сущес
 - Не знает про HTTP-маршруты, JSON, `NodeRegistry` — это `Dispatcher` и `http/`.
 - Не управляет процессами (`SIGCHLD` → `ProcessExited` — отдельный watcher).
 - Не обрабатывает сигналы (`SIGINT`/`SIGTERM`) — это `main.cpp`, вызывает `loop.stop()`.
-- Не реализует SSE и клиентский HTTP — это задача #19309 (`src/net/`).
+- За SSE и клиентский HTTP отвечает модуль `swarm::net` (`src/net/`).

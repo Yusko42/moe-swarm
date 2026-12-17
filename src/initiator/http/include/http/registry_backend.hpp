@@ -16,7 +16,7 @@ struct NodeRecord;
 
 namespace swarm::initiator::http {
 
-// Adapts the existing NodeRegistry API to the agent protocol (§6.1) without
+// Adapts the existing NodeRegistry API to the agent protocol without
 // modifying the registry. Fields that the registry does not store (token,
 // engine/listen details, full desired action, leave handshake) are kept as
 // local protocol stubs for now.

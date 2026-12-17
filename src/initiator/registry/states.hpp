@@ -38,8 +38,7 @@ enum class NodeRole : std::uint8_t {
     return std::nullopt;
 }
 
-// OperationPhase of a network operation with a node, for adaptive timeouts.
-// Not deploy_phase of §5.1 (autopilot).
+// Network operations use separate timeouts from autopilot deployment phases.
 enum class OperationPhase : std::uint8_t {
     Join,
     Heartbeat,
@@ -125,9 +124,7 @@ struct LayerRange {
 inline constexpr std::uint64_t kNoDeployment = 0;
 
 // Placement verification result recorded after model load (autopilot).
-// Bound to a deployment_id: a verification from one deployment is not valid
-// for another (§5.1: verification runs on every attempt, deployment_id is
-// incremented each time).
+// Each attempt increments deployment_id and requires a fresh verification.
 struct VerifiedLayers {
     std::uint64_t deployment_id = kNoDeployment;
     LayerRange range;
@@ -135,16 +132,15 @@ struct VerifiedLayers {
     friend constexpr bool operator==(const VerifiedLayers&, const VerifiedLayers&) = default;
 };
 
-// Agent-reported measurements (architecture §7.4). Zero means "not measured".
-// The "work share" column of FT-2.3 is derived from verified_layers via
-// NodeRegistry::work_share(), not stored here.
+// Agent-reported measurements. Zero means "not measured".
+// NodeRegistry::work_share() derives the work share from verified_layers.
 struct Measurements {
     std::uint32_t rtt_us = 0;
     std::uint64_t bandwidth_bps = 0;
     double cpu_score = 0.0;
 };
 
-// Static, reported at registration (§6.1 caps).
+// Static capabilities reported in the caps field at registration.
 struct NodeCaps {
     unsigned int cores = 0;
     std::uint64_t memory_bandwidth_bps = 0;

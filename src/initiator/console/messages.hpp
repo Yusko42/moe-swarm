@@ -9,6 +9,12 @@
 namespace swarm::initiator::console::messages {
 
 inline constexpr std::string_view kBaseline = "Замер скорости одного ПК";
+inline constexpr std::string_view kHelp =
+    "Доступные команды:\n"
+    "/start — запустить модель\n"
+    "/status — показать состояние роя\n"
+    "/disband — расформировать рой\n"
+    "/help — показать эту справку";
 inline constexpr std::string_view kMmap = "Режим одного ПК: RAM + SSD (mmap)";
 inline constexpr std::string_view kAlreadyStarted = "Модель уже запущена";
 inline constexpr std::string_view kDisbanded = "Рой расформирован";

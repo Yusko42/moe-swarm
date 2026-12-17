@@ -17,11 +17,13 @@
 #include <sstream>
 #endif
 
+#include <CLI/CLI.hpp>
 #include <cstdlib>
 #include <iostream>
 #include <limits>
 #include <memory>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 #include "process/memory_scope.hpp"
@@ -114,7 +116,21 @@ std::uint64_t available_ram_bytes() {
 }
 
 #endif
+int run_join_runtime(const JoinOptions& options) {
+    // Placeholder until neighbor/agent implements the node lifecycle.
+    std::cout << "Адрес роя: " << options.ip << ':' << options.port << '\n';
+    std::cout << "Память: " << options.memory_gib << " ГБ\n";
+    return EXIT_SUCCESS;
+}
+
 }  // namespace
+
+CLI::App& add_join_command(CLI::App& app, JoinCliArguments& args) {
+    auto& join = *app.add_subcommand("join", "Join a swarm");
+    join.add_option("address", args.address, "Swarm address (IPv4:port)");
+    join.add_option("--memory", args.memory, "Available memory to share (GiB)");
+    return join;
+}
 
 int run_join(const JoinArguments& args) {
     const auto interfaces = local_ipv4_interfaces();
@@ -126,8 +142,6 @@ int run_join(const JoinArguments& args) {
 
     const auto& options = std::get<JoinOptions>(result);
     process::ensure_memory_scope(options.memory_gib * types::kGib);
-    std::cout << "Адрес роя: " << options.ip << ':' << options.port << '\n';
-    std::cout << "Память: " << options.memory_gib << " ГБ\n";
-    return EXIT_SUCCESS;
+    return run_join_runtime(options);
 }
 }  // namespace swarm::neighbor

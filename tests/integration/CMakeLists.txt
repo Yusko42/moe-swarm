@@ -1,3 +1,12 @@
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+    add_test(
+        NAME swarm-cli-test
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/cli-test.py" "$<TARGET_FILE:swarm>"
+    )
+    set_tests_properties(swarm-cli-test PROPERTIES TIMEOUT 30)
+endif()
+
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     find_package(Threads REQUIRED)
     swarm_add_test(

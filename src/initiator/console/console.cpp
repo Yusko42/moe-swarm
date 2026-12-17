@@ -112,6 +112,8 @@ void handle_command(const ConsoleCommand& command, autopilot::Autopilot& pilot, 
         pilot.on_disband();
     } else if (command.line == "/status") {
         print_status(out, state.snapshot(), pilot.deployment_id());
+    } else if (command.line == "/help") {
+        write_message(out, messages::kHelp);
     } else {
         write_message(out, "Неизвестная команда: " + command.line);
     }

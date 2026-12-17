@@ -44,7 +44,8 @@ namespace {
 
 }  // namespace
 
-RegistryAgentBackend::RegistryAgentBackend(NodeRegistry& registry) : registry_(registry) {}
+RegistryAgentBackend::RegistryAgentBackend(NodeRegistry& registry, NodeCallback on_join, NodeCallback on_leave)
+    : registry_(registry), on_join_(std::move(on_join)), on_leave_(std::move(on_leave)) {}
 
 std::string RegistryAgentBackend::external_node_id(const std::string& internal_node_id) {
     if (const auto it = internal_to_external_.find(internal_node_id); it != internal_to_external_.end()) {
@@ -66,7 +67,11 @@ JoinReply RegistryAgentBackend::join(const JoinRequest& request) {
         NodeCaps{.cores = static_cast<unsigned int>(request.cores), .memory_bandwidth_bps = request.mem_bw_Bps},
         request.listen_iface);
 
+    const bool rejoining = has_left(record.node_id);
     pending_leave_.erase(record.node_id);
+    if (on_join_ && (rejoining || !internal_to_external_.contains(record.node_id))) {
+        on_join_(record);
+    }
 
     JoinReply reply;
     reply.swarm_id = swarm_id_;
@@ -125,7 +130,14 @@ std::optional<HeartbeatReply> RegistryAgentBackend::heartbeat(const HeartbeatReq
     HeartbeatReply reply;
     reply.server_ts_mono_ns = steady_now_ns();
     reply.node_state = std::string{types::to_string(updated->state)};
-    const bool leaving = pending_leave_.find(internal_node_id) != pending_leave_.end();
+    const auto leave = pending_leave_.find(internal_node_id);
+    const bool leaving = leave != pending_leave_.end();
+    if (leaving && leave->second == LeaveState::Requested) {
+        leave->second = LeaveState::Allowed;
+        if (on_leave_) {
+            on_leave_(*updated);
+        }
+    }
     reply.desired = DesiredAction{leaving ? "leave_allowed" : "measure", updated->desired.deployment_id};
     reply.next_heartbeat_ms = kDefaultHeartbeatMs;
     reply.loss_timeout_ms = kDefaultLossTimeoutMs;
@@ -144,12 +156,18 @@ std::optional<LeaveReply> RegistryAgentBackend::leave(const LeaveRequest& reques
     if (!registry_.find(internal_node_id).has_value()) {
         return std::nullopt;
     }
-    pending_leave_.insert(internal_node_id);
+    pending_leave_.try_emplace(internal_node_id, LeaveState::Requested);
     return LeaveReply{.requested = true};
 }
 
-RegistryStateProvider::RegistryStateProvider(NodeRegistry& registry, AddressFn address, ChatBackend* chat)
-    : registry_(registry), address_(std::move(address)), chat_(chat) {}
+bool RegistryAgentBackend::has_left(const std::string& internal_node_id) const {
+    const auto leave = pending_leave_.find(internal_node_id);
+    return leave != pending_leave_.end() && leave->second == LeaveState::Allowed;
+}
+
+RegistryStateProvider::RegistryStateProvider(NodeRegistry& registry, AddressFn address, ChatBackend* chat,
+                                             const RegistryAgentBackend* agent)
+    : registry_(registry), address_(std::move(address)), chat_(chat), agent_(agent) {}
 
 StateSnapshot RegistryStateProvider::snapshot() const {
     StateSnapshot result;
@@ -163,6 +181,9 @@ StateSnapshot RegistryStateProvider::snapshot() const {
 
     const bool model_started = model_state != ModelState::NotStarted;
     for (const auto& node : registry_.snapshot()) {
+        if (agent_ && agent_->has_left(node.node_id)) {
+            continue;
+        }
         NodeStateEntry entry;
         entry.name = node.name;
         entry.role = std::string{to_string(node.role)};

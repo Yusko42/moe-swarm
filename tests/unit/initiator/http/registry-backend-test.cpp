@@ -143,6 +143,36 @@ TEST(RegistryStateProvider, BuildsSnapshotFromRegistryAndAddress) {
     EXPECT_TRUE(rebuilding.rebuild_pending);
 }
 
+TEST(RegistryAgentBackend, NotifiesOncePerMembershipAndFiltersDepartedNodesById) {
+    NodeRegistry registry;
+    int joined = 0;
+    int left = 0;
+    RegistryAgentBackend backend{registry, [&](const NodeRecord&) { ++joined; }, [&](const NodeRecord&) { ++left; }};
+    RegistryStateProvider state{registry, {}, nullptr, &backend};
+    auto request = make_join_request();
+    const auto first = backend.join(request);
+    EXPECT_EQ(backend.join(request).node_id, first.node_id);
+    EXPECT_EQ(joined, 1);
+    auto same_name = request;
+    same_name.node_hw_id = std::string(64, 'c');
+    EXPECT_NE(backend.join(same_name).node_id, first.node_id);
+    EXPECT_EQ(joined, 2);
+
+    const LeaveRequest leave{.swarm_id = first.swarm_id, .node_id = first.node_id};
+    ASSERT_TRUE(backend.leave(leave));
+    EXPECT_EQ(left, 0);
+    EXPECT_EQ(state.snapshot().nodes.size(), 2U);
+    ASSERT_TRUE(backend.heartbeat(make_heartbeat(first, 1)));
+    ASSERT_TRUE(backend.leave(leave));
+    ASSERT_TRUE(backend.heartbeat(make_heartbeat(first, 2)));
+    EXPECT_EQ(left, 1);
+    EXPECT_EQ(state.snapshot().nodes.size(), 1U);
+
+    EXPECT_EQ(backend.join(request).node_id, first.node_id);
+    EXPECT_EQ(joined, 3);
+    EXPECT_EQ(state.snapshot().nodes.size(), 2U);
+}
+
 TEST(RegistryAgentBackend, LeaveAllowsExitOnNextHeartbeat) {
     NodeRegistry registry;
     RegistryAgentBackend backend{registry};

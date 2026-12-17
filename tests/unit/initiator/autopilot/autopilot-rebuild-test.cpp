@@ -1,9 +1,10 @@
 #include <gtest/gtest.h>
+
 #include <chrono>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
-#include <filesystem>
 
 #include "autopilot/autopilot.hpp"
 #include "autopilot/autopilot_config.hpp"
@@ -32,8 +33,7 @@ class NullEngineGateway : public dispatcher::EngineGateway {
 class AutopilotRebuildTest : public ::testing::Test {
    protected:
     void SetUp() override {
-        config.model_path =
-            std::filesystem::path(TEST_DATA_DIR) / "gguf" / "two_layers.gguf";
+        config.model_path = std::filesystem::path(TEST_DATA_DIR) / "gguf" / "two_layers.gguf";
         config.engine_executable = "llama-server";
         config.engine_port = 8081;
 
@@ -58,13 +58,12 @@ class AutopilotRebuildTest : public ::testing::Test {
     // so we register neighbours with pre-set desired so that RpcStart
     // sees them as Running.
     void start_deployment_with_neighbours() {
-        registry_->register_initiator("agent1", "initiator",
-                                      MemoryBudget{8ULL * types::kGib, 8ULL * types::kGib},
+        registry_->register_initiator("agent1", "initiator", MemoryBudget{8ULL * types::kGib, 8ULL * types::kGib},
                                       NodeCaps{8U, 20'000'000'000ULL});
         for (const auto& name : {std::string{"n2"}, std::string{"n3"}}) {
-            auto record = registry_->join(name, name, NodeRole::Neighbor,
-                                          MemoryBudget{8ULL * types::kGib, 8ULL * types::kGib},
-                                          NodeCaps{8U, 20'000'000'000ULL}, "10.0.0.2");
+            auto record =
+                registry_->join(name, name, NodeRole::Neighbor, MemoryBudget{8ULL * types::kGib, 8ULL * types::kGib},
+                                NodeCaps{8U, 20'000'000'000ULL}, "10.0.0.2");
             // Simulate the node already running RPC for deployment 0.
             ObservedState observed;
             observed.deployment_id = 0;
@@ -106,7 +105,7 @@ TEST_F(AutopilotRebuildTest, NodeLostDuringDeployingRestartsFromMeasure) {
     EXPECT_TRUE(console_messages_.find("недоступен") != std::string::npos);
 }
 
-// Node joined during ready triggers rebuild with DrainActive 
+// Node joined during ready triggers rebuild with DrainActive
 TEST_F(AutopilotRebuildTest, NodeJoinedDuringReadyTriggersRebuild) {
     // Simulate the model already running by starting and completing a deployment.
     // Since engine == nullptr, we cannot reach Ready through the normal path.
@@ -116,11 +115,9 @@ TEST_F(AutopilotRebuildTest, NodeJoinedDuringReadyTriggersRebuild) {
     //
     // For now, verify that calling on_node_joined while Idle is a no-op
     // (the node is simply added to the registry and will be used at /start).
-    registry_->register_initiator("agent1", "initiator",
-                                  MemoryBudget{8ULL * types::kGib, 8ULL * types::kGib},
+    registry_->register_initiator("agent1", "initiator", MemoryBudget{8ULL * types::kGib, 8ULL * types::kGib},
                                   NodeCaps{8U, 20'000'000'000ULL});
-    auto record = registry_->join("n2", "n2", NodeRole::Neighbor,
-                                  MemoryBudget{8ULL * types::kGib, 8ULL * types::kGib},
+    auto record = registry_->join("n2", "n2", NodeRole::Neighbor, MemoryBudget{8ULL * types::kGib, 8ULL * types::kGib},
                                   NodeCaps{8U, 20'000'000'000ULL}, "10.0.0.2");
 
     EXPECT_EQ(autopilot_->state(), types::SwarmState::Idle);

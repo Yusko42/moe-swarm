@@ -27,3 +27,10 @@ swarm_add_test(
     SOURCES autopilot-rebuild-test.cpp
     LIBS swarm::autopilot swarm::registry swarm::dispatcher swarm::loop
 )
+
+target_compile_definitions(autopilot-state-machine-test PRIVATE
+    TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/unit/data"
+)
+target_compile_definitions(autopilot-rebuild-test PRIVATE
+    TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/unit/data"
+)

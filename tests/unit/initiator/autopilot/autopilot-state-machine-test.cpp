@@ -1,8 +1,8 @@
 #include <gtest/gtest.h>
 
-#include <string>
-#include <iostream>
 #include <filesystem>
+#include <iostream>
+#include <string>
 
 #include "autopilot/autopilot.hpp"
 #include "autopilot/autopilot_config.hpp"
@@ -17,8 +17,7 @@ namespace {
 class AutopilotStateMachineTest : public ::testing::Test {
    protected:
     void SetUp() override {
-        config.model_path =
-            std::filesystem::path(TEST_DATA_DIR) / "gguf" / "two_layers.gguf";
+        config.model_path = std::filesystem::path(TEST_DATA_DIR) / "gguf" / "two_layers.gguf";
         config.engine_executable = "llama-server";
         config.engine_port = 8081;
 
@@ -73,17 +72,15 @@ TEST_F(AutopilotStateMachineTest, OnStartIgnoredIfAlreadyDeploying) {
     EXPECT_TRUE(console_messages_.find("Model is already running") != std::string::npos);
 }
 
-TEST_F(AutopilotStateMachineTest, OnTimerWithMatchingDeploymentIdAbortsDeployment) {
+TEST_F(AutopilotStateMachineTest, OnTimerWithStaleTimerIdForCurrentDeploymentIsIgnored) {
     autopilot_->on_start();
     EXPECT_EQ(autopilot_->state(), types::SwarmState::Deploying);
     const auto current_deployment_id = autopilot_->deployment_id();
 
-    autopilot_->on_timer(0, current_deployment_id);
+    autopilot_->on_timer(999, current_deployment_id);
 
-    EXPECT_EQ(autopilot_->state(), types::SwarmState::Idle);
-    EXPECT_EQ(autopilot_->deployment_id(), 0u);
-    EXPECT_EQ(registry_->model_state(), types::ModelState::NotStarted);
-    EXPECT_TRUE(console_messages_.find("Deployment aborted") != std::string::npos);
+    EXPECT_EQ(autopilot_->state(), types::SwarmState::Deploying);
+    EXPECT_EQ(autopilot_->deployment_id(), current_deployment_id);
 }
 
 TEST_F(AutopilotStateMachineTest, OnTimerWithStaleDeploymentIdIsIgnored) {

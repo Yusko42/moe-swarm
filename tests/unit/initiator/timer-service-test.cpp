@@ -22,6 +22,7 @@ namespace {
 struct Counter {
     std::atomic<int> fired{0};
     std::atomic<std::int64_t> last_fired_ns{0};
+    std::atomic<std::uint64_t> last_timer_id{0};
 };
 
 std::int64_t now_ns() {
@@ -41,11 +42,12 @@ TEST(TimerService, FiresAfterDelay) {
         if (std::get_if<TimerExpired>(&event)) {
             counter.fired++;
             counter.last_fired_ns = now_ns();
+            counter.last_timer_id = std::get<TimerExpired>(event).timer_id;
         }
     }};
     TimerService timers{loop};
     const auto start_ns = now_ns();
-    timers.schedule(50ms, TimerExpired{1});
+    const auto timer_id = timers.schedule(50ms, TimerExpired{0});
 
     std::thread worker{[&] { loop.run(); }};
     while (counter.fired < 1) {
@@ -55,6 +57,7 @@ TEST(TimerService, FiresAfterDelay) {
     worker.join();
 
     EXPECT_EQ(counter.fired.load(), 1);
+    EXPECT_EQ(counter.last_timer_id.load(), timer_id);
     EXPECT_GE(counter.last_fired_ns.load() - start_ns, 50'000'000);  // 50 ms in ns
 }
 

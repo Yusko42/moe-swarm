@@ -104,7 +104,7 @@ struct Autopilot::Impl : std::enable_shared_from_this<Autopilot::Impl> {
 
     void start_deployment();
     void request_disband();
-    void handle_timer(types::DeploymentId deployment_id);
+    void handle_timer(std::uint64_t timer_id, types::DeploymentId deployment_id);
 
     void handle_node_event(NodeEventKind kind, std::string_view node_id);
     void handle_node_event_during_deploying(NodeEventKind kind, std::string_view node_id);
@@ -153,8 +153,8 @@ void Autopilot::on_node_left(std::string_view node_id) { impl_->handle_node_even
 
 void Autopilot::on_node_lost(std::string_view node_id) { impl_->handle_node_event(NodeEventKind::Lost, node_id); }
 
-void Autopilot::on_timer(std::uint64_t /*timer_id*/, types::DeploymentId deployment_id) {
-    impl_->handle_timer(deployment_id);
+void Autopilot::on_timer(std::uint64_t timer_id, types::DeploymentId deployment_id) {
+    impl_->handle_timer(timer_id, deployment_id);
 }
 
 types::SwarmState Autopilot::state() const noexcept { return impl_->state; }
@@ -227,9 +227,9 @@ void Autopilot::Impl::request_disband() {
     }
 }
 
-void Autopilot::Impl::handle_timer(types::DeploymentId deployment_id) {
-    // Fencing token: stale timers from aborted attempts are ignored.
-    if (deployment_id != current.deployment_id) {
+void Autopilot::Impl::handle_timer(std::uint64_t timer_id, types::DeploymentId deployment_id) {
+    // Both identifiers fence callbacks from previous phases and deployments.
+    if (deployment_id != current.deployment_id || timer_id == 0 || timer_id != current.timer_id) {
         return;
     }
     if (state != types::SwarmState::Deploying) {
@@ -510,7 +510,8 @@ void Autopilot::Impl::stop_engine_then(std::function<void()> continuation) {
     engine_stop_in_progress = true;
     after_engine_stop.push_back(std::move(continuation));
     boost::asio::co_spawn(
-        deps.loop->ioc(), [self = shared_from_this()]() -> boost::asio::awaitable<void> {
+        deps.loop->ioc(),
+        [self = shared_from_this()]() -> boost::asio::awaitable<void> {
             co_await self->deps.engine->stop();
             self->engine_stop_in_progress = false;
             auto continuations = std::move(self->after_engine_stop);

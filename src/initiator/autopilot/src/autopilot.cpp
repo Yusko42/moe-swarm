@@ -722,18 +722,31 @@ void Autopilot::Impl::complete_deployment() {
     const auto predicted = current.placement.has_value() ? current.placement->predicted_tok_s : 0.0;
     const auto reported = current.actual_tok_s.value_or(predicted);
 
+    const bool composition_changed = composition_changed_during_deploying;
+    const bool rebuild_completed = rebuild_pending && !composition_changed;
     if (deps.registry != nullptr) {
-        deps.registry->set_model_state(types::ModelState::Ready);
+        deps.registry->set_model_state((rebuild_pending || composition_changed) ? types::ModelState::RebuildPending
+                                                                                : types::ModelState::Ready);
     }
+    state = types::SwarmState::Ready;
     if (deps.dispatcher != nullptr) {
-        dispatcher::ModelStatus status;
-        status.availability = dispatcher::ModelAvailability::Ready;
-        status.deployment_id = current.deployment_id;
-        status.predicted_tok_s = predicted;
-        deps.dispatcher->set_model_status(status);
+        if (rebuild_completed) {
+            deps.dispatcher->on_rebuild_ready(current.deployment_id, predicted);
+        } else if (rebuild_pending || composition_changed) {
+            dispatcher::ModelStatus status;
+            status.availability = dispatcher::ModelAvailability::RebuildPending;
+            status.deployment_id = current.deployment_id;
+            status.predicted_tok_s = predicted;
+            deps.dispatcher->set_model_status(status);
+        } else {
+            dispatcher::ModelStatus status;
+            status.availability = dispatcher::ModelAvailability::Ready;
+            status.deployment_id = current.deployment_id;
+            status.predicted_tok_s = predicted;
+            deps.dispatcher->set_model_status(status);
+        }
     }
 
-    state = types::SwarmState::Ready;
     notify("Модель готова. Скорость генерации " + std::to_string(reported) + " т/с\n");
 
     rebuild_pending = false;
@@ -792,11 +805,16 @@ void Autopilot::Impl::abort_deployment(types::ErrorCode code, std::string_view r
     if (deps.registry != nullptr) {
         deps.registry->set_model_state(types::ModelState::NotStarted);
     }
+    const bool failed_rebuild = rebuild_pending;
     if (deps.dispatcher != nullptr) {
-        dispatcher::StopRequest request;
-        request.code = code;
-        request.message = std::string(reason);
-        deps.dispatcher->stop_all(request);
+        if (failed_rebuild) {
+            deps.dispatcher->on_rebuild_failed(code, std::string(reason));
+        } else {
+            dispatcher::StopRequest request;
+            request.code = code;
+            request.message = std::string(reason);
+            deps.dispatcher->stop_all(request);
+        }
     }
 
     last_error = code;
@@ -895,6 +913,12 @@ void Autopilot::Impl::handle_node_event_during_ready(NodeEventKind kind, std::st
         if (!self || self->shutting_down) {
             return;
         }
+        if (self->deps.dispatcher != nullptr &&
+            self->deps.dispatcher->snapshot().model.availability == dispatcher::ModelAvailability::NotStarted) {
+            self->abort_deployment(types::ErrorCode::RecoveryFailed,
+                                   "Повторная перестройка невозможна: исчерпан лимит попыток восстановления");
+            return;
+        }
         self->start_rebuild();
     };
     deps.dispatcher->begin_rebuild(std::move(request));
@@ -918,10 +942,13 @@ void Autopilot::Impl::start_rebuild(bool force) {
         deps.registry->set_model_state(types::ModelState::Placing);
     }
     if (deps.dispatcher != nullptr) {
-        dispatcher::ModelStatus status;
-        status.availability = dispatcher::ModelAvailability::Placing;
-        status.deployment_id = current.deployment_id;
-        deps.dispatcher->set_model_status(status);
+        const auto dispatcher_state = deps.dispatcher->snapshot().model;
+        if (dispatcher_state.availability == dispatcher::ModelAvailability::Ready ||
+            dispatcher_state.availability == dispatcher::ModelAvailability::Placing) {
+            dispatcher::ModelStatus status = dispatcher_state;
+            status.availability = dispatcher::ModelAvailability::RebuildPending;
+            deps.dispatcher->set_model_status(status);
+        }
     }
     // Baseline (S1) is never repeated (FT-1 p.4.1).
     const auto deployment_id = current.deployment_id;

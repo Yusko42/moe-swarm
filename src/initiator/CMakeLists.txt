@@ -23,6 +23,9 @@ target_link_libraries(swarm_registry
 )
 
 add_subdirectory(http)
+add_subdirectory(model_profile)
+add_subdirectory(planner)
+add_subdirectory(autopilot)
 
 add_library(initiator STATIC
     create_options.cpp
@@ -50,7 +53,3 @@ target_link_libraries(initiator
 if(TARGET swarm::process)
     target_link_libraries(initiator PRIVATE swarm::process)
 endif()
-
-add_subdirectory(model_profile)
-add_subdirectory(planner)
-add_subdirectory(autopilot)

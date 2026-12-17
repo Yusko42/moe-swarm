@@ -7,6 +7,7 @@
 
 #include "autopilot/autopilot_config.hpp"
 #include "autopilot/deploy_context.hpp"
+#include "engine/engine_error.hpp"
 #include "types/types.hpp"
 
 namespace swarm::initiator {
@@ -96,6 +97,16 @@ class Autopilot {
     // Private helpers for state transitions
     void start_phase(types::DeployPhase phase);
     void abort_deployment(std::string_view reason);
+
+    // Phase transitions
+    void advance_phase();
+
+    // Engine callbacks (called from coroutine on io-thread)
+    void on_engine_ready(types::DeploymentId deployment_id);
+    void on_engine_failed(types::DeploymentId deployment_id, engine::EngineError error);
+
+    // Complete deployment successfully (after verify phase)
+    void complete_deployment();
 };
 
 }  // namespace autopilot

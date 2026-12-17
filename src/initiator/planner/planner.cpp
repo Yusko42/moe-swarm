@@ -8,6 +8,7 @@
 #include <optional>
 #include <queue>
 #include <set>
+#include <utility>
 #include <vector>
 
 namespace swarm::planner {
@@ -99,7 +100,7 @@ std::uint32_t rpc_limit_mib(Bytes payload, Bytes compute, const Settings& settin
 }
 
 struct Device {
-    types::NodeId id{};
+    const RpcNode* rpc = nullptr;  // Null for the initiator.
     Bytes budget;
     Bytes capacity;  // Number of worst-case layers that fit after pinned weights.
 };
@@ -143,7 +144,7 @@ std::optional<CapacityPlan> calculate_capacity(const ModelMemory& memory, const 
         const Bytes budget = remaining(raw_budget, {output}).value_or(0);
         const Bytes capacity = budget / layer_cost;
         if (capacity != 0) {
-            result.devices.push_back({.id = node.node_id, .budget = budget, .capacity = capacity});
+            result.devices.push_back({.rpc = &node, .budget = budget, .capacity = capacity});
             result.rpc_layers = capped_sum(result.rpc_layers, capacity);
         }
     }
@@ -265,6 +266,68 @@ LayerMemory block_memory(const ModelProfile& model, std::size_t begin, std::size
     return sum;
 }
 
+bool valid_prediction(const ModelProfile& model, const Settings& settings) {
+    if (!settings.prediction) {
+        return true;
+    }
+    const auto& active = settings.prediction->active_weights_by_layer;
+    if (settings.rpc_passes == 0 || active.size() != model.layers.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < active.size(); ++i) {
+        if (active[i] == 0 || active[i] > model.layers[i].weight_bytes) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void add_prediction(Placement& placement, const NodeSet& nodes, const Settings& settings,
+                    const std::vector<Device>& devices, const std::vector<std::size_t>& offsets, Bytes output) {
+    if (!settings.prediction) {
+        return;
+    }
+    const auto& profile = *settings.prediction;
+    const std::size_t output_device = placement.cpu_layers == 0 ? 1 + placement.main_gpu : 0;
+    double network_seconds = 0;
+    if (output_device != 0) {
+        if (profile.logits_bytes == 0) {
+            return;
+        }
+        constexpr types::BandwidthBps initial_bandwidth = 100'000'000;
+        const auto measured = devices[output_device].rpc->bandwidth_Bps;
+        const auto bandwidth = measured == 0 ? initial_bandwidth : measured;
+        network_seconds = static_cast<double>(profile.logits_bytes) / static_cast<double>(bandwidth);
+    }
+
+    std::vector<double> times;
+    times.reserve(devices.size());
+    const auto& active = profile.active_weights_by_layer;
+    for (std::size_t i = 0; i < devices.size(); ++i) {
+        const auto* rpc = devices[i].rpc;
+        if (rpc != nullptr) {
+            network_seconds += static_cast<double>(settings.rpc_passes) * rpc->rtt_us / 1'000'000.0;
+        }
+        const auto bandwidth = rpc == nullptr ? nodes.initiator_mem_bw_Bps : rpc->mem_bw_Bps;
+        Bytes bytes = i == output_device ? output : 0;
+        for (auto layer = offsets[i]; layer < offsets[i + 1]; ++layer) {
+            bytes += active[layer];
+        }
+        if (bytes != 0 && bandwidth == 0) {
+            return;
+        }
+        times.push_back(bytes == 0 ? 0.0 : static_cast<double>(bytes) / static_cast<double>(bandwidth));
+    }
+
+    const double compute_seconds = std::accumulate(times.begin(), times.end(), 0.0);
+    placement.predicted_tok_s = 1.0 / (compute_seconds + network_seconds);
+    // Attribute computation to nodes and leave transport costs in the token latency.
+    for (auto& time : times) {
+        time /= compute_seconds;
+    }
+    placement.work_share = std::move(times);
+}
+
 Bytes limit_with_safety_margin(Bytes expenses) {
     // Invert M - max(512 MiB, ceil(8% * M)) >= expenses, using 8 / 92 = 2 / 23.
     const Bytes proportional = 2 * (expenses / 23) + ceil_div(2 * (expenses % 23), 23);
@@ -281,7 +344,7 @@ tl::expected<Placement, PlanError> plan(const ModelProfile& model, const NodeSet
         return tl::unexpected(PlanError{.code = ErrorCode::ProtocolError});
     }
     const auto memory = model_memory(model);
-    if (!memory) {
+    if (!memory || !valid_prediction(model, settings)) {
         return tl::unexpected(PlanError{.code = ErrorCode::ProtocolError});
     }
     const auto capacities = calculate_capacity(*memory, nodes, settings, compute->second);
@@ -326,7 +389,7 @@ tl::expected<Placement, PlanError> plan(const ModelProfile& model, const NodeSet
         const auto bytes = block_memory(model, begin, end);
         const auto layers = static_cast<std::uint16_t>(end - begin);
         const auto output = result.cpu_layers == 0 && i == 1 ? memory->output : 0;
-        result.rpc.push_back({.node_id = devices[i].id,
+        result.rpc.push_back({.node_id = devices[i].rpc->node_id,
                               .layers = layers,
                               .weights_bytes = bytes.weight_bytes,
                               .kv_bytes = bytes.kv_bytes,
@@ -335,6 +398,7 @@ tl::expected<Placement, PlanError> plan(const ModelProfile& model, const NodeSet
         result.tensor_split.push_back(layers);
     }
     result.main_gpu = 0;
+    add_prediction(result, nodes, settings, devices, *layout, memory->output);
     return result;
 }
 

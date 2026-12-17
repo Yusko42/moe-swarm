@@ -782,6 +782,17 @@ SubmitResult ChatDispatcher::submit(ChatRequest request) {
     return result;
 }
 
+AttachStatus ChatDispatcher::attach_status(types::RequestId id) const {
+    const auto* record = impl_->find(id);
+    if (record == nullptr) {
+        return AttachStatus::UnknownRequest;
+    }
+    if (record->stream_attached) {
+        return record->stream_closed ? AttachStatus::Finished : AttachStatus::AlreadyAttached;
+    }
+    return AttachStatus::Ok;
+}
+
 AttachStatus ChatDispatcher::attach(types::RequestId id, std::shared_ptr<ChatEventSink> sink,
                                     std::uint64_t attach_epoch) {
     auto* record = impl_->find(id);

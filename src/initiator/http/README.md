@@ -1,135 +1,301 @@
-# Модуль swarm::initiator::http
+# Модуль `swarm::initiator::http`
 
 ## Ответственность
 
-HTTP-сервер инициатора. Регистрирует маршруты агента (`POST /agent/v1/join`,
-`POST /agent/v1/heartbeat`) поверх `swarm::net::HttpServer` и диспетчеризует
-тело запроса через `EventLoop`, чтобы мутация состояния (`NodeRegistry`)
-оставалась на io-потоке. Парсинг JSON, валидация и изменение состояния —
-в `Dispatcher` (`create_command.cpp`), не в этом модуле.
+HTTP-фасад инициатора на одном порту (по умолчанию 1042). Модуль регистрирует
+маршруты поверх `swarm::net::HttpServer`, публикует события HTTP-запросов в
+`EventLoop` и возвращает ответы через `HttpResponse` с произвольными
+заголовками. Доменная логика выполняется на io-потоке через `EventLoop` и
+backend-интерфейсы (`AgentBackend`, `ChatBackend`, `StateProvider`,
+`ContextEstimator`).
 
-Соответствует архитектуре v0.6 §9 и §7.1: сетевой стек — `swarm::net`
-(Boost.Asio/Beast). Модуль — тонкая обёртка над ним; `cpp-httplib` больше
-не используется.
+Реализованный объём:
+
+- маршруты И-1 (§6.1): `POST /agent/v1/join`, `/heartbeat`, `/leave`;
+- маршруты И-2 (§6.2): `GET /api/v1/state`, `POST /api/v1/chat`,
+  `POST /api/v1/chat/{request_id}/cancel`, `POST /api/v1/context/estimate`,
+  `GET /api/v1/chat/{request_id}/events` (SSE);
+- адаптеры существующих модулей: `RegistryAgentBackend` поверх `NodeRegistry`,
+  `DispatcherChatBackend` поверх `ChatDispatcher`, `EngineContextEstimator`
+  поверх `EngineGateway`;
+- заглушки (`StubAgentBackend`, `StubChatBackend`, `StubStateProvider`,
+  `StubContextEstimator`) для автономного запуска и тестов;
+- раздача статики UI с безопасным разрешением путей, MIME, кэш-заголовками и
+  ограничением размера файла.
+
+Модуль `auth` не используется: токен И-1 фиктивный (`stub-token`), заголовок
+`Authorization` разбирается как часть протокола, но не проверяется.
 
 ## Контракт
 
 ### Заголовки
 
-- `http_server.hpp` — `HttpServer` и вспомогательный `DispatchWaiter`.
-- `http_server.cpp` — реализация, обработчики маршрутов и bridge
-  «корутина ↔ dispatcher».
+| Заголовок | Описание |
+|---|---|
+| `http/http_server.hpp` | `HttpServer` (pimpl), `StaticOptions`, `bind()`/`address()`/`port()`. |
+| `http/http_application.hpp` | `make_event_dispatcher(HttpDependencies)` — диспетчер событий `EventLoop`. |
+| `http/backend.hpp` | Интерфейсы `AgentBackend`, `ChatBackend`, `StateProvider`, `ContextEstimator`, `HttpDependencies` и DTO протоколов/состояния. |
+| `http/registry_backend.hpp` | `RegistryAgentBackend` и `RegistryStateProvider` поверх существующего `NodeRegistry`. |
+| `http/dispatcher_backend.hpp` | `DispatcherChatBackend` и `EngineContextEstimator` поверх `ChatDispatcher`/`EngineGateway`. |
+| `http/stubs.hpp` | Заглушки backend'ов (`StubAgentBackend`, `StubChatBackend`, `StubStateProvider`, `StubContextEstimator`) и `make_default_dependencies()`. |
+| `http/agent_protocol.hpp` | Разбор, валидация и сериализация сообщений И-1 (`join`/`heartbeat`/`leave`). |
+| `http/chat_protocol.hpp` | Общие JSON-ответы/ошибки и проверка `Content-Type` для И-2. |
+| `http/state_json.hpp` | Сериализация `StateSnapshot` в JSON `/api/v1/state`. |
+| `http/static_files.hpp` | `StaticFiles` (корень, безопасное разрешение путей, MIME) и `default_ui_options()`. |
 
-### Типы
+CMake-цель: `swarm_http`, алиас `swarm::http`. Публичные include-пути:
+`http/...` и корень `src/initiator` (для `loop/event.hpp`,
+`registry/...`, `dispatcher/...`). Публичные заголовки не включают
+`<boost/beast/...>`.
+
+### События (`src/initiator/loop/event.hpp`)
+
+HTTP-слой использует события `Event`:
+
+| Событие | Поля | Назначение |
+|---|---|---|
+| `HttpAgentJoinRequest` | `body`, `protocol_version`, `content_type`, `reply` | `POST /agent/v1/join` |
+| `HttpAgentHeartbeatRequest` | `body`, `authorization`, `protocol_version`, `content_type`, `reply` | `POST /agent/v1/heartbeat` |
+| `HttpAgentLeaveRequest` | `body`, `protocol_version`, `content_type`, `reply` | `POST /agent/v1/leave` |
+| `HttpGetStateRequest` | `reply` | `GET /api/v1/state` |
+| `HttpChatSubmitRequest` | `body`, `reply` | `POST /api/v1/chat` |
+| `HttpChatCancelRequest` | `request_id_text`, `reply` | `POST /api/v1/chat/{id}/cancel` |
+| `HttpContextEstimateRequest` | `body`, `reply` | `POST /api/v1/context/estimate` |
+| `HttpChatEventsPrecheckRequest` | `request_id_text`, `reply` | проверка статуса до старта SSE |
+| `HttpChatAttachRequest` | `request_id_text`, `sink`, `attach_epoch`, `reply` | подключение SSE-потока |
+| `HttpChatStreamDisconnected` | `request_id_text`, `attach_epoch` | обрыв SSE-потока |
+
+`HttpResponse` содержит `status`, `content_type`, `headers` (`vector<pair<string,string>>`)
+и `body`. Обработчик маршрута создаёт событие, вызывает `EventLoop::post` и
+ждёт `reply` через `steady_timer` (`DispatchWaiter`) с тайм-аутом 3 с; по
+тайм-ауту клиент получает `503 {"error":{"code":"cancelled"}}`. Если
+`EventLoop::stop()` вызван до ответа, соединение закрывается при остановке
+`HttpServer` (штатный `503` требует graceful shutdown сервера до остановки
+loop).
+
+### Типы и backend-интерфейсы
 
 | Тип | Описание |
-|-----|----------|
-| `HttpServer` | Владеет `swarm::net::HttpServer` и `EventLoop&`. Регистрирует обработчики маршрутов в конструкторе. `bind()` — единственная точка входа; `address()` возвращает `LAN-IP:port`, `port()` — фактический порт (эфемерный при `port == 0`). Не имеет `run()`/`stop()` — их роль играет `EventLoop`. |
-| `DispatchWaiter` | Внутренний мост «корутина → dispatcher → корутина». Содержит `boost::asio::steady_timer` с максимальным expiry и `std::optional<HttpResponse>` — куда dispatcher кладёт ответ. Живёт в `std::shared_ptr`, чтобы пережить корутину, если она отвалилась раньше. |
-
-### Функции
+|---|---|
+| `HttpServer` | Владеет `net::HttpServer`, rate limiter'ами, `StaticFiles` и корутинами маршрутов. Конструктор `HttpServer(EventLoop&, int port, StaticOptions = {}, std::string bind_host = {})`; `bind_host` явно задаёт адрес привязки (по умолчанию LAN-IP, для `port == 0` — `127.0.0.1`); `bind()` — единственная точка входа; `address()` — фактический адрес привязки, `port()` — фактический порт. `EventLoop` обязан пережить `HttpServer` и активные сессии. |
+| `HttpDependencies` | `shared_ptr` на `AgentBackend`, `ChatBackend`, `StateProvider`, `ContextEstimator`. `make_default_dependencies()` заполняет их заглушками. |
+| `AgentBackend` | `join`, `heartbeat`, `leave`; `nullopt` у heartbeat/leave означает неизвестный узел. |
+| `RegistryAgentBackend` | Адаптер `AgentBackend` поверх существующего `NodeRegistry`. |
+| `StubAgentBackend` | In-memory заглушка: фиксированные UUID-подобные id, `token = "stub-token"`, `desired = measure`, после `leave` — `leave_allowed`. |
+| `ChatBackend` | `submit`, `cancel`, `check_attach`, `attach`, `disconnect`, `snapshot`. |
+| `DispatcherChatBackend` | Тонкий адаптер `ChatDispatcher`: доступность запроса для SSE pre-check делегируется `ChatDispatcher::attach_status()`; локальной карты жизненного цикла и собственного TTL нет. |
+| `EngineContextEstimator` | Адаптер `EngineGateway::estimate_context`. |
+| `StubChatBackend` | Заглушка: `model_not_started`, `UnknownRequest`, пустой snapshot. |
+| `StateProvider` / `RegistryStateProvider` / `StubStateProvider` | Источник `StateSnapshot`; `RegistryStateProvider` берёт узлы/модель/замеры из `NodeRegistry` и адрес из callback; заглушка отдаёт переданный/минимальный снимок. |
+| `ContextEstimator` / `StubContextEstimator` | Оценка контекста; заглушка возвращает `nullopt`/`ModelNotStarted`. |
 
 ```cpp
 // HttpServer
-explicit HttpServer(EventLoop& loop, int port);
-bool bind();                          // false: порт занят или bind/listen провалился (ФТ-1 п.5.3)
-const std::string& address() const;   // "192.168.x.y:1042" (или "127.0.0.1:NNNN")
-int port() const;                     // фактический порт
+explicit HttpServer(EventLoop& loop, int port, StaticOptions static_options = {}, std::string bind_host = {});
+bool bind();
+const std::string& address() const;
+int port() const;
 
-// Внутри http_server.cpp
-template <typename RequestEvent>
-boost::asio::awaitable<HttpResponse> dispatch_http_event(EventLoop& loop, std::string body);
+// http_application.hpp
+EventLoop::Dispatcher make_event_dispatcher(HttpDependencies dependencies);
 ```
 
-### Маршруты
+### Маршруты И-1
 
-| Method + Path | Событие в `EventLoop` | Ответ |
-|---------------|------------------------|-------|
-| `POST /agent/v1/join` | `HttpJoinRequest` | 200 + `{swarm_id, node_id, heartbeat_interval_ms, node_timeout_ms, model_state}` |
-| `POST /agent/v1/heartbeat` | `HttpHeartbeatRequest` | 200 + `{node_state, model_state, commands: []}` |
-| `GET /agent/v1/*` | — (405 сразу, без диспетчера) | 405 + `Allow: POST` |
-| всё остальное | — (404 сразу) | 404 + `{"error":{"code":"protocol_error"}}` |
+Общие проверки: `Content-Type: application/json` (допускается параметр
+`charset`), иначе `415 protocol_error`; `X-Protocol-Version: 1`, иначе
+`409 node_incompatible`; для `join` также `body.protocol_version == 1`.
+Тело ограничено 1 МиБ средствами `net::HttpServer` (`413`). Ошибки имеют вид
+`{"error":{"code":"<code>"}}`.
+
+| Method + Path | Событие | Успех | Ошибки |
+|---|---|---|---|
+| `POST /agent/v1/join` | `HttpAgentJoinRequest` | `200 {swarm_id, node_id, token, heartbeat_ms, loss_timeout_ms, desired}` | `400 protocol_error`, `409 node_incompatible`, `413`, `415`, `429` |
+| `POST /agent/v1/heartbeat` | `HttpAgentHeartbeatRequest` | `200 {server_ts_mono_ns, node_state, desired, next_heartbeat_ms, loss_timeout_ms}` | `400`, `404` (неизвестный узел), `409`, `413`, `415`, `429` |
+| `POST /agent/v1/leave` | `HttpAgentLeaveRequest` | `202 {"requested":true}` | `400`, `404`, `409`, `413`, `415` |
+| `GET /agent/v1/*` | — | `405`, `Allow: POST` | — |
+
+Rate limiting (`net::RateLimiter`, ключ — `request.remote.host`):
+
+- `join`: burst 5, refill 500 мс; превышение — `429 protocol_error` +
+  `Retry-After: 1`;
+- `heartbeat`: burst 20, refill 100 мс.
+
+### Маршруты И-2
+
+| Method + Path | Успех | Ошибки/особенности |
+|---|---|---|
+| `GET /api/v1/state` | `200` JSON `StateSnapshot` | `405` на не-GET; поля `state`, `model_state`, `flags`, `address`, `deploy_phase`, `progress`, `eta_ms`, `nodes[{name,role,memory_gb,layers[],rtt_ms,work_share_pct,state}]`, `speeds{s1_single_pc,baseline_mode,predicted_tok_s,actual_tok_s,last_answer_tok_s}`, `queue{active,waiting}` |
+| `POST /api/v1/chat` | `202 {request_id, events_url, attempt}` (`Accepted`/`Duplicate`) | `400 protocol_error` (разбор `parse_chat_request`), `409` (`page_busy`/`model_not_started`/`disbanded`), `413` (>1 МиБ), `415`, `429 queue_full` + `Retry-After: 1` |
+| `POST /api/v1/chat/{request_id}/cancel` | `200 {request_id, status}`: `cancelled` / `stopping` / `already_terminal` | `400 protocol_error` (невалидный UUID), `404 protocol_error` (неизвестный запрос) |
+| `POST /api/v1/context/estimate` | `200 {tokens, limit, pct, available}` | при неготовой модели `200 {tokens:0, limit:8192, pct:0, available:false}`; ошибка движка `503 {error:{code}}`; `400`, `415` |
+| `GET /api/v1/chat/{request_id}/events` | `200` SSE (`Content-Type: text/event-stream; charset=utf-8`, `Cache-Control: no-cache, no-transform`, `X-Accel-Buffering: no`, `retry: 3000`, ping 10 с) | `400` невалидный UUID, `404` неизвестный запрос, `409` уже подключён/поток завершён; обрыв клиента → `on_stream_disconnected`; после `done`/`error` поток закрывается, буфера повтора нет |
+
+Ответы `error` всегда содержат `{"error":{"code":"..."}}`; для `429 queue_full`
+добавляется `Retry-After: 1`.
+
+### Использование `NodeRegistry`
+
+`RegistryAgentBackend` не изменяет `NodeRegistry` и использует его публичные
+методы:
+
+- `join` → `NodeRegistry::join(agent_instance_id=node_hw_id, name=hostname,
+  NodeRole::Neighbor, MemoryBudget{ram_bytes, mem_available_bytes},
+  NodeCaps{cores, mem_bw_Bps}, rpc_host=listen.iface)`;
+- `heartbeat` → `ObservedState` (seq, rpc_state, deployment_id, rpc_port,
+  measurements; отсутствующие поля сохраняют предыдущие значения) и
+  `NodeRegistry::observe(node_id, observed)`; `Stale`/`VersionMismatch` → `200`
+  с текущим состоянием, `UnknownNode` → `404 protocol_error`;
+  `node_state` из `NodeRegistry::find`;
+- `leave` → локальное множество `pending_leave`; следующий heartbeat отдаёт
+  `desired.action = "leave_allowed"`; повторный вызов идемпотентен; повторный
+  успешный `join` сбрасывает ожидающий выход.
+
+Чего нет в `NodeRegistry` и что адаптер хранит локально: `token` (фиктивный),
+`engine`, `listen.rpc_port`, `caps.flags`, полный
+`desired.action/mem_limit_bytes/rpc_mem_mib/threads/deadline_ms`,
+`memory.{used,limit,peak}`, `rpc.progress_pct`, `rpc.memory_current_bytes`,
+`last_error`. `swarm_id`/`node_id` отдаются в UUID-формате через локальную
+биекцию `внешний UUID ↔ внутренний id`; `swarm_id` фиксирован `kStubSwarmId`.
+
+В `create_command.cpp` создаётся `NodeRegistry`, `RegistryAgentBackend`,
+`RegistryStateProvider` (с адресом, обновляемым после `bind()`),
+`EventLoop{make_event_dispatcher(deps)}` и `HttpServer` с
+`default_ui_options()`. `ChatBackend`/`ContextEstimator` в `create_command`
+пока остаются заглушками до появления экземпляра `EngineGateway`/`ChatDispatcher`.
+
+### Статика UI
+
+- Корень статики: `StaticOptions{root, enabled}`; `default_ui_options()`
+  выбирает `SWARM_UI_DIR`, затем `<каталог exe>/ui`, `<каталог exe>/ui/dist`,
+  `<родитель exe>/ui*`, затем `ui/dist` относительно cwd, затем
+  compile-time `SWARM_UI_DIST_DIR` (определяется CMake при наличии
+  `ui/package.json`; `ui/dist` копируется post-build в `<target_dir>/ui`).
+  При отсутствии корня/`index.html` один раз выводится предупреждение в
+  `std::clog`.
+- Маршруты: `GET /`, `GET /index.html`, `GET /assets/{...}` (до 31 сегмента
+  после `/assets` через шаблоны роутера). API-префиксы `/api/`, `/agent/`
+  статикой не перехватываются; неизвестный путь — `404`.
+- Безопасность: запрещены `..`, `.`, dotfiles, обратный слэш, NUL, выход за
+  канонический корень (включая symlink); directory listing отсутствует.
+- Заголовки: `Content-Type` по расширению, `X-Content-Type-Options: nosniff`,
+  `Cache-Control`: `no-cache` для `index.html` и прочих файлов,
+  `public, max-age=31536000, immutable` для `/assets/...`; размер файла ≤
+  16 МиБ; ошибки — JSON `{"error":{"code":"protocol_error"}}`.
+- Метод не GET для существующего статического пути → `405` (`Allow: GET`);
+  отсутствие корня/файла → `404` при работающем API.
 
 ### Ошибки
 
 | Ситуация | HTTP | Тело |
-|----------|------|------|
+|---|---|---|
 | `bind()` вернул `false` | — | `create_command.cpp` печатает «Порт {port} занят. Укажите другой параметром --port», `EXIT_FAILURE` |
-| Битый JSON в `/join` или `/heartbeat` | 400 | `{"error":{"code":"bad_json"}}` |
-| Пустые `agent_instance_id` / `name` в `/join` | 400 | `{"error":{"code":"missing_fields"}}` |
-| Пустой `node_id` в `/heartbeat` | 400 | `{"error":{"code":"missing_node_id"}}` |
-| Неизвестный `node_id` в `/heartbeat` | 404 | `{"error":{"code":"unknown_node"}}` |
-| `GET` на зарегистрированный `POST` | 405 + `Allow: POST` | `{"error":{"code":"protocol_error"}}` |
-| Неизвестный маршрут | 404 | `{"error":{"code":"protocol_error"}}` |
-| `EventLoop::stop()` до диспетчера | 503 | `{"error":{"code":"cancelled"}}` |
+| `Content-Type` не JSON (JSON-маршруты) | 415 | `protocol_error` |
+| Неверный `X-Protocol-Version` / `body.protocol_version` | 409 | `node_incompatible` |
+| Битый JSON, отсутствующие/неверные поля | 400 | `protocol_error` |
+| Неизвестный `node_id`/`swarm_id` в heartbeat/leave | 404 | `protocol_error` |
+| Превышен rate limit И-1 | 429 + `Retry-After: 1` | `protocol_error` |
+| Отказы чата | 400/409/413/429 | `protocol_error`/`queue_full`/`page_busy`/`model_not_started`/`disbanded` |
+| Неизвестный запрос отмены/SSE | 404 | `protocol_error` |
+| SSE уже подключён/завершён | 409 | `protocol_error` |
+| Неизвестный путь/файл | 404 | `protocol_error` |
+| `GET` на POST-маршрут | 405 + `Allow: POST` | `protocol_error` |
+| `POST` на статический/GET-маршрут | 405 + `Allow: GET` | `protocol_error` |
+| Тайм-аут ожидания события (3 с) | 503 | `cancelled` |
 
-Тела ответов и коды формирует `Dispatcher` в `create_command.cpp`.
-Обёртка транслирует `HttpResponse.status` / `body` в `net::Response::json`.
+`401 auth_failed` зарезервирован на будущее, но не выдаётся.
 
 ### Зависимости
 
 | Зависимость | Описание |
-|-------------|----------|
-| `swarm::net` | `HttpServer`, `Router`, `ResponseWriter`, `Request`, `Response`, `Endpoint`, `ServerConfig`, `detect_lan_address()` |
-| `loop/event_loop.hpp` | `EventLoop&`, `EventLoop::post`, `EventLoop::ioc()` |
-| `loop/event.hpp` | `HttpJoinRequest`, `HttpHeartbeatRequest`, `HttpResponse` |
-| `boost::asio` | `steady_timer`, `use_awaitable`, `redirect_error` |
+|---|---|
+| `swarm::net` | `HttpServer`, `Router`, `ResponseWriter`, `Request`, `Response`, `SseStream`, `SseOptions`, `Endpoint`, `ServerConfig`, `RateLimiter`, `detect_lan_address()` |
+| `swarm::dispatcher` | `ChatDispatcher`, `ChatEventSink`, `SseChatSink`, `parse_chat_request`, `parse_uuid`/`format_uuid`, `EngineGateway`, `ContextEstimate` |
+| `swarm::registry` | `RegistryAgentBackend` поверх `NodeRegistry`/`heartbeat_parser`; библиотека `swarm_registry` |
+| `loop/event.hpp`, `loop/event_loop.hpp` | События HTTP, `EventLoop::post`/`ioc` |
+| `nlohmann_json`, `tl::expected`, `Boost.Asio` | JSON, ошибки парсинга, корутины/таймеры |
 
 ### Инварианты
 
-- **HTTP-обработчик не трогает `NodeRegistry`.** Разбор JSON, валидация и
-  мутация — в `Dispatcher`. Обработчик только постит событие через
-  `EventLoop::post` и `co_await`-ит ответ.
-- **Все дедлайны и таймеры — на `steady_clock`.** `DispatchWaiter::timer`
-  использует `steady_timer` с `time_point::max()`.
-- **`port == 0` → ОС выбирает эфемерный порт.** `local_endpoint()` после
-  `bind()` даёт фактический порт, он возвращается из `port()`. Используется
-  в тестах, чтобы параллельные тест-таргеты не конфликтовали.
-- **`address()` возвращает реальный LAN-IP, не `0.0.0.0`.** Использует
-  `swarm::net::detect_lan_address()` — пропускает loopback, VPN-`/32`,
-  `docker|br-|veth|virbr|tun|tap|tailscale|vmnet|vethernet|hyper-v`.
-  При отсутствии подходящего интерфейса — `127.0.0.1`.
-- **`bind()` идемпотентен по смыслу**: первый вызов занимает порт, повторный
-  на занятом → `false` через `swarm::net::HttpServer::bind()`, который
-  бросает `std::system_error` с `NetErrc::address_in_use`.
-- **Соединение с корутиной-обработчиком не переживает `~HttpServer`.**
-  `swarm::net::HttpServer` закрывает сессии в деструкторе и force-closes
-  их. Корутины получают `operation_aborted`, `DispatchWaiter` разрушается,
-  `waiter->response` пуст; в этом случае корутина возвращает 503.
+- HTTP-обработчики не трогают `NodeRegistry`/`ChatDispatcher` напрямую:
+  только `loop.post(Event)` и ожидание `reply`.
+- Все дедлайны/таймеры — на `steady_clock`.
+- `port == 0` → эфемерный порт на `127.0.0.1` (тесты); для рабочих портов
+  привязка к выбранному LAN-адресу (`detect_lan_address()`), при отсутствии
+  интерфейса — `127.0.0.1`; `address()` возвращает фактический адрес привязки.
+- `bind()` идемпотентен по смыслу: повторный bind на занятом порту → `false`,
+  `address()` пуст.
+- Обработчики не захватывают `this` HTTP-сервера; используются указатель на
+  `EventLoop` и `shared_ptr` на состояние. Владелец обязан гарантировать, что
+  `EventLoop` переживает `HttpServer` и активные сессии.
+- SSE-события идут через `net::SseStream` и `SseChatSink`; `attach_epoch`
+  монотонен на io-потоке; после обрыва вызывается `disconnect` backend'а.
+- `token` — фиктивная константа `stub-token`, `Authorization` не проверяется.
 
 ### Тесты
 
-`tests/unit/initiator/http_server-test.cpp`:
-- `BindsOnEphemeralPort` — `port() > 0`, `address()` оканчивается на `:port`.
-- `PostJoinReachesDispatcher` — POST → 200, тело и `content_type` из
-  диспетчера, `join_count == 1`.
-- `PostHeartbeatReachesDispatcher` — то же для heartbeat.
-- `RepeatedPostsAreDispatchedEachTime` — 5 последовательных POST →
-  `join_count == 5`.
-- `GetOnJoinReturns405` — GET на POST-маршрут → 405, диспетчер не затронут.
-- `UnknownPathReturns404` — POST на неизвестный маршрут → 404,
-  `protocol_error` в теле.
-- `SecondBindOnSamePortFails` — второй `HttpServer` на занятом порту →
-  `bind() == false`, `address()` пуст.
+`tests/unit/initiator/http/`:
 
-## Что **не** делает этот модуль
+- `http_server-test.cpp` — bind/эфимерный порт/`address`, 405/404,
+  заголовки `HttpResponse`, счётчики событий, повторный bind;
+- `agent-protocol-test.cpp` — разбор/валидация join/heartbeat/leave,
+  транспортные ошибки, сериализация;
+- `agent-routes-test.cpp` — сквозные И-1 через loopback, идемпотентность,
+  ошибки, stale seq, rate limit join/heartbeat, leave-валидация, 405 на GET;
+- `registry-backend-test.cpp` — `RegistryAgentBackend` с реальным
+  `NodeRegistry` и `RegistryStateProvider`;
+- `chat-routes-test.cpp` — `/api/v1/state`, 202/дубликат, отказы чата,
+  429 `Retry-After`, 413 >1 МиБ, cancel-статусы, контекст (ready/unavailable/
+  error), тайм-аут зависшего backend `503 cancelled`, 405/415;
+- `dispatcher-backend-test.cpp` — `DispatcherChatBackend` поверх
+  `ChatDispatcher::attach_status()` (терминал, повторный `request_id` после
+  TTL, queued-запрос дольше TTL, истечение терминальной записи по `on_tick`,
+  stale disconnect), `EngineContextEstimator` и отложенный callback;
+- `sse-routes-test.cpp` — precheck 400/404/409, заголовки/`retry`/события,
+  закрытие после терминала, уведомление об обрыве, закрытие при ошибке attach,
+  сквозной поток через реальный `ChatDispatcher` + fake engine, остановка
+  сервера с активным потоком;
+- `state-json-test.cpp` — сериализация `StateSnapshot`;
+- `static-files-test.cpp` — разрешение путей/MIME/traversal `StaticFiles`,
+  `default_ui_options` с `SWARM_UI_DIR`;
+- `static-routes-test.cpp` — `GET /`, `/index.html`, `/assets/...`, MIME,
+  кэш/`nosniff`, 404/405, traversal/symlink, отсутствие корня, API не
+  перехватывается.
 
-- Не парсит JSON (это `Dispatcher` в `create_command.cpp`).
-- Не маршрутизирует `/api/v1/chat`, `/api/v1/state`, SSE — это модули
-  `dispatcher`, `console`, `ui`.
-- Не зовёт `swarm::net::HttpServer::stop()` — graceful drain будет в
-  задаче про shutdown `create_command`.
-- Не хранит `NodeRegistry` — сессия и так его не трогает; dispatcher
-  получает реестр через захват в `make_dispatcher(registry)`.
+Python-клиент (unit-тесты с mock `urlopen`):
+
+```bash
+python -B -m unittest discover -s tests/integration -v
+# Ran 7 tests ... OK
+```
+
+Контрактные сценарии `tests/integration/engine_emulator/CONTRACTS.md`
+проверяются HTTP-тестами маршрутов И-1/И-2 и SSE (fake engine/backend, включая
+сквозной поток `HTTP → ChatDispatcher → SseChatSink → SSE`): `202 → accepted →
+started → token… → done`, `too_long`/`queue_full`/`model_not_started`, отмена
+из очереди/активного, `reset attempt=2`/`insufficient_memory`/роспуск
+формируются диспетчером и доставляются через `SseChatSink`; HTTP-слой не
+меняет эти поля.
 
 ## Известные ограничения
 
-- `bind()` ловит `std::system_error` и возвращает `false` без разбора
-  причины. `create_command.cpp` печатает «Порт занят» на **любую**
-  ошибку bind (включая `permission_denied` на портах <1024,
-  `invalid_argument` на битом адресе). Соответствует ФТ-1 п.5.3 для
-  основного случая (занятый порт); различение ошибок — будущая задача.
-- `HttpServer::address()` использует `detect_lan_address()`, который
-  возвращает первый подходящий интерфейс. На машине с несколькими LAN
-  это может быть не тот интерфейс, что нужен. В будущем — конфигурация
-  через `--iface` или явный выбор из списка.
+- `ChatDispatcher::on_tick` (TTL/grace-период отмены) не привязан к таймеру
+  `HttpServer`; wiring должен вызывать его отдельно.
+- `create_command.cpp` пока не создаёт `ChatDispatcher`/`EngineGateway` и
+  передаёт заглушки `StubChatBackend`/`StubContextEstimator`; адаптеры
+  `DispatcherChatBackend`/`EngineContextEstimator` готовы для wiring.
+  `RegistryStateProvider` уже подключён (адрес, узлы registry, model state,
+  base measurement, queue snapshot).
+- Доступность запроса в `DispatcherChatBackend` полностью определяется
+  `ChatDispatcher::attach_status()`, поэтому после истечения TTL терминальной
+  записи её очистка требует вызова `ChatDispatcher::on_tick()`.
+- Проверка совместимости `engine`/подсети и реальные лимиты памяти в
+  `AgentBackend` не реализованы (заглушка адаптера).
+- `StaticFiles` не поддерживает `HEAD`, Range-запросы и сжатие; кэш
+  `immutable` применяется ко всем `/assets/...`, а не только к хэшированным
+  именам; resolve/stat/open и чтение файла выполняются синхронно на io-потоке.
+- `EventLoop::stop()` до ответа не гарантирует `503`: сервер закрывает
+  соединения при разрушении; для штатного завершения нужен graceful shutdown
+  до остановки loop.
+- Структурированного журналирования HTTP-событий пока нет (кроме
+  предупреждения о недоступном UI-корне в `std::clog`).

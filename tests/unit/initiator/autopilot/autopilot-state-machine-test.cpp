@@ -1,6 +1,8 @@
 #include <gtest/gtest.h>
 
 #include <string>
+#include <iostream>
+#include <filesystem>
 
 #include "autopilot/autopilot.hpp"
 #include "autopilot/autopilot_config.hpp"
@@ -15,7 +17,8 @@ namespace {
 class AutopilotStateMachineTest : public ::testing::Test {
    protected:
     void SetUp() override {
-        config.model_path = "tests/unit/data/gguf";
+        config.model_path =
+            std::filesystem::path(TEST_DATA_DIR) / "gguf" / "two_layers.gguf";
         config.engine_executable = "llama-server";
         config.engine_port = 8081;
 
@@ -51,6 +54,7 @@ TEST_F(AutopilotStateMachineTest, OnStartTransitionsThroughAllPhases) {
     EXPECT_EQ(autopilot_->state(), types::SwarmState::Idle);
 
     autopilot_->on_start();
+    std::cerr << "Messages: " << console_messages_ << '\n';
 
     // With stubs, all phases transition immediately except LoadingWeights
     // which waits for engine (not provided), so it stays in LoadingWeights

@@ -3,6 +3,7 @@
 #include <memory>
 #include <string>
 #include <vector>
+#include <filesystem>
 
 #include "autopilot/autopilot.hpp"
 #include "autopilot/autopilot_config.hpp"
@@ -31,7 +32,8 @@ class NullEngineGateway : public dispatcher::EngineGateway {
 class AutopilotRebuildTest : public ::testing::Test {
    protected:
     void SetUp() override {
-        config.model_path = "tests/unit/data/gguf";
+        config.model_path =
+            std::filesystem::path(TEST_DATA_DIR) / "gguf" / "two_layers.gguf";
         config.engine_executable = "llama-server";
         config.engine_port = 8081;
 
@@ -126,6 +128,18 @@ TEST_F(AutopilotRebuildTest, NodeJoinedDuringReadyTriggersRebuild) {
     // No state change; the node will be included in the next /start.
     EXPECT_EQ(autopilot_->state(), types::SwarmState::Idle);
     EXPECT_EQ(autopilot_->deployment_id(), 0u);
+}
+
+// Membership changes during deployment are deferred until the attempt completes.
+TEST_F(AutopilotRebuildTest, MembershipChangesDuringDeployingAreDeferred) {
+    start_deployment_with_neighbours();
+    const auto deployment_id = autopilot_->deployment_id();
+
+    autopilot_->on_node_joined(neighbours_.front());
+    autopilot_->on_node_left(neighbours_.back());
+
+    EXPECT_EQ(autopilot_->state(), types::SwarmState::Deploying);
+    EXPECT_EQ(autopilot_->deployment_id(), deployment_id);
 }
 
 // Baseline is skipped on rebuild

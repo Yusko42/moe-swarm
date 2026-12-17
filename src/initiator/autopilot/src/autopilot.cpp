@@ -4,6 +4,7 @@
 #include <boost/asio/detached.hpp>
 #include <chrono>
 #include <exception>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -88,6 +89,12 @@ struct Autopilot::Impl : std::enable_shared_from_this<Autopilot::Impl> {
     bool baseline_cached = false;
     detail::PlannerInput planner_input;
 
+    bool engine_stop_in_progress = false;
+    bool start_pending = false;
+    bool rebuild_pending = false;
+    bool composition_changed_during_deploying = false;
+    std::vector<std::function<void()>> after_engine_stop;
+
     // Set by ~Autopilot. The injected dependencies are not owned by us and may
     // already be destroyed while a coroutine still holds this state alive.
     // Every resume point checks this flag.
@@ -102,7 +109,8 @@ struct Autopilot::Impl : std::enable_shared_from_this<Autopilot::Impl> {
     void handle_node_event(NodeEventKind kind, std::string_view node_id);
     void handle_node_event_during_deploying(NodeEventKind kind, std::string_view node_id);
     void handle_node_event_during_ready(NodeEventKind kind, std::string_view node_id);
-    void start_rebuild();
+    void start_rebuild(bool force = false);
+    void stop_engine_then(std::function<void()> continuation);
     [[nodiscard]] bool all_rpc_ready() const;
 
     void start_phase(types::DeployPhase phase);
@@ -118,7 +126,6 @@ struct Autopilot::Impl : std::enable_shared_from_this<Autopilot::Impl> {
     void handle_engine_failed(types::DeploymentId deployment_id, engine::EngineError error);
 
     void cancel_phase_timer();
-    void stop_engine();
     void notify(std::string_view message) const;
 };
 
@@ -181,6 +188,10 @@ void Autopilot::Impl::start_deployment() {
     // Invariant: the old and new model instances never coexist (§3.1).
     if (state == types::SwarmState::Deploying || state == types::SwarmState::Ready) {
         notify("Модель уже запущена\n");
+        return;
+    }
+    if (engine_stop_in_progress) {
+        start_pending = true;
         return;
     }
 
@@ -474,22 +485,54 @@ void Autopilot::Impl::complete_deployment() {
 
     state = types::SwarmState::Ready;
     notify("Модель готова. Скорость генерации " + std::to_string(reported) + " т/с\n");
+
+    rebuild_pending = false;
+    if (composition_changed_during_deploying) {
+        composition_changed_during_deploying = false;
+        notify("Состав роя изменился во время развёртывания. Запускается перестройка\n");
+        start_rebuild();
+    }
 }
 
-void Autopilot::Impl::stop_engine() {
+void Autopilot::Impl::stop_engine_then(std::function<void()> continuation) {
     if (deps.engine == nullptr || deps.loop == nullptr) {
+        if (continuation) {
+            continuation();
+        }
         return;
     }
-    // Captures only the engine pointer: the owner must destroy Autopilot before
-    // Engine, and the EventLoop must still be running.
+
+    if (engine_stop_in_progress) {
+        after_engine_stop.push_back(std::move(continuation));
+        return;
+    }
+
+    engine_stop_in_progress = true;
+    after_engine_stop.push_back(std::move(continuation));
     boost::asio::co_spawn(
-        deps.loop->ioc(), [engine = deps.engine]() -> boost::asio::awaitable<void> { co_await engine->stop(); },
+        deps.loop->ioc(), [self = shared_from_this()]() -> boost::asio::awaitable<void> {
+            co_await self->deps.engine->stop();
+            self->engine_stop_in_progress = false;
+            auto continuations = std::move(self->after_engine_stop);
+            self->after_engine_stop.clear();
+            if (self->shutting_down) {
+                co_return;
+            }
+            for (auto& callback : continuations) {
+                if (callback) {
+                    callback();
+                }
+            }
+            if (self->start_pending && !self->rebuild_pending) {
+                self->start_pending = false;
+                self->start_deployment();
+            }
+        },
         boost::asio::detached);
 }
 
 void Autopilot::Impl::abort_deployment(types::ErrorCode code, std::string_view reason) {
     cancel_phase_timer();
-    stop_engine();
 
     if (deps.registry != nullptr) {
         deps.registry->set_model_state(types::ModelState::NotStarted);
@@ -504,8 +547,11 @@ void Autopilot::Impl::abort_deployment(types::ErrorCode code, std::string_view r
     last_error = code;
     state = types::SwarmState::Idle;
     current = DeployContext{};
+    rebuild_pending = false;
+    composition_changed_during_deploying = false;
 
     notify(std::string(reason) + "\n");
+    stop_engine_then([] {});
 }
 
 void Autopilot::Impl::handle_engine_ready(types::DeploymentId deployment_id) {
@@ -557,19 +603,19 @@ void Autopilot::Impl::handle_node_event_during_deploying(NodeEventKind kind, std
         // The lost node is already marked Lost in the registry, so
         // build_planner_input will filter it out on the next attempt.
         notify("Узел " + std::string(node_id) + " недоступен. Размещение начато заново");
-        start_rebuild();
+        start_rebuild(true);
         return;
     }
-    // Joined / Left during deployment: FT-4 p.5.3 says the change takes
-    // effect after the current deployment completes. In MVP we do not
-    // track deferred composition changes; the next /start or the next
-    // rebuild will pick up the current registry snapshot.
-    // TODO(rebuild-deferred): remember pending composition changes and
-    // trigger a rebuild right after complete_deployment.
+    // Membership changes are coalesced and applied after this deployment.
+    composition_changed_during_deploying = true;
 }
 
 void Autopilot::Impl::handle_node_event_during_ready(NodeEventKind kind, std::string_view node_id) {
     notify("Узел " + std::string(node_id) + ": изменение состава, перестройка роя");
+    if (rebuild_pending && kind != NodeEventKind::Lost) {
+        return;
+    }
+    rebuild_pending = true;
     if (deps.dispatcher == nullptr) {
         // No dispatcher wired: rebuild immediately.
         start_rebuild();
@@ -597,11 +643,14 @@ void Autopilot::Impl::handle_node_event_during_ready(NodeEventKind kind, std::st
     deps.dispatcher->begin_rebuild(std::move(request));
 }
 
-void Autopilot::Impl::start_rebuild() {
+void Autopilot::Impl::start_rebuild(bool force) {
+    if (!force && rebuild_pending && state == types::SwarmState::Deploying) {
+        return;
+    }
     // A rebuild is a fresh deployment with an incremented deployment_id.
     // The old and new engine instances never coexist (§3.1).
+    rebuild_pending = true;
     cancel_phase_timer();
-    stop_engine();
 
     next_deployment_id += 1;
     current = DeployContext{};
@@ -618,7 +667,15 @@ void Autopilot::Impl::start_rebuild() {
         deps.dispatcher->set_model_status(status);
     }
     // Baseline (S1) is never repeated (FT-1 p.4.1).
-    start_phase(types::DeployPhase::Measure);
+    const auto deployment_id = current.deployment_id;
+    stop_engine_then([weak = weak_from_this(), deployment_id]() {
+        auto self = weak.lock();
+        if (!self || self->shutting_down || self->state != types::SwarmState::Deploying ||
+            self->current.deployment_id != deployment_id) {
+            return;
+        }
+        self->start_phase(types::DeployPhase::Measure);
+    });
 }
 
 bool Autopilot::Impl::all_rpc_ready() const {

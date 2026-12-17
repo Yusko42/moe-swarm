@@ -64,9 +64,8 @@ class Autopilot {
     // The console reader will bind this to print messages to stdout.
     using ConsoleCallback = std::function<void(std::string_view)>;
 
-    // Source of the actual placement for the verify phase (§4.6).
-    // Returning nullopt means "no verified source is wired yet" ([Э-03c]);
-    // the planned ranges are then used, so verification is a no-op pass.
+    // Source of the actual placement for the verify phase (§4.6). The callback
+    // must return every node in the placement; missing data fails verification.
     using PlacementProbe = std::function<std::optional<std::vector<ObservedLayers>>()>;
 
     struct Dependencies {

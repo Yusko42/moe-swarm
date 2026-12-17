@@ -76,6 +76,10 @@ PlannerInput build_planner_input(const std::vector<NodeRecord>& records) {
     return input;
 }
 
+bool has_complete_rpc_topology(const planner::Placement& placement, const engine::LaunchConfig& config) noexcept {
+    return config.rpc_endpoints.size() == placement.rpc.size() && config.tensor_split.size() == placement.rpc.size();
+}
+
 engine::LaunchConfig build_launch_config(const std::filesystem::path& model_path, std::uint16_t port,
                                          const planner::Placement& placement, const NodeIdMap& ids,
                                          const std::vector<NodeRecord>& records, types::DeploymentId deployment_id) {

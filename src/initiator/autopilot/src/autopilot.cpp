@@ -1,5 +1,7 @@
 #include "autopilot/autopilot.hpp"
 
+#include <algorithm>
+
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/detached.hpp>
 #include <chrono>
@@ -70,6 +72,10 @@ namespace {
 
 enum class NodeEventKind : std::uint8_t { Joined, Left, Lost };
 
+[[nodiscard]] bool within_one_layer(std::uint32_t lhs, std::uint32_t rhs) {
+    return lhs > rhs ? lhs - rhs <= 1U : rhs - lhs <= 1U;
+}
+
 }  // namespace
 
 // The state machine lives here; Autopilot is a thin facade. A detached
@@ -89,6 +95,7 @@ struct Autopilot::Impl : std::enable_shared_from_this<Autopilot::Impl> {
     // S1 is measured once per swarm lifetime.
     bool baseline_cached = false;
     std::unique_ptr<dispatcher::GenerationHandle> baseline_generation;
+    std::unique_ptr<dispatcher::GenerationHandle> verify_generation;
     detail::PlannerInput planner_input;
 
     bool engine_stop_in_progress = false;
@@ -123,6 +130,7 @@ struct Autopilot::Impl : std::enable_shared_from_this<Autopilot::Impl> {
     void run_plan_phase();
     void run_rpc_start_phase();
     void run_loading_phase();
+    void run_warmup_phase();
     void run_verify_phase();
     void complete_deployment();
     void abort_deployment(types::ErrorCode code, std::string_view reason);
@@ -282,8 +290,7 @@ void Autopilot::Impl::start_phase(types::DeployPhase phase) {
             run_loading_phase();
             break;
         case types::DeployPhase::Warmup:
-            // TODO(warmup): graph warm-up currently happens during engine load.
-            advance_phase();
+            run_warmup_phase();
             break;
         case types::DeployPhase::Verify:
             run_verify_phase();
@@ -483,7 +490,10 @@ void Autopilot::Impl::run_rpc_start_phase() {
         DesiredState desired;
         desired.deployment_id = current.deployment_id;
         desired.layers = item.range;
-        deps.registry->set_desired(item.node_id, desired);
+        if (!deps.registry->set_desired(item.node_id, desired)) {
+            abort_deployment(types::ErrorCode::ProtocolError, "Не удалось назначить слои узлу " + item.node_id);
+            return;
+        }
     }
     // Poll until every planned neighbour reports Running with our deployment_id.
     // The phase timer (15 s) provides the outer deadline.
@@ -528,9 +538,18 @@ void Autopilot::Impl::run_loading_phase() {
         return;
     }
 
+    if (deps.registry == nullptr) {
+        abort_deployment(types::ErrorCode::ProtocolError, "Реестр узлов недоступен");
+        return;
+    }
+
     const auto records = deps.registry->snapshot();
     const auto launch = detail::build_launch_config(config.model_path, config.engine_port, *current.placement,
                                                     planner_input.ids, records, current.deployment_id);
+    if (!detail::has_complete_rpc_topology(*current.placement, launch)) {
+        abort_deployment(types::ErrorCode::ProtocolError, "RPC-топология не совпадает с планом размещения");
+        return;
+    }
 
     const auto started = deps.engine->start(launch);
     if (!started.has_value()) {
@@ -563,41 +582,138 @@ void Autopilot::Impl::run_loading_phase() {
         boost::asio::detached);
 }
 
-void Autopilot::Impl::run_verify_phase() {
-    if (deps.registry == nullptr || !current.placement.has_value()) {
-        abort_deployment(types::ErrorCode::ProtocolError, "Раскладка недоступна");
+void Autopilot::Impl::run_warmup_phase() {
+    if (deps.engine == nullptr || deps.loop == nullptr) {
+        abort_deployment(types::ErrorCode::ProtocolError, "Движок недоступен для прогрева");
         return;
     }
 
-    // §4.6: compare the actual placement with the plan. No verified source of
-    // the actual ranges exists yet ([Э-03c]); without a probe the planned ranges
-    // are recorded, so the check is a pass-through.
-    std::vector<ObservedLayers> observed;
-    if (deps.placement_probe) {
-        auto probed = deps.placement_probe();
-        if (probed.has_value()) {
-            observed = std::move(*probed);
-        }
+    const auto deployment_id = current.deployment_id;
+    boost::asio::co_spawn(
+        deps.loop->ioc(), [weak = weak_from_this(), deployment_id]() -> boost::asio::awaitable<void> {
+            auto self = weak.lock();
+            if (!self || self->shutting_down) {
+                co_return;
+            }
+            const auto result = co_await self->deps.engine->probe();
+            if (self->shutting_down || self->state != types::SwarmState::Deploying ||
+                self->current.deployment_id != deployment_id || self->current.phase != types::DeployPhase::Warmup) {
+                co_return;
+            }
+            if (!result.has_value()) {
+                self->abort_deployment(engine::to_error_code(result.error()),
+                                       "Не удалось прогреть граф модели");
+                co_return;
+            }
+            if (result->output_tokens == 0) {
+                self->abort_deployment(types::ErrorCode::ProbeTimeout, "Прогрев не сгенерировал токен");
+                co_return;
+            }
+            self->advance_phase();
+        },
+        boost::asio::detached);
+}
+
+void Autopilot::Impl::run_verify_phase() {
+    if (deps.registry == nullptr || deps.engine == nullptr || !current.placement.has_value()) {
+        abort_deployment(types::ErrorCode::ProtocolError,
+                         "Раскладка или движок недоступны для проверки");
+        return;
     }
-    if (observed.empty()) {
-        for (const auto& item :
-             detail::planned_ranges(*current.placement, planner_input.ids, planner_input.initiator_node_id)) {
-            observed.push_back(ObservedLayers{item.node_id, item.range});
-        }
+    if (!deps.placement_probe) {
+        abort_deployment(types::ErrorCode::ProtocolError,
+                         "Источник фактической раскладки не подключён");
+        return;
     }
 
-    for (const auto& item : observed) {
-        std::ignore = deps.registry->mark_verified(item.node_id, current.deployment_id, item.range);
+    std::optional<std::vector<ObservedLayers>> probed;
+    try {
+        probed = deps.placement_probe();
+    } catch (const std::exception& error) {
+        abort_deployment(types::ErrorCode::PlacementMismatch,
+                         std::string("Не удалось получить фактическую раскладку: ") + error.what());
+        return;
     }
-    for (const auto& item : observed) {
-        if (deps.registry->placement_mismatch(item.node_id)) {
-            abort_deployment(types::ErrorCode::PlacementMismatch, "Раскладка не совпала с планом");
+    if (!probed.has_value() || probed->empty()) {
+        abort_deployment(types::ErrorCode::PlacementMismatch,
+                         "Фактическая раскладка не получена");
+        return;
+    }
+
+    const auto expected =
+        detail::planned_ranges(*current.placement, planner_input.ids, planner_input.initiator_node_id);
+    if (probed->size() != expected.size()) {
+        abort_deployment(types::ErrorCode::PlacementMismatch,
+                         "Число узлов в фактической раскладке не совпадает с планом");
+        return;
+    }
+
+    for (const auto& planned : expected) {
+        const auto actual = std::find_if(probed->begin(), probed->end(), [&planned](const ObservedLayers& item) {
+            return item.node_id == planned.node_id;
+        });
+        if (actual == probed->end() || actual->range.empty()) {
+            abort_deployment(types::ErrorCode::PlacementMismatch,
+                             "В фактической раскладке отсутствует узел " + planned.node_id);
             return;
         }
+        if (!within_one_layer(planned.range.first, actual->range.first) ||
+            !within_one_layer(planned.range.end, actual->range.end)) {
+            abort_deployment(types::ErrorCode::PlacementMismatch, "Границы раскладки не совпали с планом");
+            return;
+        }
+        if (planned.node_id != planner_input.initiator_node_id) {
+            if (!deps.registry->mark_verified(planned.node_id, current.deployment_id, actual->range) ||
+                deps.registry->placement_mismatch(planned.node_id)) {
+                abort_deployment(types::ErrorCode::PlacementMismatch, "Раскладка не совпала с планом");
+                return;
+            }
+        }
     }
 
-    // TODO(probe): fixed 256-token probe request and actual tok/s (next commit).
-    complete_deployment();
+    const auto deployment_id = current.deployment_id;
+    dispatcher::GenerationRequest request;
+    request.deployment_id = deployment_id;
+    request.payload = std::make_shared<const nlohmann::json>(nlohmann::json{
+        {"messages", nlohmann::json::array({
+                         nlohmann::json{{"role", "user"}, {"content", "Count from one to ten."}},
+                     })},
+        {"max_new_tokens", 256},
+        {"temperature", 0},
+    });
+
+    dispatcher::GenerationCallbacks callbacks;
+    callbacks.on_done = [weak = weak_from_this(), deployment_id](dispatcher::GenerationDone result) {
+        auto self = weak.lock();
+        if (!self || self->shutting_down || self->state != types::SwarmState::Deploying ||
+            self->current.deployment_id != deployment_id || self->current.phase != types::DeployPhase::Verify) {
+            return;
+        }
+        self->verify_generation.reset();
+        if (result.output_tokens == 0 || result.predicted_tok_s <= 0.0) {
+            self->abort_deployment(types::ErrorCode::ProbeTimeout,
+                                   "Пробный запрос не вернул токены");
+            return;
+        }
+        self->current.actual_tok_s = result.predicted_tok_s;
+        self->complete_deployment();
+    };
+    callbacks.on_error = [weak = weak_from_this(), deployment_id](dispatcher::GenerationFailure failure) {
+        auto self = weak.lock();
+        if (!self || self->shutting_down || self->state != types::SwarmState::Deploying ||
+            self->current.deployment_id != deployment_id || self->current.phase != types::DeployPhase::Verify) {
+            return;
+        }
+        self->verify_generation.reset();
+        self->abort_deployment(failure.code,
+                               "Пробный запрос завершился ошибкой: " + failure.message);
+    };
+
+    verify_generation = deps.engine->start_generation(request, std::move(callbacks));
+    if (!verify_generation) {
+        abort_deployment(types::ErrorCode::ProbeTimeout,
+                         "Не удалось запустить пробный запрос");
+    }
 }
 
 void Autopilot::Impl::complete_deployment() {
@@ -668,6 +784,10 @@ void Autopilot::Impl::stop_engine_then(std::function<void()> continuation) {
 
 void Autopilot::Impl::abort_deployment(types::ErrorCode code, std::string_view reason) {
     cancel_phase_timer();
+    if (verify_generation) {
+        verify_generation->cancel();
+        verify_generation.reset();
+    }
 
     if (deps.registry != nullptr) {
         deps.registry->set_model_state(types::ModelState::NotStarted);
@@ -826,6 +946,10 @@ bool Autopilot::Impl::all_rpc_ready() const {
         }
         auto record = deps.registry->find(item.node_id);
         if (!record.has_value()) {
+            return false;
+        }
+        if (record->desired.deployment_id != current.deployment_id || !record->desired.layers.has_value() ||
+            *record->desired.layers != item.range) {
             return false;
         }
         if (record->observed.rpc_state != types::RpcState::Running) {

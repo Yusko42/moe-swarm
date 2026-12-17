@@ -41,6 +41,9 @@ struct PlannerInput {
 // applies its own eligibility rules on top.
 [[nodiscard]] PlannerInput build_planner_input(const std::vector<NodeRecord>& records);
 
+[[nodiscard]] bool has_complete_rpc_topology(const planner::Placement& placement,
+                                             const engine::LaunchConfig& config) noexcept;
+
 // Converts a placement into engine launch flags (§14.1).
 [[nodiscard]] engine::LaunchConfig build_launch_config(const std::filesystem::path& model_path, std::uint16_t port,
                                                        const planner::Placement& placement, const NodeIdMap& ids,

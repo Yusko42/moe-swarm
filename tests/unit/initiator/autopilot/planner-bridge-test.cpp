@@ -112,6 +112,19 @@ TEST(PlannerBridgeTest, LaunchConfigKeepsDeviceOrder) {
     EXPECT_EQ(config.tensor_split[0], 15U);
 }
 
+TEST(PlannerBridgeTest, IncompleteRpcTopologyIsRejected) {
+    NodeIdMap ids;
+    auto placement = make_placement();
+    placement.rpc.push_back(swarm::planner::RpcShare{ids.assign("n2"), 15U, 0U, 0U, 0U});
+
+    const std::vector<NodeRecord> records{
+        make_record("n1", NodeRole::Initiator, types::NodeState::Idle, 8ULL * types::kGib),
+    };
+    const auto config = build_launch_config("/models/m.gguf", 8081, placement, ids, records, 1U);
+
+    EXPECT_FALSE(has_complete_rpc_topology(placement, config));
+}
+
 TEST(PlannerBridgeTest, MissingRpcPortFallsBackToComputePlanePort) {
     auto record = make_record("n2", NodeRole::Neighbor, types::NodeState::Assigned, 8ULL * types::kGib, "10.0.0.9");
     record.observed.rpc_port = 0;

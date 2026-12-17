@@ -36,6 +36,7 @@ target_link_libraries(initiator
         swarm::dispatcher
         swarm::registry
         swarm::http
+        swarm::autopilot 
         Boost::boost
         Threads::Threads
         tl::expected
@@ -50,3 +51,4 @@ endif()
 
 add_subdirectory(model_profile)
 add_subdirectory(planner)
+add_subdirectory(autopilot)

@@ -15,3 +15,4 @@ swarm_add_test(
 
 add_subdirectory(dispatcher)
 add_subdirectory(http)
+add_subdirectory(autopilot) 

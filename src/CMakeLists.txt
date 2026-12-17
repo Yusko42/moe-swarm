@@ -1,6 +1,7 @@
 find_package(CLI11 REQUIRED)
 
 add_subdirectory(types)
+add_subdirectory(log)
 add_subdirectory(auth)
 add_subdirectory(net)
 

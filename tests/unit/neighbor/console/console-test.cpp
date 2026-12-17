@@ -6,6 +6,7 @@
 #include <array>
 #include <boost/asio/io_context.hpp>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -156,6 +157,9 @@ TEST_P(NeighborConsoleNoticeTest, PrintsExactMessageAndStopsInputForTerminalEven
                             .model_state = scenario.model_state,
                             .provided_bytes = 8 * swarm::types::kGib,
                             .used_bytes = 5 * swarm::types::kGib,
+                            .weights_bytes = std::nullopt,
+                            .kv_bytes = std::nullopt,
+                            .base_bytes = std::nullopt,
                             .active_answers = 1};
     console().notify(scenario.notice);
     EXPECT_EQ(text(), scenario.expected);
@@ -197,7 +201,11 @@ INSTANTIATE_TEST_SUITE_P(
 TEST_F(NeighborConsoleTest, StatusWithoutMemoryMeasurementsPrintsNoData) {
     actions().snapshot() = {.swarm_address = "192.168.1.10:1042",
                             .state = swarm::types::NodeState::Idle,
-                            .provided_bytes = 8 * swarm::types::kGib};
+                            .provided_bytes = 8 * swarm::types::kGib,
+                            .used_bytes = std::nullopt,
+                            .weights_bytes = std::nullopt,
+                            .kv_bytes = std::nullopt,
+                            .base_bytes = std::nullopt};
     send("/status\n");
     EXPECT_EQ(text(),
               "Адрес роя: 192.168.1.10:1042\n"
@@ -215,6 +223,7 @@ TEST_F(NeighborConsoleTest, StatusDistinguishesZeroMemoryFromMissingMeasurements
                             .provided_bytes = 8 * swarm::types::kGib,
                             .used_bytes = 0,
                             .weights_bytes = 0,
+                            .kv_bytes = std::nullopt,
                             .base_bytes = 0};
     send("/status\n");
     EXPECT_EQ(text(),

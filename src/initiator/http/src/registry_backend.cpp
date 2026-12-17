@@ -12,8 +12,6 @@
 namespace swarm::initiator::http {
 namespace {
 
-constexpr std::uint32_t kDefaultTotalLayers = 48;
-
 [[nodiscard]] std::string swarm_state_for(ModelState model_state) {
     switch (model_state) {
         case ModelState::Placing:
@@ -44,8 +42,8 @@ namespace {
 
 }  // namespace
 
-RegistryAgentBackend::RegistryAgentBackend(NodeRegistry& registry, NodeCallback on_join, NodeCallback on_leave)
-    : registry_(registry), on_join_(std::move(on_join)), on_leave_(std::move(on_leave)) {}
+RegistryAgentBackend::RegistryAgentBackend(NodeRegistry& registry, NodeCallback on_join, NodeCallback on_leave_allowed)
+    : registry_(registry), on_join_(std::move(on_join)), on_leave_allowed_(std::move(on_leave_allowed)) {}
 
 std::string RegistryAgentBackend::external_node_id(const std::string& internal_node_id) {
     if (const auto it = internal_to_external_.find(internal_node_id); it != internal_to_external_.end()) {
@@ -67,9 +65,8 @@ JoinReply RegistryAgentBackend::join(const JoinRequest& request) {
         NodeCaps{.cores = static_cast<unsigned int>(request.cores), .memory_bandwidth_bps = request.mem_bw_Bps},
         request.listen_iface);
 
-    const bool rejoining = has_left(record.node_id);
     pending_leave_.erase(record.node_id);
-    if (on_join_ && (rejoining || !internal_to_external_.contains(record.node_id))) {
+    if (on_join_ && !internal_to_external_.contains(record.node_id)) {
         on_join_(record);
     }
 
@@ -93,7 +90,7 @@ std::optional<HeartbeatReply> RegistryAgentBackend::heartbeat(const HeartbeatReq
     }
     const auto& internal_node_id = external_it->second;
     const auto existing = registry_.find(internal_node_id);
-    if (!existing.has_value()) {
+    if (!existing.has_value() || existing->state == NodeState::Left) {
         return std::nullopt;
     }
 
@@ -130,12 +127,27 @@ std::optional<HeartbeatReply> RegistryAgentBackend::heartbeat(const HeartbeatReq
     HeartbeatReply reply;
     reply.server_ts_mono_ns = steady_now_ns();
     reply.node_state = std::string{types::to_string(updated->state)};
+    if (updated->desired.action == types::Action::Disband) {
+        reply.desired = DesiredAction{"disband", updated->desired.deployment_id};
+        if (result == ObserveResult::Stale) {
+            return reply;
+        }
+        // Only a later, fresh observation can confirm the RPC has stopped.
+        const auto [first, inserted] = disband_seq_.try_emplace(internal_node_id, updated->observed.seq);
+        if (!inserted && result == ObserveResult::Ok && request.seq > first->second &&
+            request.deployment_id == updated->desired.deployment_id &&
+            (request.rpc_state == RpcState::Stopped || request.rpc_state == RpcState::Absent)) {
+            registry_.mark_left(internal_node_id);
+            reply.node_state = "left";
+        }
+        return reply;
+    }
     const auto leave = pending_leave_.find(internal_node_id);
     const bool leaving = leave != pending_leave_.end();
-    if (leaving && leave->second == LeaveState::Requested) {
+    if (leaving && result != ObserveResult::Stale) {
         leave->second = LeaveState::Allowed;
-        if (on_leave_) {
-            on_leave_(*updated);
+        if (on_leave_allowed_) {
+            on_leave_allowed_(*updated);
         }
     }
     reply.desired = DesiredAction{leaving ? "leave_allowed" : "measure", updated->desired.deployment_id};
@@ -160,14 +172,25 @@ std::optional<LeaveReply> RegistryAgentBackend::leave(const LeaveRequest& reques
     return LeaveReply{.requested = true};
 }
 
-bool RegistryAgentBackend::has_left(const std::string& internal_node_id) const {
-    const auto leave = pending_leave_.find(internal_node_id);
-    return leave != pending_leave_.end() && leave->second == LeaveState::Allowed;
+std::optional<std::string> RegistryAgentBackend::complete_leave(const std::string& node_id,
+                                                                std::chrono::steady_clock::time_point now) {
+    const auto leave = pending_leave_.find(node_id);
+    if (leave == pending_leave_.end() || leave->second != LeaveState::Allowed) {
+        return std::nullopt;
+    }
+    const auto node = registry_.find(node_id);
+    if (!node || node->state == NodeState::Left || node->desired.action == types::Action::Disband ||
+        now - node->observed.last_seen < std::chrono::milliseconds{kDefaultLossTimeoutMs}) {
+        return std::nullopt;
+    }
+    pending_leave_.erase(leave);
+    registry_.mark_left(node_id);
+    return node->name;
 }
 
 RegistryStateProvider::RegistryStateProvider(NodeRegistry& registry, AddressFn address, ChatBackend* chat,
-                                             const RegistryAgentBackend* agent)
-    : registry_(registry), address_(std::move(address)), chat_(chat), agent_(agent) {}
+                                             std::uint32_t total_layers)
+    : registry_(registry), address_(std::move(address)), chat_(chat), total_layers_(total_layers) {}
 
 StateSnapshot RegistryStateProvider::snapshot() const {
     StateSnapshot result;
@@ -181,7 +204,7 @@ StateSnapshot RegistryStateProvider::snapshot() const {
 
     const bool model_started = model_state != ModelState::NotStarted;
     for (const auto& node : registry_.snapshot()) {
-        if (agent_ && agent_->has_left(node.node_id)) {
+        if (node.state == NodeState::Left) {
             continue;
         }
         NodeStateEntry entry;
@@ -193,7 +216,8 @@ StateSnapshot RegistryStateProvider::snapshot() const {
             for (auto layer = range.first; layer < range.end; ++layer) {
                 entry.layers.push_back(static_cast<std::uint16_t>(layer));
             }
-            if (const auto share = registry_.work_share(node.node_id, kDefaultTotalLayers); share.has_value()) {
+            if (const auto share = registry_.work_share(node.node_id, total_layers_);
+                share && range.end <= total_layers_) {
                 entry.work_share_pct = *share * 100.0;
             }
         }
@@ -210,6 +234,9 @@ StateSnapshot RegistryStateProvider::snapshot() const {
     }
     if (chat_ != nullptr) {
         const auto chat_snapshot = chat_->snapshot();
+        if (chat_snapshot.model.availability == dispatcher::ModelAvailability::Disbanding) {
+            result.state = "disbanding";
+        }
         result.speeds.predicted_tok_s = chat_snapshot.model.predicted_tok_s;
         result.speeds.last_answer_tok_s = chat_snapshot.last_answer_tok_s;
         result.queue.active = chat_snapshot.active;

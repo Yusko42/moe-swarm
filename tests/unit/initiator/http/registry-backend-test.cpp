@@ -121,7 +121,7 @@ TEST(RegistryStateProvider, BuildsSnapshotFromRegistryAndAddress) {
     const auto& internal_node_id = nodes.front().node_id;
     ASSERT_TRUE(registry.mark_verified(internal_node_id, 1, LayerRange{.first = 0, .end = 2}));
 
-    RegistryStateProvider provider{registry, [] { return std::string{"192.168.1.10:1042"}; }};
+    RegistryStateProvider provider{registry, [] { return std::string{"192.168.1.10:1042"}; }, nullptr, 2};
     const auto snapshot = provider.snapshot();
     EXPECT_EQ(snapshot.state, "ready");
     EXPECT_EQ(snapshot.model_state, "ready");
@@ -135,7 +135,9 @@ TEST(RegistryStateProvider, BuildsSnapshotFromRegistryAndAddress) {
     EXPECT_EQ(node.layers, std::vector<std::uint16_t>({0, 1}));
     EXPECT_TRUE(node.rtt_ms.has_value() == false);
     ASSERT_TRUE(node.work_share_pct.has_value());
-    EXPECT_NEAR(*node.work_share_pct, 100.0 * 2.0 / 48.0, 0.001);
+    EXPECT_DOUBLE_EQ(*node.work_share_pct, 100.0);
+    RegistryStateProvider unknown{registry};
+    EXPECT_FALSE(unknown.snapshot().nodes.front().work_share_pct.has_value());
 
     registry.set_model_state(ModelState::RebuildPending);
     const auto rebuilding = provider.snapshot();
@@ -144,11 +146,14 @@ TEST(RegistryStateProvider, BuildsSnapshotFromRegistryAndAddress) {
 }
 
 TEST(RegistryAgentBackend, NotifiesOncePerMembershipAndFiltersDepartedNodesById) {
-    NodeRegistry registry;
+    using namespace std::chrono_literals;
+    auto now = std::chrono::steady_clock::now();
+    NodeRegistry registry{[&now] { return now; }};
     int joined = 0;
-    int left = 0;
-    RegistryAgentBackend backend{registry, [&](const NodeRecord&) { ++joined; }, [&](const NodeRecord&) { ++left; }};
-    RegistryStateProvider state{registry, {}, nullptr, &backend};
+    std::string leaving_node;
+    RegistryAgentBackend backend{registry, [&](const NodeRecord&) { ++joined; },
+                                 [&](const NodeRecord& node) { leaving_node = node.node_id; }};
+    RegistryStateProvider state{registry};
     auto request = make_join_request();
     const auto first = backend.join(request);
     EXPECT_EQ(backend.join(request).node_id, first.node_id);
@@ -160,17 +165,53 @@ TEST(RegistryAgentBackend, NotifiesOncePerMembershipAndFiltersDepartedNodesById)
 
     const LeaveRequest leave{.swarm_id = first.swarm_id, .node_id = first.node_id};
     ASSERT_TRUE(backend.leave(leave));
-    EXPECT_EQ(left, 0);
+    EXPECT_TRUE(leaving_node.empty());
     EXPECT_EQ(state.snapshot().nodes.size(), 2U);
     ASSERT_TRUE(backend.heartbeat(make_heartbeat(first, 1)));
+    ASSERT_FALSE(leaving_node.empty());
+    EXPECT_EQ(state.snapshot().nodes.size(), 2U);
+    now += 1s;
     ASSERT_TRUE(backend.leave(leave));
     ASSERT_TRUE(backend.heartbeat(make_heartbeat(first, 2)));
-    EXPECT_EQ(left, 1);
+    EXPECT_FALSE(backend.complete_leave(leaving_node, now + 2s));
+    EXPECT_EQ(state.snapshot().nodes.size(), 2U);
+    EXPECT_EQ(backend.complete_leave(leaving_node, now + 3s), request.hostname);
+    EXPECT_FALSE(backend.complete_leave(leaving_node, now + 4s));
+    EXPECT_EQ(registry.find(leaving_node)->state, NodeState::Left);
     EXPECT_EQ(state.snapshot().nodes.size(), 1U);
 
-    EXPECT_EQ(backend.join(request).node_id, first.node_id);
+    EXPECT_NE(backend.join(request).node_id, first.node_id);
+    EXPECT_FALSE(backend.heartbeat(make_heartbeat(first, 3)));
     EXPECT_EQ(joined, 3);
     EXPECT_EQ(state.snapshot().nodes.size(), 2U);
+}
+
+TEST(RegistryAgentBackend, DisbandRequiresFreshStoppedRpcForTheRequestedDeployment) {
+    NodeRegistry registry;
+    RegistryAgentBackend backend{registry};
+    const auto join = backend.join(make_join_request());
+    const auto id = registry.snapshot().front().node_id;
+    DesiredState desired;
+    desired.deployment_id = 7;
+    desired.action = types::Action::Disband;
+    ASSERT_TRUE(registry.set_desired(id, desired));
+    auto pulse = make_heartbeat(join, 1);
+    pulse.rpc_state = RpcState::Stopped;
+    const auto first = backend.heartbeat(pulse);
+    ASSERT_TRUE(first);
+    EXPECT_EQ(first->desired.action, "disband");
+    ASSERT_TRUE(backend.heartbeat(pulse));
+    EXPECT_NE(registry.find(id)->state, NodeState::Left);
+    pulse.seq = 2;
+    pulse.deployment_id = 6;
+    ASSERT_TRUE(backend.heartbeat(pulse));
+    EXPECT_NE(registry.find(id)->state, NodeState::Left);
+    ASSERT_TRUE(backend.heartbeat(make_heartbeat(join, 3)));
+    EXPECT_NE(registry.find(id)->state, NodeState::Left);
+    pulse.seq = 4;
+    pulse.deployment_id = 7;
+    ASSERT_TRUE(backend.heartbeat(pulse));
+    EXPECT_EQ(registry.find(id)->state, NodeState::Left);
 }
 
 TEST(RegistryAgentBackend, LeaveAllowsExitOnNextHeartbeat) {

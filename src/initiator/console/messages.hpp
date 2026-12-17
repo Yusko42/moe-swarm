@@ -29,9 +29,9 @@ inline std::string baseline_result(double speed) {
     return text.str();
 }
 
-inline std::string ready(double speed, std::string_view address) {
+inline std::string ready(double speed, std::string_view host_and_port) {
     std::ostringstream text;
-    text << "Модель готова. Скорость генерации " << speed << " т/с. Чат: http://" << address;
+    text << "Модель готова. Скорость генерации " << speed << " т/с. Чат: http://" << host_and_port;
     return text.str();
 }
 

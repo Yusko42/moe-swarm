@@ -147,9 +147,10 @@ Rate limiting (`net::RateLimiter`, ключ — `request.remote.host`):
   `NodeRegistry::observe(node_id, observed)`; `Stale`/`VersionMismatch` → `200`
   с текущим состоянием, `UnknownNode` → `404 protocol_error`;
   `node_state` из `NodeRegistry::find`;
-- `leave` → локальное множество `pending_leave`; следующий heartbeat отдаёт
-  `desired.action = "leave_allowed"`; повторный вызов идемпотентен; повторный
+- После `leave` следующий пульс возвращает `desired.action = "leave_allowed"`.
+  Выход завершается по истечении срока последнего пульса. Повторный
   успешный `join` сбрасывает ожидающий выход.
+- При роспуске `disband` имеет приоритет над `leave_allowed`.
 
 Чего нет в `NodeRegistry` и что адаптер хранит локально: `token` (фиктивный),
 `engine`, `listen.rpc_port`, `caps.flags`, полный
@@ -158,11 +159,10 @@ Rate limiting (`net::RateLimiter`, ключ — `request.remote.host`):
 `last_error`. `swarm_id`/`node_id` отдаются в UUID-формате через локальную
 биекцию `внешний UUID ↔ внутренний id`; `swarm_id` фиксирован `kStubSwarmId`.
 
-В `create_command.cpp` создаётся `NodeRegistry`, `RegistryAgentBackend`,
-`RegistryStateProvider` (с адресом, обновляемым после `bind()`),
-`EventLoop{make_event_dispatcher(deps)}` и `HttpServer` с
-`default_ui_options()`. `ChatBackend`/`ContextEstimator` в `create_command`
-пока остаются заглушками до появления экземпляра `EngineGateway`/`ChatDispatcher`.
+В `create_command.cpp` HTTP и консоль используют общий `RegistryStateProvider`.
+Он получает адрес после `bind()`, число слоёв из профиля GGUF и данные
+очереди из `DispatcherChatBackend`. Если число слоёв неизвестно, поле
+`work_share_pct` равно `null`.
 
 ### Статика UI
 

@@ -47,7 +47,7 @@ using types::RpcState;
 | `LayerRange` | `initiator` | `[first, end)`, `empty()` при `first >= end` |
 | `Measurements` | `initiator` | `rtt_us` (0 = не измерено), `bandwidth_bps` (0 = не измерено), `cpu_score` — §7.4. Реестр хранит, не измеряет |
 | `NodeCaps` | `initiator` | `cores`, `memory_bandwidth_bps` — §6.1 caps; для `planner` |
-| `DesiredState` | `initiator` | `deployment_id` + `layers` — что autopilot/planner хочет видеть на узле |
+| `DesiredState` | `initiator` | `deployment_id`, `layers`, `action` — ожидаемое размещение и действие узла |
 | `ObservedState` | `initiator` | `deployment_id` + `rpc_state` + `rpc_port` + `seq` + `measurements` + `last_seen` — что узел репортит в heartbeat (§6.1). **Не содержит `layers`**: раскладка приходит отдельным `mark_verified()` от autopilot |
 | `VerifiedLayers` | `initiator` | `deployment_id` + `range` — результат сверки autopilot'ом. Недействителен для другого `deployment_id` |
 | `BaseMeasurement` | `initiator` | `mode` + `prompt_tps` + `gen_tps` + `captured_at` |
@@ -134,7 +134,7 @@ bool is_stale(node_id, steady_clock::time_point now, AvailabilityContext = Ready
 
 ### Инварианты
 
-- `node_id` уникален и монотонно возрастает (`n1`, `n2`, …). `agent_instance_id` уникален; повторный `join`/`register_initiator` возвращает существующую запись, обновляя только `last_seen`.
+- `node_id` уникален и монотонно возрастает (`n1`, `n2`, …). Для активного `agent_instance_id` повторная регистрация обновляет только `last_seen`. После перехода в `Left` новая регистрация получает новый `node_id`, чтобы поздние пульсы прошлой сессии не влияли на текущую.
 - `snapshot()` сортирует записи по `node_id` (лексикографически — детерминированный порядок).
 - `observed.last_seen` всегда пишется реестром (`join`/`observe`) по `clock_()`. Аргумент `ObservedState::last_seen` игнорируется — иначе дефолтное epoch делало бы любой узел stale.
 - `NodeState::Left` терминально для `node_id`: `observe()` и `mark_lost()` не перетирают его. `mark_lost()` возвращает `false` для `Left`-узла — вызывающий (loop) должен это игнорировать (запоздавший таймер потери на покинувшем рой узле).

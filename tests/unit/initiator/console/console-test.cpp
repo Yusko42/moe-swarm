@@ -9,6 +9,7 @@
 
 #include "autopilot/autopilot.hpp"
 #include "console/messages.hpp"
+#include "engine/engine.hpp"
 #include "http/registry_backend.hpp"
 #include "http/stubs.hpp"
 #include "registry/node_registry.hpp"
@@ -63,12 +64,27 @@ TEST(ConsoleReader, EmptyInputPostsOnlyShutdown) {
 TEST(Console, DispatchesExactCommandsAndPrintsCallbackMessagesOnce) {
     std::ostringstream out;
     http::StubStateProvider state;
+    EventLoop loop{[](const Event&) {}};
+    engine::Engine engine{loop};
+    dispatcher::ChatDispatcher chat{engine};
     autopilot::Autopilot::Dependencies deps;
-    deps.on_console_message = [&](std::string_view text) { write_message(out, text); };
+    deps.loop = &loop;
+    deps.dispatcher = &chat;
+    deps.engine = &engine;
+    deps.on_console_message = [&](std::string_view text) {
+        if (text == messages::kDisbanded) {
+            EXPECT_EQ(chat.snapshot().model.availability, dispatcher::ModelAvailability::Disbanding);
+        }
+        write_message(out, text);
+    };
     autopilot::Autopilot pilot{{}, deps};
     handle_command({"/start"}, pilot, state, out);
     handle_command({"/start now"}, pilot, state, out);
     handle_command({"/disband"}, pilot, state, out);
+    EXPECT_EQ(pilot.state(), types::SwarmState::Disbanding);
+    handle_command({"/disband"}, pilot, state, out);
+    handle_command({"/start"}, pilot, state, out);
+    loop.run();
     write_message(out, "Модель уже запущена\n");
     EXPECT_EQ(out.str(),
               "Замер скорости одного ПК\nНеизвестная команда: /start now\nРой расформирован\nМодель уже запущена\n");
@@ -77,7 +93,7 @@ TEST(Console, DispatchesExactCommandsAndPrintsCallbackMessagesOnce) {
 TEST(Console, StatusReadsFreshRegistryDataAndOmitsUnknownDeploymentMetrics) {
     NodeRegistry registry;
     registry.register_initiator("local", "pc1", {.limit_bytes = 8 * types::kGib}, {});
-    http::RegistryStateProvider state{registry, [] { return "192.168.1.1:1042"; }};
+    http::RegistryStateProvider state{registry, [] { return "192.168.1.1:1042"; }, nullptr, 24};
     autopilot::Autopilot pilot{{}, {}};
     std::ostringstream out;
     handle_command({"/status"}, pilot, state, out);
@@ -90,11 +106,11 @@ TEST(Console, StatusReadsFreshRegistryDataAndOmitsUnknownDeploymentMetrics) {
 
     const auto node = registry.join("remote", "pc2", 4 * types::kGib, "192.168.1.2");
     registry.set_model_state(ModelState::Ready);
-    ASSERT_TRUE(registry.mark_verified(node.node_id, 1, {.first = 24, .end = 48}));
+    ASSERT_TRUE(registry.mark_verified(node.node_id, 1, {.first = 0, .end = 24}));
     ASSERT_TRUE(registry.mark_lost(node.node_id));
     out.str("");
     handle_command({"/status"}, pilot, state, out);
-    EXPECT_THAT(out.str(), HasSubstr("pc2 | Сосед | 4 | 24–47 | — | 50 | Недоступен"));
+    EXPECT_THAT(out.str(), HasSubstr("pc2 | Сосед | 4 | 0–23 | — | 100 | Недоступен"));
 }
 
 TEST(Console, StatusShowsQueueSpeedsAndPublishedProgress) {

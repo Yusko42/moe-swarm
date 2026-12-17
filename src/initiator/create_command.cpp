@@ -4,6 +4,7 @@
 #include "console/console.hpp"
 #include "console/messages.hpp"
 #include "engine/engine.hpp"
+#include "http/chat_protocol.hpp"
 #include "http/dispatcher_backend.hpp"
 #include "http/http_application.hpp"
 #include "http/http_server.hpp"
@@ -12,6 +13,7 @@
 #include "http/stubs.hpp"
 #include "loop/event_loop.hpp"
 #include "loop/timer_service.hpp"
+#include "model_profile/model_profile.hpp"
 #include "registry/node_registry.hpp"
 
 #ifdef _WIN32
@@ -115,7 +117,13 @@ int run_create(const CreateCliArguments& args) {
     }
     auto dependencies = http::make_default_dependencies();
     dependencies.chat = std::make_shared<http::DispatcherChatBackend>(chat);
-    std::shared_ptr<http::RegistryStateProvider> state;
+    std::uint32_t total_layers = 0;
+    try {
+        const auto profile = build_profile(read_gguf_header(options.model_path));
+        total_layers = static_cast<std::uint32_t>(profile.layers.size());
+    } catch (const std::runtime_error&) {
+        // Model validation belongs to deployment. Leave the share unknown until a profile is available.
+    }
     auto agent = std::make_shared<http::RegistryAgentBackend>(
         registry,
         [&](const NodeRecord& node) {
@@ -124,20 +132,29 @@ int run_create(const CreateCliArguments& args) {
             pilot.on_node_joined(node.node_id);
         },
         [&](const NodeRecord& node) {
-            pilot.on_node_left(node.node_id);
-            console::write_message(std::cout, console::messages::left(node.name));
-            console::print_nodes(std::cout, state->snapshot());
+            timers.schedule(std::chrono::milliseconds{http::kDefaultLossTimeoutMs}, LeaveTimeout{node.node_id});
         });
     dependencies.agent = agent;
-    state = std::make_shared<http::RegistryStateProvider>(
-        registry, [&server] { return server.address(); }, dependencies.chat.get(), agent.get());
+    auto state = std::make_shared<http::RegistryStateProvider>(
+        registry, [&server] { return server.address(); }, dependencies.chat.get(), total_layers);
     dependencies.state = state;
     auto handle_http = http::make_event_dispatcher(std::move(dependencies));
     dispatch = [&](const Event& event) {
         if (const auto* command = std::get_if<ConsoleCommand>(&event)) {
             console::handle_command(*command, pilot, *state, std::cout);
         } else if (std::holds_alternative<ShutdownRequested>(event)) {
-            loop.stop();
+            if (pilot.state() != types::SwarmState::Disbanding) {
+                loop.stop();
+            }
+        } else if (const auto* join = std::get_if<HttpAgentJoinRequest>(&event);
+                   join && pilot.state() == types::SwarmState::Disbanding) {
+            join->reply(http::make_error_response(409, "disbanded"));
+        } else if (const auto* timeout = std::get_if<LeaveTimeout>(&event)) {
+            if (const auto name = agent->complete_leave(timeout->node_id, std::chrono::steady_clock::now())) {
+                pilot.on_node_left(timeout->node_id);
+                console::write_message(std::cout, console::messages::left(*name));
+                console::print_nodes(std::cout, state->snapshot());
+            }
         } else if (const auto* timer = std::get_if<TimerExpired>(&event)) {
             pilot.on_timer(timer->timer_id, timer->deployment_id);
         } else {

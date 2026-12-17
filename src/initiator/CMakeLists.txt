@@ -43,6 +43,7 @@ target_link_libraries(initiator
         nlohmann_json::nlohmann_json
     PRIVATE
         swarm::console
+        model_profile
         CLI11::CLI11
 )
 

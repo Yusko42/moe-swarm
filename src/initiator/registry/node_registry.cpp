@@ -21,7 +21,8 @@ NodeRecord NodeRegistry::join(const std::string& agent_instance_id, const std::s
                               MemoryBudget memory, NodeCaps caps, const std::string& rpc_host) {
     std::lock_guard lock{mu_};
 
-    if (const auto it = agent_to_node_.find(agent_instance_id); it != agent_to_node_.end()) {
+    if (const auto it = agent_to_node_.find(agent_instance_id);
+        it != agent_to_node_.end() && by_node_id_.at(it->second).state != NodeState::Left) {
         auto& existing = by_node_id_.at(it->second);
         // A repeat join is evidence that the node is still alive; keep the
         // original identity but refresh last_seen.
@@ -41,7 +42,7 @@ NodeRecord NodeRegistry::join(const std::string& agent_instance_id, const std::s
     rec.observed.last_seen = clock_();
 
     by_node_id_.emplace(rec.node_id, rec);
-    agent_to_node_.emplace(agent_instance_id, rec.node_id);
+    agent_to_node_.insert_or_assign(agent_instance_id, rec.node_id);
     return rec;
 }
 

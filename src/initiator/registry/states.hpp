@@ -153,6 +153,7 @@ struct NodeCaps {
 struct DesiredState {
     std::uint64_t deployment_id = kNoDeployment;
     std::optional<LayerRange> layers;
+    types::Action action = types::Action::Noop;
 };
 
 struct ObservedState {

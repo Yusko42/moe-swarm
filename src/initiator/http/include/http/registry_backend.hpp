@@ -1,5 +1,6 @@
 #pragma once  // NOLINT(llvm-header-guard)
 
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -22,13 +23,16 @@ namespace swarm::initiator::http {
 class RegistryAgentBackend final : public AgentBackend {
    public:
     using NodeCallback = std::function<void(const NodeRecord&)>;
-    explicit RegistryAgentBackend(NodeRegistry& registry, NodeCallback on_join = {}, NodeCallback on_leave = {});
+    explicit RegistryAgentBackend(NodeRegistry& registry, NodeCallback on_join = {},
+                                  NodeCallback on_leave_allowed = {});
     ~RegistryAgentBackend() override = default;
 
     [[nodiscard]] JoinReply join(const JoinRequest& request) override;
     [[nodiscard]] std::optional<HeartbeatReply> heartbeat(const HeartbeatRequest& request) override;
     [[nodiscard]] std::optional<LeaveReply> leave(const LeaveRequest& request) override;
-    [[nodiscard]] bool has_left(const std::string& internal_node_id) const;
+    // Returns the departed node's name once, after its last heartbeat expires.
+    [[nodiscard]] std::optional<std::string> complete_leave(const std::string& node_id,
+                                                            std::chrono::steady_clock::time_point now);
 
    private:
     [[nodiscard]] std::string external_node_id(const std::string& internal_node_id);
@@ -40,8 +44,9 @@ class RegistryAgentBackend final : public AgentBackend {
     std::unordered_map<std::string, std::string> internal_to_external_;
     enum class LeaveState { Requested, Allowed };
     std::unordered_map<std::string, LeaveState> pending_leave_;
+    std::unordered_map<std::string, std::uint64_t> disband_seq_;
     NodeCallback on_join_;
-    NodeCallback on_leave_;
+    NodeCallback on_leave_allowed_;
 };
 
 // Builds a /api/v1/state snapshot from the existing NodeRegistry (nodes,
@@ -52,7 +57,7 @@ class RegistryStateProvider final : public StateProvider {
     using AddressFn = std::function<std::string()>;
 
     explicit RegistryStateProvider(NodeRegistry& registry, AddressFn address = {}, ChatBackend* chat = nullptr,
-                                   const RegistryAgentBackend* agent = nullptr);
+                                   std::uint32_t total_layers = 0);
     ~RegistryStateProvider() override = default;
 
     [[nodiscard]] StateSnapshot snapshot() const override;
@@ -61,7 +66,7 @@ class RegistryStateProvider final : public StateProvider {
     NodeRegistry& registry_;
     AddressFn address_;
     ChatBackend* chat_ = nullptr;
-    const RegistryAgentBackend* agent_ = nullptr;
+    std::uint32_t total_layers_;
 };
 
 }  // namespace swarm::initiator::http

@@ -101,9 +101,13 @@ struct ConsoleCommand {
 
 struct ShutdownRequested {};
 
+struct LeaveTimeout {
+    std::string node_id;
+};
+
 using Event = std::variant<HttpAgentJoinRequest, HttpAgentHeartbeatRequest, HttpAgentLeaveRequest, HttpGetStateRequest,
                            HttpChatSubmitRequest, HttpChatCancelRequest, HttpContextEstimateRequest,
                            HttpChatEventsPrecheckRequest, HttpChatAttachRequest, HttpChatStreamDisconnected,
-                           TimerExpired, ProcessExited, ConsoleCommand, ShutdownRequested>;
+                           TimerExpired, ProcessExited, ConsoleCommand, ShutdownRequested, LeaveTimeout>;
 
 }  // namespace swarm::initiator

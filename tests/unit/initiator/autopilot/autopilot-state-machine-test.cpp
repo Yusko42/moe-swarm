@@ -93,14 +93,30 @@ TEST_F(AutopilotStateMachineTest, OnTimerWithStaleDeploymentIdIsIgnored) {
     EXPECT_EQ(autopilot_->deployment_id(), current_deployment_id);
 }
 
+TEST_F(AutopilotStateMachineTest, DeploymentIdRemainsMonotonicAcrossFailedStarts) {
+    autopilot_->on_start();
+    const auto first_deployment_id = autopilot_->deployment_id();
+    autopilot_->on_disband();
+
+    ASSERT_EQ(autopilot_->state(), types::SwarmState::Idle);
+    EXPECT_EQ(autopilot_->deployment_id(), first_deployment_id);
+    ASSERT_TRUE(autopilot_->last_error_code().has_value());
+
+    autopilot_->on_start();
+
+    EXPECT_GT(autopilot_->deployment_id(), first_deployment_id);
+    EXPECT_FALSE(autopilot_->last_error_code().has_value());
+}
+
 TEST_F(AutopilotStateMachineTest, OnDisbandAbortsOngoingDeployment) {
     autopilot_->on_start();
     EXPECT_EQ(autopilot_->state(), types::SwarmState::Deploying);
 
+    const auto deployment_id = autopilot_->deployment_id();
     autopilot_->on_disband();
 
     EXPECT_EQ(autopilot_->state(), types::SwarmState::Idle);
-    EXPECT_EQ(autopilot_->deployment_id(), 0u);
+    EXPECT_EQ(autopilot_->deployment_id(), deployment_id);
 }
 
 }  // namespace

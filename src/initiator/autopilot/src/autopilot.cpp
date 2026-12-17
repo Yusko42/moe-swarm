@@ -547,7 +547,9 @@ void Autopilot::Impl::abort_deployment(types::ErrorCode code, std::string_view r
 
     last_error = code;
     state = types::SwarmState::Idle;
+    const auto last_deployment_id = current.deployment_id;
     current = DeployContext{};
+    current.deployment_id = last_deployment_id;
     rebuild_pending = false;
     composition_changed_during_deploying = false;
 

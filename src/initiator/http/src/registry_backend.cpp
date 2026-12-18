@@ -180,8 +180,9 @@ std::optional<HeartbeatReply> RegistryAgentBackend::heartbeat(const HeartbeatReq
         const auto leave = pending_leave_.find(internal_node_id);
         const bool leaving = leave != pending_leave_.end();
         if (leave != pending_leave_.end() && result != ObserveResult::Stale) {
+            const bool newly_allowed = leave->second != LeaveState::Allowed;
             leave->second = LeaveState::Allowed;
-            if (on_leave_allowed_) {
+            if (newly_allowed && on_leave_allowed_) {
                 on_leave_allowed_(*updated);
             }
         }
@@ -232,6 +233,11 @@ std::optional<std::string> RegistryAgentBackend::complete_leave(const std::strin
     pending_leave_.erase(leave);
     registry_.mark_left(node_id);
     return node->name;
+}
+
+bool RegistryAgentBackend::is_leave_allowed(const std::string& node_id) const {
+    const auto leave = pending_leave_.find(node_id);
+    return leave != pending_leave_.end() && leave->second == LeaveState::Allowed;
 }
 
 RegistryStateProvider::RegistryStateProvider(NodeRegistry& registry, AddressFn address, ChatBackend* chat,

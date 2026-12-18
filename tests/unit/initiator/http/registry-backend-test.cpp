@@ -258,9 +258,12 @@ TEST(RegistryAgentBackend, LeaveAllowsExitOnNextHeartbeat) {
     const auto after = backend.heartbeat(make_heartbeat(join, 2));
     ASSERT_TRUE(after.has_value());
     EXPECT_EQ(after->desired.action, "leave_allowed");
+    const auto internal_node_id = registry.snapshot().front().node_id;
+    EXPECT_TRUE(backend.is_leave_allowed(internal_node_id));
 
     const auto rejoined = backend.join(make_join_request());
     EXPECT_EQ(rejoined.node_id, join.node_id);
+    EXPECT_FALSE(backend.is_leave_allowed(internal_node_id));
     const auto after_rejoin = backend.heartbeat(make_heartbeat(rejoined, 3));
     ASSERT_TRUE(after_rejoin.has_value());
     EXPECT_EQ(after_rejoin->desired.action, "measure");
@@ -281,6 +284,19 @@ TEST(RegistryAgentBackend, LeaveAllowsExitOnNextHeartbeat) {
     EXPECT_FALSE(
         backend.leave(LeaveRequest{.swarm_id = join.swarm_id, .node_id = "00000000-0000-4000-8000-000000000999"})
             .has_value());
+}
+
+TEST(RegistryAgentBackend, LeaveAllowedCallbackFiresOnlyOnce) {
+    NodeRegistry registry;
+    int callback_count = 0;
+    RegistryAgentBackend backend{registry, {}, [&callback_count](const NodeRecord&) { ++callback_count; }};
+    const auto join = backend.join(make_join_request());
+
+    ASSERT_TRUE(backend.leave(LeaveRequest{.swarm_id = join.swarm_id, .node_id = join.node_id}));
+    ASSERT_TRUE(backend.heartbeat(make_heartbeat(join, 1)));
+    ASSERT_TRUE(backend.heartbeat(make_heartbeat(join, 2)));
+
+    EXPECT_EQ(callback_count, 1);
 }
 
 TEST(RegistryAgentBackend, ClearsPreviousMemoryMetricsForNewDeployment) {

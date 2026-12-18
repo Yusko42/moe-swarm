@@ -26,6 +26,7 @@
 #include <CLI/CLI.hpp>
 #include <boost/asio/ip/host_name.hpp>
 #include <charconv>
+#include <chrono>
 #include <cstdlib>
 #include <iostream>
 #include <memory>
@@ -38,6 +39,8 @@
 
 namespace swarm::initiator {
 namespace {
+
+constexpr auto kNodeLivenessPollInterval = std::chrono::milliseconds{500};
 
 std::uint64_t available_ram_bytes() {
 #ifdef _WIN32
@@ -107,9 +110,15 @@ int run_create(const CreateCliArguments& args) {
     config.model_path = options.model_path;
     engine::Engine engine{loop, config.engine_executable};
     dispatcher::ChatDispatcher chat{engine};
-    autopilot::Autopilot pilot{std::move(config),
-                               {&loop, &registry, &chat, &engine, &timers,
-                                [](std::string_view message) { console::write_message(std::cout, message); }}};
+    autopilot::Autopilot pilot{
+        std::move(config),
+        {.loop = &loop,
+         .registry = &registry,
+         .dispatcher = &chat,
+         .engine = &engine,
+         .timers = &timers,
+         .on_console_message = [](std::string_view message) { console::write_message(std::cout, message); },
+         .on_shutdown = [&loop] { loop.stop(); }}};
     http::HttpServer server{loop, options.port, http::default_ui_options()};
     if (!server.bind()) {
         std::cerr << "Порт " << options.port << " занят. Укажите другой параметром --port\n";
@@ -154,13 +163,41 @@ int run_create(const CreateCliArguments& args) {
                 pilot.on_node_left(timeout->node_id);
                 console::write_message(std::cout, console::messages::left(*name));
                 console::print_nodes(std::cout, state->snapshot());
+            } else if (pilot.state() != types::SwarmState::Disbanding &&
+                       agent->is_leave_allowed(timeout->node_id)) {
+                timers.schedule(std::chrono::milliseconds{http::kDefaultHeartbeatMs},
+                                LeaveTimeout{timeout->node_id});
             }
         } else if (const auto* timer = std::get_if<TimerExpired>(&event)) {
             pilot.on_timer(timer->timer_id, timer->deployment_id);
+        } else if (std::holds_alternative<NodeLivenessCheck>(event)) {
+            const auto swarm_state = pilot.state();
+            if (swarm_state != types::SwarmState::Disbanding && swarm_state != types::SwarmState::Failed) {
+                const auto context = swarm_state == types::SwarmState::Deploying
+                                         ? AvailabilityContext::Deploying
+                                         : AvailabilityContext::Ready;
+                const auto now = std::chrono::steady_clock::now();
+                std::string first_lost_node;
+                for (const auto& node : registry.snapshot()) {
+                    if (node.role != NodeRole::Neighbor || node.state == types::NodeState::Lost ||
+                        node.state == types::NodeState::Left || agent->is_leave_allowed(node.node_id) ||
+                        !registry.is_stale(node.node_id, now, context)) {
+                        continue;
+                    }
+                    if (registry.mark_lost(node.node_id) && first_lost_node.empty()) {
+                        first_lost_node = node.node_id;
+                    }
+                }
+                if (!first_lost_node.empty()) {
+                    pilot.on_node_lost(first_lost_node);
+                }
+                timers.schedule(kNodeLivenessPollInterval, NodeLivenessCheck{});
+            }
         } else {
             handle_http(event);
         }
     };
+    timers.schedule(kNodeLivenessPollInterval, NodeLivenessCheck{});
     std::cout << "Рой создан. Адрес: " << server.address() << std::endl;
     console::ConsoleReader reader{loop};
     reader.start();

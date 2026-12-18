@@ -33,6 +33,7 @@ class RegistryAgentBackend final : public AgentBackend {
     // Returns the departed node's name once, after its last heartbeat expires.
     [[nodiscard]] std::optional<std::string> complete_leave(const std::string& node_id,
                                                             std::chrono::steady_clock::time_point now);
+    [[nodiscard]] bool is_leave_allowed(const std::string& node_id) const;
 
    private:
     [[nodiscard]] std::string external_node_id(const std::string& internal_node_id);

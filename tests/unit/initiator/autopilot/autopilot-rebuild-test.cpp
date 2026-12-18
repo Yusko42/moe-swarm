@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <string>
 #include <vector>
@@ -9,6 +10,7 @@
 #include "autopilot/autopilot.hpp"
 #include "autopilot/autopilot_config.hpp"
 #include "dispatcher/chat_dispatcher.hpp"
+#include "engine/engine.hpp"
 #include "dispatcher/engine_gateway.hpp"
 #include "loop/event_loop.hpp"
 #include "loop/timer_service.hpp"
@@ -81,6 +83,7 @@ class AutopilotRebuildTest : public ::testing::Test {
     std::unique_ptr<TimerService> timer_service_;
     std::unique_ptr<NullEngineGateway> engine_gateway_;
     std::unique_ptr<dispatcher::ChatDispatcher> dispatcher_;
+    std::unique_ptr<engine::Engine> engine_;
     std::unique_ptr<Autopilot> autopilot_;
     std::vector<std::string> neighbours_;
     std::string console_messages_;
@@ -182,18 +185,51 @@ TEST_F(AutopilotRebuildTest, ExcludedPreviouslyAssignedNodeReceivesRelease) {
     EXPECT_EQ(autopilot_->phase(), types::DeployPhase::RpcStart);
 }
 
-// Baseline is skipped on rebuild
-TEST_F(AutopilotRebuildTest, BaselineIsSkippedOnRebuild) {
-    start_deployment_with_neighbours();
-    // The first deployment sets baseline_cached = true in the Baseline phase.
-    // After a node loss, the restart must begin at Measure, not Baseline.
-    registry_->mark_lost(neighbours_.front());
-    autopilot_->on_node_lost(neighbours_.front());
+// An interrupted baseline is cached as unavailable and is never retried.
+TEST_F(AutopilotRebuildTest, InterruptedBaselineIsNotRepeatedAfterRebuild) {
+    const auto temp_dir = std::filesystem::temp_directory_path() /
+                          ("swarm-autopilot-baseline-" +
+                           std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    std::filesystem::create_directories(temp_dir);
+    const auto executable = temp_dir / "fake-engine.sh";
+    {
+        std::ofstream script(executable);
+        ASSERT_TRUE(script.good());
+        script << "#!/bin/sh\nexec /bin/sleep 60\n";
+    }
+    std::filesystem::permissions(executable, std::filesystem::perms::owner_exec |
+                                                  std::filesystem::perms::owner_read |
+                                                  std::filesystem::perms::owner_write);
 
-    // Measure and Plan complete synchronously, so the observable phase is RpcStart.
-    EXPECT_EQ(autopilot_->phase(), types::DeployPhase::RpcStart);
-    // The deployment_id was incremented.
-    EXPECT_GE(autopilot_->deployment_id(), 2u);
+    registry_->register_initiator("agent1", "initiator", MemoryBudget{8ULL * types::kGib, 8ULL * types::kGib},
+                                  NodeCaps{8U, 20'000'000'000ULL});
+    auto neighbour = registry_->join("n2", "n2", NodeRole::Neighbor,
+                                     MemoryBudget{8ULL * types::kGib, 8ULL * types::kGib},
+                                     NodeCaps{8U, 20'000'000'000ULL}, "10.0.0.2");
+    engine_ = std::make_unique<engine::Engine>(*loop_, executable);
+    deps.engine = engine_.get();
+    autopilot_ = std::make_unique<Autopilot>(config, deps);
+
+    autopilot_->on_start();
+    ASSERT_EQ(autopilot_->phase(), types::DeployPhase::Baseline);
+
+    registry_->mark_lost(neighbour.node_id);
+    autopilot_->on_node_lost(neighbour.node_id);
+
+    const auto cached = registry_->base_measurement();
+    ASSERT_TRUE(cached.has_value());
+    EXPECT_DOUBLE_EQ(cached->gen_tps, 0.0);
+
+    // Recreate the state machine against the same swarm registry. The cached
+    // unavailable result must prevent another baseline attempt.
+    autopilot_.reset();
+    engine_.reset();
+    deps.engine = nullptr;
+    autopilot_ = std::make_unique<Autopilot>(config, deps);
+    autopilot_->on_start();
+    EXPECT_NE(autopilot_->phase(), types::DeployPhase::Baseline);
+
+    std::filesystem::remove_all(temp_dir);
 }
 
 // Deployment id is monotonically increasing across rebuilds

@@ -147,6 +147,7 @@ struct Autopilot::Impl : std::enable_shared_from_this<Autopilot::Impl> {
     void advance_phase();
     void run_baseline_phase();
     void finish_baseline(types::DeploymentId deployment_id, std::optional<double> generation_tok_s);
+    void cache_unavailable_baseline();
     void run_measure_phase();
     void run_plan_phase();
     void run_rpc_start_phase();
@@ -580,6 +581,21 @@ void Autopilot::Impl::run_baseline_phase() {
             }
         },
         boost::asio::detached);
+}
+
+void Autopilot::Impl::cache_unavailable_baseline() {
+    if (baseline_cached) {
+        return;
+    }
+
+    baseline_cached = true;
+    if (deps.registry != nullptr) {
+        BaseMeasurement measurement;
+        measurement.mode = detail::baseline_measurement_mode(baseline_load_mode);
+        measurement.captured_at = std::chrono::steady_clock::now();
+        std::ignore = deps.registry->set_base_measurement(measurement);
+    }
+    notify("Один ПК: не измерено\n");
 }
 
 void Autopilot::Impl::finish_baseline(types::DeploymentId deployment_id, std::optional<double> generation_tok_s) {
@@ -1234,6 +1250,11 @@ void Autopilot::Impl::handle_node_event_during_ready(NodeEventKind kind, std::st
 void Autopilot::Impl::start_rebuild(bool force) {
     if (!force && rebuild_pending && state == types::SwarmState::Deploying) {
         return;
+    }
+    // S1 is a one-shot measurement per swarm. If membership changes while it
+    // is running, cache an unavailable result instead of measuring again.
+    if (state == types::SwarmState::Deploying && current.phase == types::DeployPhase::Baseline) {
+        cache_unavailable_baseline();
     }
     // A rebuild is a fresh deployment with an incremented deployment_id.
     // The old and new engine instances never coexist (§3.1).

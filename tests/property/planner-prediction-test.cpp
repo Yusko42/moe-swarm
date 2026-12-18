@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -21,11 +22,24 @@ constexpr Bytes kMiB = Settings::kMiB;
 
 GgufHeader read_fixture() { return read_gguf_header(std::filesystem::path{PLANNER_GGUF_DIR} / "two_layers.gguf"); }
 
+TEST(PlannerPrediction, SupportsQ3KMWeightsWithQ8Cache) {
+    const auto header = read_fixture();
+    ASSERT_EQ(header.metadata.at("general.file_type").integers.at(0), 12U);
+    constexpr std::uint32_t q3_k = 11;
+    EXPECT_TRUE(std::ranges::any_of(header.tensors, [](const TensorInfo& tensor) { return tensor.type == q3_k; }));
+    const auto model = build_profile(header, 8192, KvCacheType::Q8_0);
+    ASSERT_EQ(model.layers.size(), 2U);
+    for (const auto& layer : model.layers) {
+        // K and V each have 4 heads of 128 elements, 34 bytes per 32 elements.
+        EXPECT_EQ(layer.kv_bytes, 2ULL * 4 * 128 / 32 * 34 * 8192);
+    }
+}
+
 TEST(PlannerPrediction, ReadsLayerAndVocabularySizesFromGguf) {
     const auto header = read_fixture();
     const auto model = build_profile(header);
     const auto profile = build_prediction_profile(header, model);
-    EXPECT_EQ(profile.active_weights_by_layer, (std::vector<Bytes>{80, 84}));
+    EXPECT_EQ(profile.active_weights_by_layer, (std::vector<Bytes>{176, 252}));
     EXPECT_EQ(profile.logits_bytes, 16);
 }
 
@@ -41,6 +55,9 @@ TEST(PlannerPrediction, InfersVocabularyFromTiedOrSeparateOutputWeights) {
 
 TEST(PlannerPrediction, ScalesOnlyRoutedExpertsAndKeepsQuantizedSizes) {
     auto header = read_fixture();
+    // This test adds four synthetic experts, two of which run per token.
+    header.metadata.at("qwen3moe.expert_count").integers = {4};
+    header.metadata.at("qwen3moe.expert_used_count").integers = {2};
     header.tensors.push_back({.name = "blk.0.ffn_gate_inp.weight", .shape = {32, 4}, .size_bytes = 512});
     header.tensors.push_back({.name = "blk.0.ffn_gate_exps.weight", .shape = {32, 2, 4}, .type = 8, .size_bytes = 272});
     header.tensors.push_back({.name = "blk.0.ffn_up_exps.weight", .shape = {32, 2, 4}, .type = 8, .size_bytes = 272});
@@ -49,11 +66,10 @@ TEST(PlannerPrediction, ScalesOnlyRoutedExpertsAndKeepsQuantizedSizes) {
     const auto model = build_profile(header);
     Settings settings;
     settings.prediction = build_prediction_profile(header, model);
-    // Two of the four experts run for each token.
-    EXPECT_EQ(settings.prediction->active_weights_by_layer, (std::vector<Bytes>{864, 852}));
-    EXPECT_EQ(model.layers[0].weight_bytes, 1136);
-    EXPECT_EQ(model.layers[1].weight_bytes, 1364);
-    const NodeSet nodes{.initiator_memory_limit_bytes = 4 * types::kGib, .rpc = {}, .initiator_mem_bw_Bps = 171600};
+    EXPECT_EQ(settings.prediction->active_weights_by_layer, (std::vector<Bytes>{960, 1020}));
+    EXPECT_EQ(model.layers[0].weight_bytes, 1232);
+    EXPECT_EQ(model.layers[1].weight_bytes, 1532);
+    const NodeSet nodes{.initiator_memory_limit_bytes = 4 * types::kGib, .rpc = {}, .initiator_mem_bw_Bps = 198000};
     const auto actual = plan(model, nodes, settings);
     ASSERT_TRUE(actual);
     EXPECT_DOUBLE_EQ(actual->predicted_tok_s, 100.0);
@@ -68,18 +84,18 @@ TEST(PlannerPrediction, DenseBlocksKeepAllTheirWeights) {
     }
     const auto model = build_profile(header);
     const auto profile = build_prediction_profile(header, model);
-    EXPECT_EQ(profile.active_weights_by_layer, (std::vector<Bytes>{80, 84}));
+    EXPECT_EQ(profile.active_weights_by_layer, (std::vector<Bytes>{176, 252}));
 }
 
 TEST(PlannerPrediction, RejectsInvalidExpertCountsAndShapes) {
     auto header = read_fixture();
     const auto model = build_profile(header);
     auto& used = header.metadata.at("qwen3moe.expert_used_count");
-    used.integers = {5};
+    used.integers = {129};
     EXPECT_THROW((void)build_prediction_profile(header, model), std::invalid_argument);
     used.integers = {0};
     EXPECT_THROW((void)build_prediction_profile(header, model), std::invalid_argument);
-    used.integers = {2};
+    used.integers = {8};
     header.tensors.push_back({.name = "blk.1.ffn_gate_exps.weight", .shape = {2, 8, 3}, .size_bytes = 192});
     const auto bad_shape = build_profile(header);
     EXPECT_THROW((void)build_prediction_profile(header, bad_shape), std::invalid_argument);

@@ -495,7 +495,7 @@ void Autopilot::Impl::run_baseline_phase() {
             request.deployment_id = deployment_id;
             request.payload = std::make_shared<const nlohmann::json>(nlohmann::json{
                 {"messages", nlohmann::json::array({
-                                 nlohmann::json{{"role", "user"}, {"content", "Count from one to ten."}},
+                                 nlohmann::json{{"role", "user"}, {"content", "Объясни простыми словами, как работает компьютер, из каких основных компонентов он состоит и за что отвечает каждый компонент"}},
                              })},
                 {"max_new_tokens", 256},
             });
@@ -819,7 +819,7 @@ void Autopilot::Impl::run_verify_phase() {
     request.deployment_id = deployment_id;
     request.payload = std::make_shared<const nlohmann::json>(nlohmann::json{
         {"messages", nlohmann::json::array({
-                         nlohmann::json{{"role", "user"}, {"content", "Count from one to ten."}},
+                         nlohmann::json{{"role", "user"}, {"content", "Объясни простыми словами, как работает компьютер, из каких основных компонентов он состоит и за что отвечает каждый компонент"}},
                      })},
         {"max_new_tokens", 256},
         {"temperature", 0},

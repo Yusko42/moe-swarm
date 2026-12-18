@@ -5,14 +5,17 @@
 #include <boost/asio/detached.hpp>
 #include <chrono>
 #include <exception>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <optional>
 #include <string>
+#include <system_error>
 #include <tuple>
 #include <utility>
 #include <vector>
 
+#include "autopilot/detail/baseline_mode.hpp"
 #include "autopilot/detail/memory_verification.hpp"
 #include "autopilot/detail/planner_bridge.hpp"
 #include "dispatcher/chat_dispatcher.hpp"
@@ -94,6 +97,7 @@ struct Autopilot::Impl : std::enable_shared_from_this<Autopilot::Impl> {
     std::optional<planner::PredictionProfile> prediction;
     // S1 is measured once per swarm lifetime.
     bool baseline_cached = false;
+    engine::LoadMode baseline_load_mode = engine::LoadMode::None;
     std::unique_ptr<dispatcher::GenerationHandle> baseline_generation;
     std::unique_ptr<dispatcher::GenerationHandle> verify_generation;
     detail::PlannerInput planner_input;
@@ -482,7 +486,21 @@ void Autopilot::Impl::run_baseline_phase() {
     engine::LaunchConfig launch;
     launch.model_path = config.model_path;
     launch.port = config.engine_port;
-    launch.load_mode = engine::LoadMode::Mmap;
+    std::error_code file_size_error;
+    const auto model_size = std::filesystem::file_size(config.model_path, file_size_error);
+    std::uint64_t memory_limit_bytes = 0;
+    if (deps.registry != nullptr) {
+        for (const auto& node : deps.registry->snapshot()) {
+            if (node.role == NodeRole::Initiator) {
+                memory_limit_bytes = node.memory_limit_bytes;
+                break;
+            }
+        }
+    }
+    const auto model_size_bytes = file_size_error ? std::nullopt : std::optional<std::uint64_t>{model_size};
+    baseline_load_mode = detail::baseline_load_mode(model_size_bytes, memory_limit_bytes);
+    notify("Замер скорости одного ПК\n");
+    launch.load_mode = baseline_load_mode;
     launch.deployment_id = current.deployment_id;
 
     const auto started = deps.engine->start(launch);
@@ -554,14 +572,17 @@ void Autopilot::Impl::finish_baseline(types::DeploymentId deployment_id, std::op
 
     if (deps.registry != nullptr) {
         BaseMeasurement measurement;
-        measurement.mode = BaseMeasurementMode::RamAndSsd;
+        measurement.mode = detail::baseline_measurement_mode(baseline_load_mode);
         measurement.gen_tps = generation_tok_s.value_or(0.0);
         measurement.captured_at = std::chrono::steady_clock::now();
         std::ignore = deps.registry->set_base_measurement(measurement);
     }
 
     if (generation_tok_s.has_value() && *generation_tok_s > 0.0) {
-        notify("Один ПК: " + std::to_string(*generation_tok_s) + " т/с (RAM + SSD, mmap)\n");
+        notify("Один ПК: " + std::to_string(*generation_tok_s) + " т/с\n");
+        if (baseline_load_mode == engine::LoadMode::Mmap) {
+            notify("Режим одного ПК: RAM + SSD (mmap)\n");
+        }
     } else {
         notify("Один ПК: не измерено\n");
     }

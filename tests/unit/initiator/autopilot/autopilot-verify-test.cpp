@@ -1,5 +1,9 @@
 #include <gtest/gtest.h>
 
+#include <cstdint>
+#include <optional>
+
+#include "autopilot/detail/baseline_mode.hpp"
 #include "autopilot/detail/memory_verification.hpp"
 #include "autopilot/detail/planner_bridge.hpp"
 #include "registry/node_registry.hpp"
@@ -31,6 +35,21 @@ class AutopilotVerifyTest : public ::testing::Test {
     NodeRegistry registry_;
     std::vector<std::string> neighbours_;
 };
+
+TEST(BaselineModeTest, UsesRamOnlyWhenModelFitsMemoryBudget) {
+    EXPECT_EQ(detail::baseline_load_mode(std::uint64_t{1024U}, 2048U), engine::LoadMode::None);
+    EXPECT_EQ(detail::baseline_measurement_mode(engine::LoadMode::None), BaseMeasurementMode::RamOnly);
+}
+
+TEST(BaselineModeTest, UsesMmapWhenModelExceedsMemoryBudget) {
+    EXPECT_EQ(detail::baseline_load_mode(std::uint64_t{2048U}, 1024U), engine::LoadMode::Mmap);
+    EXPECT_EQ(detail::baseline_measurement_mode(engine::LoadMode::Mmap), BaseMeasurementMode::RamAndSsd);
+}
+
+TEST(BaselineModeTest, UsesMmapWhenMemoryBudgetOrModelSizeIsUnknown) {
+    EXPECT_EQ(detail::baseline_load_mode(std::uint64_t{1024U}, 0U), engine::LoadMode::Mmap);
+    EXPECT_EQ(detail::baseline_load_mode(std::nullopt, 2048U), engine::LoadMode::Mmap);
+}
 
 TEST_F(AutopilotVerifyTest, MatchingPlacementIsAccepted) {
     for (const auto& node_id : neighbours_) {

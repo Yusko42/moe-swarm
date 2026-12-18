@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <iomanip>
+#include <sstream>
 #include <string>
 
 namespace swarm::initiator::autopilot::detail {
@@ -129,6 +131,36 @@ std::vector<PlannedRange> planned_ranges(const planner::Placement& placement, co
         cursor = end;
     }
     return result;
+}
+
+std::string format_placement_summary(const planner::Placement& placement, const NodeIdMap& ids,
+                                     const std::string& initiator_node_id,
+                                     const std::vector<NodeRecord>& records) {
+    std::ostringstream output;
+    output << "План размещения:\nУзел | Слои\n";
+
+    for (const auto& range : planned_ranges(placement, ids, initiator_node_id)) {
+        const auto record = std::ranges::find_if(records, [&](const NodeRecord& item) {
+            return item.node_id == range.node_id;
+        });
+        const auto& name = record == records.end() || record->name.empty() ? range.node_id : record->name;
+        output << name << " | ";
+        if (range.range.count() == 0U) {
+            output << "—";
+        } else {
+            output << range.range.first << "–" << (range.range.end - 1U);
+        }
+        output << '\n';
+    }
+
+    output << "Прогноз скорости: ";
+    if (placement.predicted_tok_s > 0.0) {
+        output << std::fixed << std::setprecision(2) << placement.predicted_tok_s << " т/с";
+    } else {
+        output << "недоступен";
+    }
+    output << '\n';
+    return output.str();
 }
 
 }  // namespace swarm::initiator::autopilot::detail

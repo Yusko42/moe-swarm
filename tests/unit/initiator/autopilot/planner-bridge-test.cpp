@@ -86,6 +86,37 @@ TEST(PlannerBridgeTest, PlannedRangesCoverPrefixAndSuffix) {
     EXPECT_EQ(ranges[2].range.end, 48U);
 }
 
+TEST(PlannerBridgeTest, FormatsPlacementRangesAndPredictedSpeed) {
+    auto initiator = make_record("n1", NodeRole::Initiator, types::NodeState::Idle, 8ULL * types::kGib);
+    initiator.name = "initiator";
+    auto neighbor = make_record("n2", NodeRole::Neighbor, types::NodeState::Idle, 8ULL * types::kGib);
+    neighbor.name = "neighbor-1";
+    const std::vector<NodeRecord> records{initiator, neighbor};
+    NodeIdMap ids;
+    const auto neighbor_id = ids.assign("n2");
+    auto placement = make_placement();
+    placement.cpu_layers = 18;
+    placement.rpc.push_back(planner::RpcShare{neighbor_id, 30U, 0U, 0U, 0U});
+    placement.predicted_tok_s = 12.345;
+
+    const auto summary = format_placement_summary(placement, ids, "n1", records);
+
+    EXPECT_NE(summary.find("initiator | 0–17"), std::string::npos);
+    EXPECT_NE(summary.find("neighbor-1 | 18–47"), std::string::npos);
+    EXPECT_NE(summary.find("12.35 т/с"), std::string::npos);
+}
+
+TEST(PlannerBridgeTest, FormatsUnavailablePrediction) {
+    const std::vector<NodeRecord> records{
+        make_record("n1", NodeRole::Initiator, types::NodeState::Idle, 8ULL * types::kGib),
+    };
+    planner::Placement placement;
+
+    const auto summary = format_placement_summary(placement, NodeIdMap{}, "n1", records);
+
+    EXPECT_NE(summary.find("Прогноз скорости: недоступен"), std::string::npos);
+}
+
 TEST(PlannerBridgeTest, LaunchConfigKeepsDeviceOrder) {
     const std::vector<NodeRecord> records{
         make_record("n1", NodeRole::Initiator, types::NodeState::Idle, 8ULL * types::kGib),

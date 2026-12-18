@@ -640,7 +640,8 @@ void Autopilot::Impl::run_plan_phase() {
     }
 
     current.placement = std::move(result.value());
-    notify("План размещения готов\n");
+    notify(detail::format_placement_summary(*current.placement, planner_input.ids, planner_input.initiator_node_id,
+                                             records));
     advance_phase();
 }
 

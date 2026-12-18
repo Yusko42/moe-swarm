@@ -64,6 +64,7 @@ struct HeartbeatRequest {
     std::optional<double> cpu_score;
 
     std::optional<std::string> last_error;
+    bool last_error_present = false;
     std::vector<CommandResult> command_results;
 };
 

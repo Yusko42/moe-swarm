@@ -107,10 +107,10 @@ struct LeaveTimeout {
 
 struct NodeLivenessCheck {};
 
-using Event = std::variant<HttpAgentJoinRequest, HttpAgentHeartbeatRequest, HttpAgentLeaveRequest, HttpGetStateRequest,
-                           HttpChatSubmitRequest, HttpChatCancelRequest, HttpContextEstimateRequest,
-                           HttpChatEventsPrecheckRequest, HttpChatAttachRequest, HttpChatStreamDisconnected,
-                           TimerExpired, ProcessExited, ConsoleCommand, ShutdownRequested, LeaveTimeout,
-                           NodeLivenessCheck>;
+using Event =
+    std::variant<HttpAgentJoinRequest, HttpAgentHeartbeatRequest, HttpAgentLeaveRequest, HttpGetStateRequest,
+                 HttpChatSubmitRequest, HttpChatCancelRequest, HttpContextEstimateRequest,
+                 HttpChatEventsPrecheckRequest, HttpChatAttachRequest, HttpChatStreamDisconnected, TimerExpired,
+                 ProcessExited, ConsoleCommand, ShutdownRequested, LeaveTimeout, NodeLivenessCheck>;
 
 }  // namespace swarm::initiator

@@ -203,13 +203,20 @@ struct ObservedState {
     RpcState rpc_state = RpcState::Stopped;
     std::uint16_t rpc_port = 0;
     std::uint64_t seq = 0;
+
     Measurements measurements;
+
+    std::optional<int> progress_pct;
+    std::optional<std::uint64_t> rpc_memory_current_bytes;
+    std::optional<std::string> last_error;
+
     // Cgroup memory telemetry from the heartbeat. Values are valid only for
     // memory_deployment_id; a new deployment must report fresh metrics.
     std::optional<std::uint64_t> memory_current_bytes;
     std::optional<std::uint64_t> memory_limit_bytes;
     std::optional<std::uint64_t> memory_peak_bytes;
     std::uint64_t memory_deployment_id = kNoDeployment;
+
     std::vector<CommandResult> command_results;
     std::chrono::steady_clock::time_point last_seen{};
 };

@@ -4,8 +4,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
-#include <string>
 #include <optional>
+#include <string>
 #include <vector>
 
 #include "autopilot/detail/planner_bridge.hpp"
@@ -33,9 +33,8 @@ inline constexpr double kLoadingTimeoutSafetyFactor = 1.5;
             continue;
         }
 
-        const auto record = std::find_if(records.begin(), records.end(), [&range](const NodeRecord& item) {
-            return item.node_id == range.node_id;
-        });
+        const auto record = std::find_if(records.begin(), records.end(),
+                                         [&range](const NodeRecord& item) { return item.node_id == range.node_id; });
         if (record == records.end()) {
             return std::nullopt;
         }
@@ -48,9 +47,8 @@ inline constexpr double kLoadingTimeoutSafetyFactor = 1.5;
         transfer_seconds += assigned_bytes / static_cast<long double>(bandwidth);
     }
 
-    const auto total_milliseconds =
-        static_cast<long double>(kLoadingTimeoutOverhead.count()) +
-        transfer_seconds * kLoadingTimeoutSafetyFactor * 1000.0L;
+    const auto total_milliseconds = static_cast<long double>(kLoadingTimeoutOverhead.count()) +
+                                    transfer_seconds * kLoadingTimeoutSafetyFactor * 1000.0L;
     const auto max_milliseconds = static_cast<long double>(std::chrono::milliseconds::max().count());
     if (!std::isfinite(total_milliseconds) || total_milliseconds > max_milliseconds) {
         return std::chrono::milliseconds::max();

@@ -31,8 +31,7 @@ TEST(LoadingTimeoutTest, UsesPerNodeLayerShareAndMeasuredBandwidth) {
 }
 
 TEST(LoadingTimeoutTest, UsesConservativeBandwidthWhenMeasurementIsMissing) {
-    const std::vector<PlannedRange> ranges{{"n1", LayerRange{0U, 24U}},
-                                           {"n2", LayerRange{24U, 48U}}};
+    const std::vector<PlannedRange> ranges{{"n1", LayerRange{0U, 24U}}, {"n2", LayerRange{24U, 48U}}};
     const std::vector<NodeRecord> records{make_record("n2", 0U)};
 
     const auto timeout = estimate_loading_timeout(4'800'000'000ULL, 48U, ranges, records, "n1");

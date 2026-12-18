@@ -145,7 +145,8 @@ int run_create(const CreateCliArguments& args) {
         });
     dependencies.agent = agent;
     auto state = std::make_shared<http::RegistryStateProvider>(
-        registry, [&server] { return server.address(); }, dependencies.chat.get(), total_layers, [&pilot] {
+        registry, [&server] { return server.address(); }, dependencies.chat.get(), total_layers,
+        [&pilot] {
             http::DeploymentSnapshot snapshot;
             snapshot.state = std::string{types::to_string(pilot.state())};
             if (pilot.state() == types::SwarmState::Deploying) {
@@ -171,19 +172,16 @@ int run_create(const CreateCliArguments& args) {
                 pilot.on_node_left(timeout->node_id);
                 console::write_message(std::cout, console::messages::left(*name));
                 console::print_nodes(std::cout, state->snapshot());
-            } else if (pilot.state() != types::SwarmState::Disbanding &&
-                       agent->is_leave_allowed(timeout->node_id)) {
-                timers.schedule(std::chrono::milliseconds{http::kDefaultHeartbeatMs},
-                                LeaveTimeout{timeout->node_id});
+            } else if (pilot.state() != types::SwarmState::Disbanding && agent->is_leave_allowed(timeout->node_id)) {
+                timers.schedule(std::chrono::milliseconds{http::kDefaultHeartbeatMs}, LeaveTimeout{timeout->node_id});
             }
         } else if (const auto* timer = std::get_if<TimerExpired>(&event)) {
             pilot.on_timer(timer->timer_id, timer->deployment_id);
         } else if (std::holds_alternative<NodeLivenessCheck>(event)) {
             const auto swarm_state = pilot.state();
             if (swarm_state != types::SwarmState::Disbanding && swarm_state != types::SwarmState::Failed) {
-                const auto context = swarm_state == types::SwarmState::Deploying
-                                         ? AvailabilityContext::Deploying
-                                         : AvailabilityContext::Ready;
+                const auto context = swarm_state == types::SwarmState::Deploying ? AvailabilityContext::Deploying
+                                                                                 : AvailabilityContext::Ready;
                 const auto now = std::chrono::steady_clock::now();
                 std::string first_lost_node;
                 for (const auto& node : registry.snapshot()) {

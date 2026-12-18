@@ -134,15 +134,13 @@ std::vector<PlannedRange> planned_ranges(const planner::Placement& placement, co
 }
 
 std::string format_placement_summary(const planner::Placement& placement, const NodeIdMap& ids,
-                                     const std::string& initiator_node_id,
-                                     const std::vector<NodeRecord>& records) {
+                                     const std::string& initiator_node_id, const std::vector<NodeRecord>& records) {
     std::ostringstream output;
     output << "План размещения:\nУзел | Слои\n";
 
     for (const auto& range : planned_ranges(placement, ids, initiator_node_id)) {
-        const auto record = std::ranges::find_if(records, [&](const NodeRecord& item) {
-            return item.node_id == range.node_id;
-        });
+        const auto record =
+            std::ranges::find_if(records, [&](const NodeRecord& item) { return item.node_id == range.node_id; });
         const auto& name = record == records.end() || record->name.empty() ? range.node_id : record->name;
         output << name << " | ";
         if (range.range.count() == 0U) {

@@ -106,6 +106,15 @@ std::optional<HeartbeatReply> RegistryAgentBackend::heartbeat(const HeartbeatReq
     if (request.rpc_state.has_value()) {
         observed.rpc_state = *request.rpc_state;
     }
+    if (request.progress_pct.has_value()) {
+        observed.progress_pct = request.progress_pct;
+    }
+    if (request.rpc_memory_current_bytes.has_value()) {
+        observed.rpc_memory_current_bytes = request.rpc_memory_current_bytes;
+    }
+    if (request.last_error_present) {
+        observed.last_error = request.last_error;
+    }
     if (request.deployment_id.has_value()) {
         observed.deployment_id = *request.deployment_id;
     }
@@ -243,7 +252,10 @@ bool RegistryAgentBackend::is_leave_allowed(const std::string& node_id) const {
 
 RegistryStateProvider::RegistryStateProvider(NodeRegistry& registry, AddressFn address, ChatBackend* chat,
                                              std::uint32_t total_layers, DeploymentFn deployment)
-    : registry_(registry), address_(std::move(address)), chat_(chat), total_layers_(total_layers),
+    : registry_(registry),
+      address_(std::move(address)),
+      chat_(chat),
+      total_layers_(total_layers),
       deployment_(std::move(deployment)) {}
 
 StateSnapshot RegistryStateProvider::snapshot() const {

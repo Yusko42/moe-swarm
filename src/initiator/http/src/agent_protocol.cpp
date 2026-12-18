@@ -341,6 +341,8 @@ using nlohmann::json;
         return false;
     }
     if (const auto error_it = body.find("last_error"); error_it != body.end()) {
+        out.last_error_present = true;
+
         if (error_it->is_null()) {
             out.last_error.reset();
         } else if (error_it->is_string()) {

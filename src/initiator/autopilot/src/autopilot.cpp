@@ -444,10 +444,10 @@ void Autopilot::Impl::start_phase(types::DeployPhase phase) {
         const auto model_size = std::filesystem::file_size(config.model_path, file_error);
         if (!file_error) {
             const auto records = deps.registry->snapshot();
-            const auto ranges = detail::planned_ranges(*current.placement, planner_input.ids,
-                                                       planner_input.initiator_node_id);
-            const auto estimated = detail::estimate_loading_timeout(
-                model_size, current.placement->n_layers_total, ranges, records, planner_input.initiator_node_id);
+            const auto ranges =
+                detail::planned_ranges(*current.placement, planner_input.ids, planner_input.initiator_node_id);
+            const auto estimated = detail::estimate_loading_timeout(model_size, current.placement->n_layers_total,
+                                                                    ranges, records, planner_input.initiator_node_id);
             if (estimated.has_value()) {
                 current.phase_timeout = *estimated;
             }
@@ -678,7 +678,7 @@ void Autopilot::Impl::run_plan_phase() {
 
     current.placement = std::move(result.value());
     notify(detail::format_placement_summary(*current.placement, planner_input.ids, planner_input.initiator_node_id,
-                                             records));
+                                            records));
     advance_phase();
 }
 

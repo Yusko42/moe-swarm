@@ -61,7 +61,7 @@ struct PlannedRange {
                                                        const std::string& initiator_node_id);
 
 [[nodiscard]] std::string format_placement_summary(const planner::Placement& placement, const NodeIdMap& ids,
-                                                    const std::string& initiator_node_id,
-                                                    const std::vector<NodeRecord>& records);
+                                                   const std::string& initiator_node_id,
+                                                   const std::vector<NodeRecord>& records);
 
 }  // namespace swarm::initiator::autopilot::detail

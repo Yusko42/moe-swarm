@@ -160,6 +160,32 @@ TEST(RegistryStateProvider, BuildsSnapshotFromRegistryAndAddress) {
     EXPECT_TRUE(rebuilding.rebuild_pending);
 }
 
+TEST(RegistryStateProvider, IncludesAutopilotDeploymentState) {
+    NodeRegistry registry;
+    registry.set_model_state(ModelState::Placing);
+
+    DeploymentSnapshot deployment{
+        .state = "deploying",
+        .phase = "loading_weights",
+        .actual_tok_s = 12.5,
+    };
+    RegistryStateProvider provider{registry, {}, nullptr, 0, [&deployment] { return deployment; }};
+
+    auto snapshot = provider.snapshot();
+    EXPECT_EQ(snapshot.state, "deploying");
+    ASSERT_TRUE(snapshot.deploy_phase.has_value());
+    EXPECT_EQ(*snapshot.deploy_phase, "loading_weights");
+    EXPECT_DOUBLE_EQ(snapshot.speeds.actual_tok_s, 12.5);
+
+    deployment.state = "ready";
+    deployment.phase.reset();
+    deployment.actual_tok_s = 24.0;
+    snapshot = provider.snapshot();
+    EXPECT_EQ(snapshot.state, "ready");
+    EXPECT_FALSE(snapshot.deploy_phase.has_value());
+    EXPECT_DOUBLE_EQ(snapshot.speeds.actual_tok_s, 24.0);
+}
+
 TEST(RegistryAgentBackend, NotifiesOncePerMembershipAndFiltersDepartedNodesById) {
     using namespace std::chrono_literals;
     auto now = std::chrono::steady_clock::now();

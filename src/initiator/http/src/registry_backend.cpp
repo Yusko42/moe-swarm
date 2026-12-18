@@ -241,8 +241,9 @@ bool RegistryAgentBackend::is_leave_allowed(const std::string& node_id) const {
 }
 
 RegistryStateProvider::RegistryStateProvider(NodeRegistry& registry, AddressFn address, ChatBackend* chat,
-                                             std::uint32_t total_layers)
-    : registry_(registry), address_(std::move(address)), chat_(chat), total_layers_(total_layers) {}
+                                             std::uint32_t total_layers, DeploymentFn deployment)
+    : registry_(registry), address_(std::move(address)), chat_(chat), total_layers_(total_layers),
+      deployment_(std::move(deployment)) {}
 
 StateSnapshot RegistryStateProvider::snapshot() const {
     StateSnapshot result;
@@ -293,6 +294,12 @@ StateSnapshot RegistryStateProvider::snapshot() const {
         result.speeds.last_answer_tok_s = chat_snapshot.last_answer_tok_s;
         result.queue.active = chat_snapshot.active;
         result.queue.waiting = chat_snapshot.waiting;
+    }
+    if (deployment_) {
+        const auto deployment = deployment_();
+        result.state = deployment.state;
+        result.deploy_phase = deployment.phase;
+        result.speeds.actual_tok_s = deployment.actual_tok_s.value_or(0.0);
     }
     return result;
 }

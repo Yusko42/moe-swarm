@@ -145,7 +145,15 @@ int run_create(const CreateCliArguments& args) {
         });
     dependencies.agent = agent;
     auto state = std::make_shared<http::RegistryStateProvider>(
-        registry, [&server] { return server.address(); }, dependencies.chat.get(), total_layers);
+        registry, [&server] { return server.address(); }, dependencies.chat.get(), total_layers, [&pilot] {
+            http::DeploymentSnapshot snapshot;
+            snapshot.state = std::string{types::to_string(pilot.state())};
+            if (pilot.state() == types::SwarmState::Deploying) {
+                snapshot.phase = std::string{types::to_string(pilot.phase())};
+            }
+            snapshot.actual_tok_s = pilot.actual_tok_s();
+            return snapshot;
+        });
     dependencies.state = state;
     auto handle_http = http::make_event_dispatcher(std::move(dependencies));
     dispatch = [&](const Event& event) {

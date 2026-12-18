@@ -50,15 +50,22 @@ class RegistryAgentBackend final : public AgentBackend {
     NodeCallback on_leave_allowed_;
 };
 
+struct DeploymentSnapshot {
+    std::string state;
+    std::optional<std::string> phase;
+    std::optional<double> actual_tok_s;
+};
+
 // Builds a /api/v1/state snapshot from the existing NodeRegistry (nodes,
 // model state, base measurement) and optional ChatBackend snapshot (queue,
-// last answer speed). Autopilot/deploy progress remains a stub.
+// last answer speed) and optional Autopilot deployment state.
 class RegistryStateProvider final : public StateProvider {
    public:
     using AddressFn = std::function<std::string()>;
+    using DeploymentFn = std::function<DeploymentSnapshot()>;
 
     explicit RegistryStateProvider(NodeRegistry& registry, AddressFn address = {}, ChatBackend* chat = nullptr,
-                                   std::uint32_t total_layers = 0);
+                                   std::uint32_t total_layers = 0, DeploymentFn deployment = {});
     ~RegistryStateProvider() override = default;
 
     [[nodiscard]] StateSnapshot snapshot() const override;
@@ -68,6 +75,7 @@ class RegistryStateProvider final : public StateProvider {
     AddressFn address_;
     ChatBackend* chat_ = nullptr;
     std::uint32_t total_layers_;
+    DeploymentFn deployment_;
 };
 
 }  // namespace swarm::initiator::http

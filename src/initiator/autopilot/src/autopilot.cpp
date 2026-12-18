@@ -115,6 +115,7 @@ struct Autopilot::Impl : std::enable_shared_from_this<Autopilot::Impl> {
     Impl(AutopilotConfig cfg, Dependencies value) : config(std::move(cfg)), deps(std::move(value)) {}
 
     void start_deployment();
+    [[nodiscard]] bool advance_deployment_id();
     void request_disband();
     void publish_disband();
     void poll_disband();
@@ -217,6 +218,15 @@ void Autopilot::Impl::cancel_generations() {
     }
 }
 
+bool Autopilot::Impl::advance_deployment_id() {
+    if (next_deployment_id >= types::kMaxDeploymentId) {
+        abort_deployment(types::ErrorCode::ProtocolError, "Исчерпан диапазон идентификаторов развёртывания");
+        return false;
+    }
+    ++next_deployment_id;
+    return true;
+}
+
 void Autopilot::Impl::start_deployment() {
     // Invariant: the old and new model instances never coexist (§3.1).
     if (state == types::SwarmState::Deploying || state == types::SwarmState::Ready) {
@@ -236,7 +246,9 @@ void Autopilot::Impl::start_deployment() {
     if (deps.registry != nullptr && deps.registry->base_measurement().has_value()) {
         baseline_cached = true;
     }
-    next_deployment_id += 1;
+    if (!advance_deployment_id()) {
+        return;
+    }
     current = DeployContext{};
     current.deployment_id = next_deployment_id;
     state = types::SwarmState::Deploying;
@@ -1021,6 +1033,7 @@ void Autopilot::Impl::handle_node_event_during_deploying(NodeEventKind kind, std
         // The lost node is already marked Lost in the registry, so
         // build_planner_input will filter it out on the next attempt.
         notify("Узел " + std::string(node_id) + " недоступен. Размещение начато заново");
+        composition_changed_during_deploying = false;
         start_rebuild(true);
         return;
     }
@@ -1077,7 +1090,9 @@ void Autopilot::Impl::start_rebuild(bool force) {
     cancel_phase_timer();
     cancel_generations();
 
-    next_deployment_id += 1;
+    if (!advance_deployment_id()) {
+        return;
+    }
     current = DeployContext{};
     current.deployment_id = next_deployment_id;
 

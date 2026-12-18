@@ -1,4 +1,8 @@
-add_library(neighbor STATIC join_options.cpp join_command.cpp)
+find_package(Boost REQUIRED)
+find_package(Threads REQUIRED)
+
+add_library(neighbor STATIC join_options.cpp join_command.cpp console/console.cpp)
+target_link_libraries(neighbor PUBLIC Boost::boost Threads::Threads)
 target_include_directories(neighbor PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(neighbor PUBLIC swarm::types)
 

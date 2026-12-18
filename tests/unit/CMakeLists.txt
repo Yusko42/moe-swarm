@@ -1,5 +1,6 @@
 add_subdirectory(neighbor)
 add_subdirectory(net)
 add_subdirectory(initiator)
+add_subdirectory(measure)
 add_subdirectory(log)
 add_subdirectory(auth)

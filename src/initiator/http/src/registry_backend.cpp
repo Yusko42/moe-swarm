@@ -123,6 +123,8 @@ std::optional<HeartbeatReply> RegistryAgentBackend::heartbeat(const HeartbeatReq
     if (deployment_changed) {
         // All values below describe one deployment. Never carry them across a
         // deployment boundary, even when the first new heartbeat is sparse.
+        observed.rpc_state = RpcState::Absent;
+        observed.rpc_port = 0;
         observed.progress_pct.reset();
         observed.rpc_memory_current_bytes.reset();
         observed.last_error.reset();

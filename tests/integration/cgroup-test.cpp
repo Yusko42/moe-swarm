@@ -1,8 +1,10 @@
 #include "process/cgroup.hpp"
 
 #include <gtest/gtest.h>
+#include <sys/mman.h>
 #include <unistd.h>
 
+#include <cstddef>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -78,9 +80,9 @@ TEST_F(CgroupFilesTest, ResetsMemoryPeakFile) {
     group().reset_memory_peak();
 
     std::ifstream input(directory() / "memory.peak");
-    std::string value;
-    input >> value;
-    EXPECT_EQ(value, "0");
+    char value{};
+    input.get(value);
+    EXPECT_EQ(value, '0');
 }
 
 TEST_F(CgroupFilesTest, DistinguishesUnlimitedFromZero) {
@@ -165,6 +167,45 @@ TEST_F(CgroupFilesTest, RejectsIncompleteEventCounters) {
     } catch (const CgroupUnavailable& error) {
         EXPECT_NE(std::string_view(error.what()).find("memory.events"), std::string_view::npos);
     }
+}
+
+TEST(CgroupTest, TracksMemoryPeakOnTheResetDescriptorAcrossDeployments) {
+    Cgroup current = Cgroup::current();
+    try {
+        if (!current.read_limits().memory_max.has_value()) {
+            GTEST_SKIP() << "A finite cgroup memory.max is required";
+        }
+        current.reset_memory_peak();
+    } catch (const CgroupUnavailable& error) {
+        GTEST_SKIP() << "A writable cgroup is required: " << error.what();
+    }
+
+    const auto allocate_and_release = [](std::size_t size) {
+        void* allocation = ::mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        EXPECT_NE(allocation, MAP_FAILED);
+        if (allocation == MAP_FAILED) {
+            return;
+        }
+        auto* bytes = static_cast<volatile unsigned char*>(allocation);
+        const auto page_size = ::sysconf(_SC_PAGESIZE);
+        ASSERT_GT(page_size, 0);
+        for (std::size_t offset = 0; offset < size; offset += static_cast<std::size_t>(page_size)) {
+            bytes[offset] = 0xA5;
+        }
+        EXPECT_EQ(::munmap(allocation, size), 0);
+    };
+
+    allocate_and_release(64U * 1024U * 1024U);
+    const auto first = current.read_metrics();
+    EXPECT_GT(first.memory_peak, first.memory_current + 32U * 1024U * 1024U);
+
+    current.reset_memory_peak();
+    const auto reset = current.read_metrics();
+    EXPECT_LE(reset.memory_peak, reset.memory_current + 4U * 1024U * 1024U);
+
+    allocate_and_release(8U * 1024U * 1024U);
+    const auto second = current.read_metrics();
+    EXPECT_GT(second.memory_peak, second.memory_current + 4U * 1024U * 1024U);
 }
 
 TEST(CgroupTest, ResolvesCurrentMembership) {

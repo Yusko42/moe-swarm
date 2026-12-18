@@ -175,10 +175,10 @@ TEST(AutopilotIntegrationTest, SuccessfulDeploymentRunsAllPhasesAndDisbands) {
                 if (autopilot->state() == types::SwarmState::Ready && !reached_ready) {
                     reached_ready = true;
                     initial_deployment_id = autopilot->deployment_id();
-                    const auto lost_node = registry.join("late-agent", "late-neighbour", NodeRole::Neighbor,
-                                                         MemoryBudget{8ULL * 1024 * 1024 * 1024,
-                                                                      8ULL * 1024 * 1024 * 1024},
-                                                         NodeCaps{8, 20'000'000'000ULL}, "127.0.0.2");
+                    const auto lost_node =
+                        registry.join("late-agent", "late-neighbour", NodeRole::Neighbor,
+                                      MemoryBudget{8ULL * 1024 * 1024 * 1024, 8ULL * 1024 * 1024 * 1024},
+                                      NodeCaps{8, 20'000'000'000ULL}, "127.0.0.2");
                     EXPECT_TRUE(registry.mark_lost(lost_node.node_id));
                     autopilot->on_node_lost(lost_node.node_id);
                     rebuild_started = true;

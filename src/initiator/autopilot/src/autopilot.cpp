@@ -104,6 +104,7 @@ struct Autopilot::Impl : std::enable_shared_from_this<Autopilot::Impl> {
     std::unique_ptr<dispatcher::GenerationHandle> baseline_generation;
     std::unique_ptr<dispatcher::GenerationHandle> verify_generation;
     detail::PlannerInput planner_input;
+    std::optional<process::Cgroup> deployment_cgroup;
 
     bool engine_stop_in_progress = false;
     bool start_pending = false;
@@ -412,6 +413,7 @@ void Autopilot::Impl::poll_disband() {
 
 void Autopilot::Impl::finish_disband() {
     cancel_phase_timer();
+    deployment_cgroup.reset();
     disband_pending_nodes.clear();
     notify("Рой расформирован\n");
     if (deps.on_shutdown) {
@@ -829,7 +831,8 @@ void Autopilot::Impl::run_loading_phase() {
     }
 
     try {
-        process::Cgroup::current().reset_memory_peak();
+        deployment_cgroup.emplace(process::Cgroup::current());
+        deployment_cgroup->reset_memory_peak();
     } catch (const process::CgroupUnavailable& error) {
         abort_deployment(types::ErrorCode::CgroupUnavailable, error.what());
         return;
@@ -938,7 +941,12 @@ void Autopilot::Impl::run_verify_phase() {
             return item.node_id == planner_input.initiator_node_id;
         })) {
         try {
-            const auto metrics = process::Cgroup::current().read_metrics();
+            if (!deployment_cgroup.has_value()) {
+                abort_deployment(types::ErrorCode::CgroupUnavailable, "Дескриптор cgroup развёртывания недоступен");
+                return;
+            }
+            const auto metrics = deployment_cgroup->read_metrics();
+            deployment_cgroup.reset();
             if (!metrics.limits.memory_max.has_value() ||
                 !deps.registry->update_memory_telemetry(planner_input.initiator_node_id, current.deployment_id,
                                                         MemoryTelemetry{
@@ -955,6 +963,8 @@ void Autopilot::Impl::run_verify_phase() {
             return;
         }
     }
+
+    deployment_cgroup.reset();
 
     std::vector<std::string> expected_node_ids;
     expected_node_ids.reserve(expected.size());
@@ -1046,8 +1056,7 @@ void Autopilot::Impl::complete_deployment() {
     const bool composition_changed = composition_changed_during_deploying;
     const bool rebuild_completed = rebuild_pending && !composition_changed;
     if (deps.registry != nullptr) {
-        const auto model_state = composition_changed ? types::ModelState::RebuildPending
-                                                     : types::ModelState::Ready;
+        const auto model_state = composition_changed ? types::ModelState::RebuildPending : types::ModelState::Ready;
         deps.registry->set_model_state(model_state);
     }
     state = types::SwarmState::Ready;
@@ -1166,6 +1175,7 @@ void Autopilot::Impl::release_remote_rpcs() {
 void Autopilot::Impl::abort_deployment(types::ErrorCode code, std::string_view reason) {
     cancel_phase_timer();
     cancel_generations();
+    deployment_cgroup.reset();
 
     if (deps.registry != nullptr) {
         deps.registry->set_model_state(types::ModelState::NotStarted);

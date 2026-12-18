@@ -144,6 +144,44 @@ TEST_F(AutopilotRebuildTest, MembershipChangesDuringDeployingAreDeferred) {
     EXPECT_EQ(autopilot_->deployment_id(), deployment_id);
 }
 
+// An excluded node that held RPC resources in the previous deployment must be released.
+TEST_F(AutopilotRebuildTest, ExcludedPreviouslyAssignedNodeReceivesRelease) {
+    registry_->register_initiator("agent1", "initiator", MemoryBudget{8ULL * types::kGib, 8ULL * types::kGib},
+                                  NodeCaps{8U, 20'000'000'000ULL});
+    for (const auto& name : {std::string{"n2"}, std::string{"n3"}}) {
+        registry_->join(name, name, NodeRole::Neighbor, MemoryBudget{8ULL * types::kGib, 8ULL * types::kGib},
+                        NodeCaps{8U, 20'000'000'000ULL}, "10.0.0.2");
+    }
+
+    auto excluded = registry_->join("old-agent", "old-agent", NodeRole::Neighbor, MemoryBudget{1U, 1U}, NodeCaps{},
+                                    "10.0.0.4");
+    DesiredState previous_desired;
+    previous_desired.deployment_id = 99;
+    previous_desired.layers = LayerRange{0U, 1U};
+    previous_desired.action = types::AgentCommand::Prepare;
+    previous_desired.command_id = 0;
+    ASSERT_TRUE(registry_->set_desired(excluded.node_id, previous_desired));
+    ASSERT_TRUE(registry_->mark_verified(excluded.node_id, 99, LayerRange{0U, 1U}));
+
+    ObservedState previous_observed;
+    previous_observed.deployment_id = 99;
+    previous_observed.rpc_state = types::RpcState::Running;
+    previous_observed.rpc_port = 50052;
+    previous_observed.seq = 1;
+    ASSERT_EQ(registry_->observe(excluded.node_id, previous_observed), ObserveResult::Ok);
+
+    autopilot_->on_start();
+
+    const auto desired = registry_->find(excluded.node_id);
+    ASSERT_TRUE(desired.has_value());
+    EXPECT_EQ(desired->desired.deployment_id, previous_observed.deployment_id);
+    EXPECT_NE(desired->desired.deployment_id, autopilot_->deployment_id());
+    EXPECT_EQ(desired->desired.action, types::AgentCommand::Release);
+    EXPECT_FALSE(desired->desired.layers.has_value());
+    EXPECT_GT(desired->desired.command_id, previous_desired.command_id);
+    EXPECT_EQ(autopilot_->phase(), types::DeployPhase::RpcStart);
+}
+
 // Baseline is skipped on rebuild
 TEST_F(AutopilotRebuildTest, BaselineIsSkippedOnRebuild) {
     start_deployment_with_neighbours();

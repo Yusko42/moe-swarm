@@ -110,6 +110,11 @@ struct Autopilot::Impl : std::enable_shared_from_this<Autopilot::Impl> {
     bool rebuild_pending = false;
     bool composition_changed_during_deploying = false;
     std::vector<std::function<void()>> after_engine_stop;
+    struct PendingRelease {
+        std::string node_id;
+        std::uint64_t command_id = 0;
+    };
+    std::vector<PendingRelease> pending_release_commands;
     std::uint64_t next_command_id = 0;
     std::uint64_t disband_command_id = 0;
     std::chrono::steady_clock::time_point disband_deadline{};
@@ -690,17 +695,71 @@ void Autopilot::Impl::run_rpc_start_phase() {
         return;
     }
     const auto ranges = detail::planned_ranges(*current.placement, planner_input.ids, planner_input.initiator_node_id);
+    std::vector<std::string> planned_neighbours;
+    planned_neighbours.reserve(ranges.size());
+    pending_release_commands.clear();
+
     for (const auto& item : ranges) {
         if (item.node_id == planner_input.initiator_node_id) {
             continue;
         }
+        planned_neighbours.push_back(item.node_id);
         DesiredState desired;
         desired.deployment_id = current.deployment_id;
         desired.layers = item.range;
         desired.action = types::AgentCommand::Prepare;
+        desired.command_id = ++next_command_id;
         if (!deps.registry->set_desired(item.node_id, desired)) {
             abort_deployment(types::ErrorCode::ProtocolError, "Не удалось назначить слои узлу " + item.node_id);
             return;
+        }
+    }
+
+    // A node that held RPC resources in the previous deployment must receive
+    // an explicit release when it is no longer part of the new placement.
+    // Prepare commands above fence old deployments on nodes that remain assigned.
+    const auto now = std::chrono::steady_clock::now();
+    for (const auto& node : deps.registry->snapshot()) {
+        if (node.role != NodeRole::Neighbor ||
+            std::find(planned_neighbours.begin(), planned_neighbours.end(), node.node_id) != planned_neighbours.end()) {
+            continue;
+        }
+        if (node.state == types::NodeState::Lost || node.state == types::NodeState::Left) {
+            continue;
+        }
+        const bool stale = deps.registry->is_stale(node.node_id, now, AvailabilityContext::Deploying);
+
+        const bool had_allocation = node.desired.layers.has_value() && node.desired.layers->count() > 0U;
+        const bool rpc_may_be_active = node.observed.rpc_state != types::RpcState::Absent &&
+                                       node.observed.rpc_state != types::RpcState::Stopped;
+        if (!had_allocation && !rpc_may_be_active && node.state != types::NodeState::Assigned) {
+            continue;
+        }
+
+        DesiredState desired;
+        if (node.desired.action == types::AgentCommand::Prepare &&
+            node.desired.deployment_id != kNoDeployment) {
+            desired.deployment_id = node.desired.deployment_id;
+        } else if (node.observed.deployment_id != kNoDeployment) {
+            desired.deployment_id = node.observed.deployment_id;
+        } else {
+            desired.deployment_id = node.desired.deployment_id;
+        }
+        if (desired.deployment_id == kNoDeployment) {
+            abort_deployment(types::ErrorCode::ProtocolError,
+                             "Неизвестен deployment_id старого RPC узла " + node.node_id);
+            return;
+        }
+        desired.action = types::AgentCommand::Release;
+        desired.command_id = ++next_command_id;
+        if (!deps.registry->set_desired(node.node_id, desired)) {
+            abort_deployment(types::ErrorCode::ProtocolError, "Не удалось освободить RPC узла " + node.node_id);
+            return;
+        }
+        // Keep the release as desired state for stale nodes, but do not block
+        // deployment on a heartbeat from a node that is currently unavailable.
+        if (!stale) {
+            pending_release_commands.push_back(PendingRelease{node.node_id, desired.command_id});
         }
     }
     // Poll until every planned neighbour reports Running with our deployment_id.
@@ -1234,6 +1293,28 @@ bool Autopilot::Impl::all_rpc_ready() const {
             return false;
         }
         if (record->observed.deployment_id != current.deployment_id) {
+            return false;
+        }
+    }
+
+    // Do not load weights until every excluded old RPC has acknowledged release
+    // and its heartbeat confirms that the process is no longer running.
+    for (const auto& pending : pending_release_commands) {
+        const auto record = deps.registry->find(pending.node_id);
+        if (!record.has_value()) {
+            return false;
+        }
+        if (record->state == types::NodeState::Lost || record->state == types::NodeState::Left) {
+            continue;
+        }
+        const auto result =
+            std::find_if(record->observed.command_results.begin(), record->observed.command_results.end(),
+                         [&pending](const CommandResult& item) { return item.command_id == pending.command_id; });
+        if (result == record->observed.command_results.end() || result->status != CommandResultStatus::Succeeded) {
+            return false;
+        }
+        if (record->observed.rpc_state != types::RpcState::Absent &&
+            record->observed.rpc_state != types::RpcState::Stopped) {
             return false;
         }
     }

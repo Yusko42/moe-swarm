@@ -64,9 +64,14 @@ void set_engine_oom_score(int socket) noexcept {
     close(file);
 }
 
-[[noreturn]] void exec_child(int socket, int pipe_write, Role role, pid_t parent, char* const* argv) noexcept {
+struct ChildFileDescriptors {
+    int socket = -1;
+    int pipe_write = -1;
+};
+
+[[noreturn]] void exec_child(ChildFileDescriptors fds, Role role, pid_t parent, char* const* argv) noexcept {
     if (prctl(PR_SET_PDEATHSIG, SIGKILL, 0L, 0L, 0L) < 0) {
-        fail_child(socket, {"prctl(PR_SET_PDEATHSIG)"});
+        fail_child(fds.socket, {"prctl(PR_SET_PDEATHSIG)"});
     }
     if (getppid() != parent) {
         _exit(127);
@@ -74,7 +79,7 @@ void set_engine_oom_score(int socket) noexcept {
 
     // The parent releases the child only after acquiring its pidfd.
     char start{};
-    auto received = TEMP_FAILURE_RETRY(recv(socket, &start, sizeof(start), 0));
+    auto received = TEMP_FAILURE_RETRY(recv(fds.socket, &start, sizeof(start), 0));
     if (received != sizeof(start)) {
         _exit(127);
     }
@@ -84,7 +89,7 @@ void set_engine_oom_score(int socket) noexcept {
     action.sa_handler = SIG_DFL;
     sigemptyset(&action.sa_mask);
     if (sigaction(SIGTERM, &action, nullptr) < 0) {
-        fail_child(socket, {"sigaction(SIGTERM)"});
+        fail_child(fds.socket, {"sigaction(SIGTERM)"});
     }
     sigset_t signals;
     sigemptyset(&signals);
@@ -92,14 +97,14 @@ void set_engine_oom_score(int socket) noexcept {
     const int mask_error = pthread_sigmask(SIG_UNBLOCK, &signals, nullptr);
     if (mask_error != 0) {
         errno = mask_error;
-        fail_child(socket, {"unblock SIGTERM"});
+        fail_child(fds.socket, {"unblock SIGTERM"});
     }
     if (role == Role::Engine) {
-        set_engine_oom_score(socket);
+        set_engine_oom_score(fds.socket);
     }
-    redirect_output(pipe_write);
+    redirect_output(fds.pipe_write);
     execv(argv[0], argv);
-    fail_child(socket, {"execv"});
+    fail_child(fds.socket, {"execv"});
 }
 
 std::vector<char*> make_argv(std::string& executable, std::vector<std::string>& arguments) {
@@ -182,7 +187,12 @@ ChildProcess ChildProcess::spawn(Role role, std::string executable, std::vector<
         close(sockets[0]);
         close(output_pipe[0]);
 
-        exec_child(sockets[1], output_pipe[1], role, parent, raw_argv);
+        exec_child(
+            ChildFileDescriptors{
+                .socket = sockets[1],
+                .pipe_write = output_pipe[1],
+            },
+            role, parent, raw_argv);
     }
 
     const int fork_error = errno;

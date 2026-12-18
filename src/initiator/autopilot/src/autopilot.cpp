@@ -1145,17 +1145,12 @@ void Autopilot::Impl::release_remote_rpcs() {
         const bool observed_deployment_available = node.observed.deployment_id != kNoDeployment;
         const bool desired_deployment_available = node.desired.deployment_id != kNoDeployment;
 
-        std::uint64_t deployment_id = kNoDeployment;
-
-        if (rpc_may_be_active && observed_deployment_available) {
-            deployment_id = node.observed.deployment_id;
-        } else if (prepare_pending && desired_deployment_available) {
-            deployment_id = node.desired.deployment_id;
-        } else if (observed_deployment_available) {
-            deployment_id = node.observed.deployment_id;
-        } else if (desired_deployment_available) {
-            deployment_id = node.desired.deployment_id;
-        }
+        const std::uint64_t deployment_id =
+            rpc_may_be_active && observed_deployment_available ? node.observed.deployment_id
+            : prepare_pending && desired_deployment_available  ? node.desired.deployment_id
+            : observed_deployment_available                    ? node.observed.deployment_id
+            : desired_deployment_available                     ? node.desired.deployment_id
+                                                               : kNoDeployment;
 
         if (deployment_id == kNoDeployment) {
             notify("Не удалось определить deployment_id RPC узла " + node.node_id + " для освобождения\n");

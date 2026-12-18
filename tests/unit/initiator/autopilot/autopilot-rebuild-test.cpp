@@ -92,6 +92,12 @@ TEST_F(AutopilotRebuildTest, NodeLostDuringDeployingRestartsFromMeasure) {
     start_deployment_with_neighbours();
     const auto first_deployment_id = autopilot_->deployment_id();
     EXPECT_EQ(autopilot_->state(), types::SwarmState::Deploying);
+    for (const auto& node_id : neighbours_) {
+        const auto node = registry_->find(node_id);
+        ASSERT_TRUE(node.has_value());
+        EXPECT_EQ(node->desired.action, types::AgentCommand::Prepare);
+        EXPECT_EQ(node->desired.deployment_id, first_deployment_id);
+    }
 
     // Mark the neighbour as lost in the registry, then notify autopilot.
     registry_->mark_lost(neighbours_.front());

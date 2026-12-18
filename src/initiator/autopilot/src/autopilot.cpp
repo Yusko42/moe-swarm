@@ -627,8 +627,6 @@ void Autopilot::Impl::run_rpc_start_phase() {
         abort_deployment(types::ErrorCode::ProtocolError, "Раскладка недоступна");
         return;
     }
-    // DesiredState carries (deployment_id, layers); the registry contract has no
-    // `action` field yet, so this pair is the RPC start command.
     const auto ranges = detail::planned_ranges(*current.placement, planner_input.ids, planner_input.initiator_node_id);
     for (const auto& item : ranges) {
         if (item.node_id == planner_input.initiator_node_id) {
@@ -637,6 +635,7 @@ void Autopilot::Impl::run_rpc_start_phase() {
         DesiredState desired;
         desired.deployment_id = current.deployment_id;
         desired.layers = item.range;
+        desired.action = types::AgentCommand::Prepare;
         if (!deps.registry->set_desired(item.node_id, desired)) {
             abort_deployment(types::ErrorCode::ProtocolError, "Не удалось назначить слои узлу " + item.node_id);
             return;

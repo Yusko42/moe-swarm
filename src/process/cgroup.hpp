@@ -52,6 +52,8 @@ class Cgroup {
     // Tightest ancestor limits and whether an OOM at one of them can kill the whole node.
     [[nodiscard]] CgroupAncestorLimits ancestor_limits() const;
     [[nodiscard]] CgroupMetrics read_metrics() const;
+    // Reset memory.peak to the current usage before a new deployment starts.
+    void reset_memory_peak() const;
 
    private:
     std::filesystem::path directory_;

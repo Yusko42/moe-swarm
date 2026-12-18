@@ -113,7 +113,7 @@ void ChildProcess::stop() {
     if (!exited_before(pidfd_, Clock::now() + kStopGrace)) {
         send_signal(pidfd_, SIGKILL);
     }
-    wait();
+    static_cast<void>(wait());
 }
 
 }  // namespace swarm::process

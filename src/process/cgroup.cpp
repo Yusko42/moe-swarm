@@ -299,6 +299,19 @@ CgroupAncestorLimits Cgroup::ancestor_limits() const {
     return result;
 }
 
+void Cgroup::reset_memory_peak() const {
+    const auto peak = directory_ / "memory.peak";
+    std::ofstream output(peak);
+    if (!output) {
+        throw CgroupUnavailable("Не удалось открыть " + peak.string());
+    }
+    output << "0";
+    output.flush();
+    if (!output) {
+        throw CgroupUnavailable("Не удалось сбросить " + peak.string());
+    }
+}
+
 CgroupMetrics Cgroup::read_metrics() const {
     const auto current = directory_ / "memory.current";
     const auto peak = directory_ / "memory.peak";

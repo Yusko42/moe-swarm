@@ -1,10 +1,13 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
+
 #include <cstdint>
 #include <optional>
 
 #include "autopilot/detail/baseline_mode.hpp"
 #include "autopilot/detail/memory_verification.hpp"
+#include "autopilot/detail/placement_verification.hpp"
 #include "autopilot/detail/planner_bridge.hpp"
 #include "registry/node_registry.hpp"
 #include "types/types.hpp"
@@ -68,6 +71,40 @@ TEST_F(AutopilotVerifyTest, DivergenceOfOneLayerIsTolerated) {
     const auto& node_id = neighbours_.front();
     ASSERT_TRUE(registry_.mark_verified(node_id, kDeployment, LayerRange{0U, 14U}));
     EXPECT_FALSE(registry_.placement_mismatch(node_id));
+}
+
+TEST(PlacementProbeResultTest, RejectsResultFromAnotherDeployment) {
+    const PlacementProbeResult result{.deployment_id = 6, .nodes = {ObservedLayers{"n1", LayerRange{0U, 4U}}}};
+
+    EXPECT_FALSE(detail::belongs_to_deployment(result, 7));
+    EXPECT_TRUE(detail::belongs_to_deployment(result, 6));
+}
+
+TEST_F(AutopilotVerifyTest, InitiatorMemoryTelemetryIsRequiredWhenItOwnsLayers) {
+    const auto nodes = registry_.snapshot();
+    const auto initiator = std::find_if(nodes.begin(), nodes.end(), [](const NodeRecord& node) {
+        return node.role == NodeRole::Initiator;
+    });
+    ASSERT_NE(initiator, nodes.end());
+
+    const std::vector<std::string> expected{initiator->node_id};
+    const auto failure = detail::verify_memory_telemetry(expected, nodes, kDeployment);
+
+    ASSERT_TRUE(failure.has_value());
+    EXPECT_EQ(failure->node_id, initiator->node_id);
+    EXPECT_EQ(failure->reason, "stale_memory_telemetry");
+}
+
+TEST_F(AutopilotVerifyTest, InitiatorMemoryTelemetryForCurrentDeploymentIsAccepted) {
+    const auto nodes = registry_.snapshot();
+    const auto initiator = std::find_if(nodes.begin(), nodes.end(), [](const NodeRecord& node) {
+        return node.role == NodeRole::Initiator;
+    });
+    ASSERT_NE(initiator, nodes.end());
+    ASSERT_TRUE(registry_.update_memory_telemetry(initiator->node_id, kDeployment, 700U, 1000U, 900U));
+
+    const std::vector<std::string> expected{initiator->node_id};
+    EXPECT_FALSE(detail::verify_memory_telemetry(expected, registry_.snapshot(), kDeployment).has_value());
 }
 
 TEST_F(AutopilotVerifyTest, MemoryTelemetryForCurrentDeploymentIsAccepted) {

@@ -40,6 +40,7 @@ class CgroupFilesTest : public ::testing::Test {
     }
 
     [[nodiscard]] Cgroup group() const { return Cgroup(directory_); }
+    [[nodiscard]] const fs::path& directory() const { return directory_; }
 
    private:
     fs::path directory_;
@@ -69,6 +70,17 @@ TEST_F(CgroupFilesTest, ReadsSnapshotInKernelUnits) {
     EXPECT_EQ(metrics.memory_pressure, pressure);
     EXPECT_EQ(metrics.cpu_stat.at("usage_usec"), 100U);
     EXPECT_FALSE(metrics.pids_max);
+}
+
+TEST_F(CgroupFilesTest, ResetsMemoryPeakFile) {
+    write("memory.peak", "4194304\n");
+
+    group().reset_memory_peak();
+
+    std::ifstream input(directory() / "memory.peak");
+    std::string value;
+    input >> value;
+    EXPECT_EQ(value, "0");
 }
 
 TEST_F(CgroupFilesTest, DistinguishesUnlimitedFromZero) {

@@ -108,6 +108,10 @@ class NodeRegistry {
     // Desired / observed reconciliation.
     bool set_desired(const std::string& node_id, DesiredState desired);
     ObserveResult observe(const std::string& node_id, const ObservedState& observed);
+    // Store local cgroup telemetry for the initiator and bind it to one deployment.
+    bool update_memory_telemetry(const std::string& node_id, std::uint64_t deployment_id,
+                                 std::uint64_t current_bytes, std::uint64_t limit_bytes,
+                                 std::uint64_t peak_bytes);
 
     // Node explicitly leaving the swarm (FT-2.3.1 "Выход").
     bool mark_left(const std::string& node_id);

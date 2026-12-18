@@ -37,6 +37,12 @@ struct ObservedLayers {
     LayerRange range;
 };
 
+// Placement diagnostics are valid only for the deployment that produced them.
+struct PlacementProbeResult {
+    types::DeploymentId deployment_id = 0;
+    std::vector<ObservedLayers> nodes;
+};
+
 // Autopilot owns the swarm-level deployment state machine.
 //
 // Responsibility (architecture §3.1):
@@ -66,7 +72,7 @@ class Autopilot {
 
     // Source of the actual placement for the verify phase (§4.6). The callback
     // must return every node in the placement; missing data fails verification.
-    using PlacementProbe = std::function<std::optional<std::vector<ObservedLayers>>()>;
+    using PlacementProbe = std::function<std::optional<PlacementProbeResult>()>;
     using ShutdownCallback = std::function<void()>;
 
     struct Dependencies {

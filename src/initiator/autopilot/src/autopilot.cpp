@@ -19,6 +19,7 @@
 #include "autopilot/detail/loading_timeout.hpp"
 #include "autopilot/detail/memory_verification.hpp"
 #include "autopilot/detail/planner_bridge.hpp"
+#include "autopilot/detail/placement_verification.hpp"
 #include "dispatcher/chat_dispatcher.hpp"
 #include "engine/engine.hpp"
 #include "engine/launch_config.hpp"
@@ -28,6 +29,7 @@
 #include "model_profile.hpp"
 #include "planner/planner.hpp"
 #include "planner/prediction.hpp"
+#include "process/cgroup.hpp"
 #include "registry/node_registry.hpp"
 
 namespace swarm::initiator::autopilot {
@@ -757,6 +759,13 @@ void Autopilot::Impl::run_loading_phase() {
         return;
     }
 
+    try {
+        process::Cgroup::current().reset_memory_peak();
+    } catch (const process::CgroupUnavailable& error) {
+        abort_deployment(types::ErrorCode::CgroupUnavailable, error.what());
+        return;
+    }
+
     const auto started = deps.engine->start(launch);
     if (!started.has_value()) {
         abort_deployment(engine::to_error_code(started.error()), "Не удалось запустить движок");
@@ -830,7 +839,7 @@ void Autopilot::Impl::run_verify_phase() {
         return;
     }
 
-    std::optional<std::vector<ObservedLayers>> probed;
+    std::optional<PlacementProbeResult> probed;
     try {
         probed = deps.placement_probe();
     } catch (const std::exception& error) {
@@ -838,17 +847,41 @@ void Autopilot::Impl::run_verify_phase() {
                          std::string("Не удалось получить фактическую раскладку: ") + error.what());
         return;
     }
-    if (!probed.has_value() || probed->empty()) {
+    if (!probed.has_value() || probed->nodes.empty()) {
         abort_deployment(types::ErrorCode::PlacementMismatch, "Фактическая раскладка не получена");
+        return;
+    }
+    if (!detail::belongs_to_deployment(*probed, current.deployment_id)) {
+        abort_deployment(types::ErrorCode::PlacementMismatch,
+                         "Фактическая раскладка относится к другому deployment_id");
         return;
     }
 
     const auto expected =
         detail::planned_ranges(*current.placement, planner_input.ids, planner_input.initiator_node_id);
-    if (probed->size() != expected.size()) {
+    if (probed->nodes.size() != expected.size()) {
         abort_deployment(types::ErrorCode::PlacementMismatch,
                          "Число узлов в фактической раскладке не совпадает с планом");
         return;
+    }
+
+    if (std::ranges::any_of(expected, [this](const detail::PlannedRange& item) {
+            return item.node_id == planner_input.initiator_node_id;
+        })) {
+        try {
+            const auto metrics = process::Cgroup::current().read_metrics();
+            if (!metrics.limits.memory_max.has_value() ||
+                !deps.registry->update_memory_telemetry(planner_input.initiator_node_id, current.deployment_id,
+                                                        metrics.memory_current, *metrics.limits.memory_max,
+                                                        metrics.memory_peak)) {
+                abort_deployment(types::ErrorCode::CgroupUnavailable,
+                                 "Не удалось получить телеметрию памяти инициатора");
+                return;
+            }
+        } catch (const process::CgroupUnavailable& error) {
+            abort_deployment(types::ErrorCode::CgroupUnavailable, error.what());
+            return;
+        }
     }
 
     std::vector<std::string> expected_node_ids;
@@ -865,10 +898,11 @@ void Autopilot::Impl::run_verify_phase() {
     }
 
     for (const auto& planned : expected) {
-        const auto actual = std::find_if(probed->begin(), probed->end(), [&planned](const ObservedLayers& item) {
-            return item.node_id == planned.node_id;
-        });
-        if (actual == probed->end() || actual->range.empty()) {
+        const auto actual = std::find_if(
+            probed->nodes.begin(), probed->nodes.end(), [&planned](const ObservedLayers& item) {
+                return item.node_id == planned.node_id;
+            });
+        if (actual == probed->nodes.end() || actual->range.empty()) {
             abort_deployment(types::ErrorCode::PlacementMismatch,
                              "В фактической раскладке отсутствует узел " + planned.node_id);
             return;

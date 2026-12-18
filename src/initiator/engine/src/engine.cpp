@@ -630,7 +630,7 @@ boost::asio::awaitable<void> Engine::stop() {
     }
 
     if (impl_->child->pidfd() >= 0) {
-        impl_->child->wait();
+        static_cast<void>(impl_->child->wait());
     }
 
     impl_->state.store(types::RpcState::Stopped);

@@ -116,6 +116,24 @@ ObserveResult NodeRegistry::observe(const std::string& node_id, const ObservedSt
     return version_mismatch ? ObserveResult::VersionMismatch : ObserveResult::Ok;
 }
 
+bool NodeRegistry::update_memory_telemetry(const std::string& node_id, std::uint64_t deployment_id,
+                                           std::uint64_t current_bytes, std::uint64_t limit_bytes,
+                                           std::uint64_t peak_bytes) {
+    std::lock_guard lock{mu_};
+    const auto it = by_node_id_.find(node_id);
+    if (it == by_node_id_.end() || it->second.role != NodeRole::Initiator || deployment_id == kNoDeployment ||
+        it->second.desired.deployment_id > deployment_id) {
+        return false;
+    }
+
+    auto& observed = it->second.observed;
+    observed.memory_deployment_id = deployment_id;
+    observed.memory_current_bytes = current_bytes;
+    observed.memory_limit_bytes = limit_bytes;
+    observed.memory_peak_bytes = peak_bytes;
+    return true;
+}
+
 bool NodeRegistry::mark_left(const std::string& node_id) {
     std::lock_guard lock{mu_};
     const auto it = by_node_id_.find(node_id);

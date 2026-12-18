@@ -21,6 +21,7 @@ target_link_libraries(swarm_autopilot
         swarm::dispatcher
         swarm::engine
         swarm::planner
+        swarm::process
         swarm::loop
         model_profile
         tl::expected

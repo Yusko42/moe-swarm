@@ -18,8 +18,8 @@
 #include "autopilot/detail/baseline_mode.hpp"
 #include "autopilot/detail/loading_timeout.hpp"
 #include "autopilot/detail/memory_verification.hpp"
-#include "autopilot/detail/planner_bridge.hpp"
 #include "autopilot/detail/placement_verification.hpp"
+#include "autopilot/detail/planner_bridge.hpp"
 #include "dispatcher/chat_dispatcher.hpp"
 #include "engine/engine.hpp"
 #include "engine/launch_config.hpp"
@@ -746,15 +746,14 @@ void Autopilot::Impl::run_rpc_start_phase() {
         const bool stale = deps.registry->is_stale(node.node_id, now, AvailabilityContext::Deploying);
 
         const bool had_allocation = node.desired.layers.has_value() && node.desired.layers->count() > 0U;
-        const bool rpc_may_be_active = node.observed.rpc_state != types::RpcState::Absent &&
-                                       node.observed.rpc_state != types::RpcState::Stopped;
+        const bool rpc_may_be_active =
+            node.observed.rpc_state != types::RpcState::Absent && node.observed.rpc_state != types::RpcState::Stopped;
         if (!had_allocation && !rpc_may_be_active && node.state != types::NodeState::Assigned) {
             continue;
         }
 
         DesiredState desired;
-        if (node.desired.action == types::AgentCommand::Prepare &&
-            node.desired.deployment_id != kNoDeployment) {
+        if (node.desired.action == types::AgentCommand::Prepare && node.desired.deployment_id != kNoDeployment) {
             desired.deployment_id = node.desired.deployment_id;
         } else if (node.observed.deployment_id != kNoDeployment) {
             desired.deployment_id = node.observed.deployment_id;
@@ -973,10 +972,9 @@ void Autopilot::Impl::run_verify_phase() {
     }
 
     for (const auto& planned : expected) {
-        const auto actual = std::find_if(
-            probed->nodes.begin(), probed->nodes.end(), [&planned](const ObservedLayers& item) {
-                return item.node_id == planned.node_id;
-            });
+        const auto actual =
+            std::find_if(probed->nodes.begin(), probed->nodes.end(),
+                         [&planned](const ObservedLayers& item) { return item.node_id == planned.node_id; });
         if (actual == probed->nodes.end() || actual->range.empty()) {
             abort_deployment(types::ErrorCode::PlacementMismatch,
                              "В фактической раскладке отсутствует узел " + planned.node_id);

@@ -115,8 +115,8 @@ TEST(NodeRegistryObserve, EmptyDeploymentMapsToNoDeployment) {
 
 TEST(NodeRegistry, StoresInitiatorMemoryTelemetryForDeployment) {
     NodeRegistry registry;
-    const auto initiator = registry.register_initiator("init-agent", "pc-0", MemoryBudget{8 * kGib, 7 * kGib},
-                                                        NodeCaps{});
+    const auto initiator =
+        registry.register_initiator("init-agent", "pc-0", MemoryBudget{8 * kGib, 7 * kGib}, NodeCaps{});
 
     ASSERT_TRUE(registry.update_memory_telemetry(initiator.node_id, 4, 5 * kGib, 8 * kGib, 6 * kGib));
 
@@ -137,8 +137,8 @@ TEST(NodeRegistry, RejectsMemoryTelemetryForUnknownOrNeighborNodes) {
 
 TEST(NodeRegistry, RejectsStaleInitiatorMemoryTelemetry) {
     NodeRegistry registry;
-    const auto initiator = registry.register_initiator("init-agent", "pc-0", MemoryBudget{8 * kGib, 7 * kGib},
-                                                        NodeCaps{});
+    const auto initiator =
+        registry.register_initiator("init-agent", "pc-0", MemoryBudget{8 * kGib, 7 * kGib}, NodeCaps{});
     DesiredState desired;
     desired.deployment_id = 5;
     registry.set_desired(initiator.node_id, desired);

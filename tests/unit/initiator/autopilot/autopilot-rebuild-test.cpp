@@ -10,8 +10,8 @@
 #include "autopilot/autopilot.hpp"
 #include "autopilot/autopilot_config.hpp"
 #include "dispatcher/chat_dispatcher.hpp"
-#include "engine/engine.hpp"
 #include "dispatcher/engine_gateway.hpp"
+#include "engine/engine.hpp"
 #include "loop/event_loop.hpp"
 #include "loop/timer_service.hpp"
 #include "registry/node_registry.hpp"
@@ -156,8 +156,8 @@ TEST_F(AutopilotRebuildTest, ExcludedPreviouslyAssignedNodeReceivesRelease) {
                         NodeCaps{8U, 20'000'000'000ULL}, "10.0.0.2");
     }
 
-    auto excluded = registry_->join("old-agent", "old-agent", NodeRole::Neighbor, MemoryBudget{1U, 1U}, NodeCaps{},
-                                    "10.0.0.4");
+    auto excluded =
+        registry_->join("old-agent", "old-agent", NodeRole::Neighbor, MemoryBudget{1U, 1U}, NodeCaps{}, "10.0.0.4");
     DesiredState previous_desired;
     previous_desired.deployment_id = 99;
     previous_desired.layers = LayerRange{0U, 1U};
@@ -187,9 +187,9 @@ TEST_F(AutopilotRebuildTest, ExcludedPreviouslyAssignedNodeReceivesRelease) {
 
 // An interrupted baseline is cached as unavailable and is never retried.
 TEST_F(AutopilotRebuildTest, InterruptedBaselineIsNotRepeatedAfterRebuild) {
-    const auto temp_dir = std::filesystem::temp_directory_path() /
-                          ("swarm-autopilot-baseline-" +
-                           std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    const auto temp_dir =
+        std::filesystem::temp_directory_path() /
+        ("swarm-autopilot-baseline-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     std::filesystem::create_directories(temp_dir);
     const auto executable = temp_dir / "fake-engine.sh";
     {
@@ -197,15 +197,14 @@ TEST_F(AutopilotRebuildTest, InterruptedBaselineIsNotRepeatedAfterRebuild) {
         ASSERT_TRUE(script.good());
         script << "#!/bin/sh\nexec /bin/sleep 60\n";
     }
-    std::filesystem::permissions(executable, std::filesystem::perms::owner_exec |
-                                                  std::filesystem::perms::owner_read |
-                                                  std::filesystem::perms::owner_write);
+    std::filesystem::permissions(executable, std::filesystem::perms::owner_exec | std::filesystem::perms::owner_read |
+                                                 std::filesystem::perms::owner_write);
 
     registry_->register_initiator("agent1", "initiator", MemoryBudget{8ULL * types::kGib, 8ULL * types::kGib},
                                   NodeCaps{8U, 20'000'000'000ULL});
-    auto neighbour = registry_->join("n2", "n2", NodeRole::Neighbor,
-                                     MemoryBudget{8ULL * types::kGib, 8ULL * types::kGib},
-                                     NodeCaps{8U, 20'000'000'000ULL}, "10.0.0.2");
+    auto neighbour =
+        registry_->join("n2", "n2", NodeRole::Neighbor, MemoryBudget{8ULL * types::kGib, 8ULL * types::kGib},
+                        NodeCaps{8U, 20'000'000'000ULL}, "10.0.0.2");
     engine_ = std::make_unique<engine::Engine>(*loop_, executable);
     deps.engine = engine_.get();
     autopilot_ = std::make_unique<Autopilot>(config, deps);

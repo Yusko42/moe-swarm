@@ -34,3 +34,9 @@ target_compile_definitions(autopilot-state-machine-test PRIVATE
 target_compile_definitions(autopilot-rebuild-test PRIVATE
     TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/unit/data"
 )
+
+swarm_add_test(
+    NAME autopilot-loading-timeout-test
+    SOURCES loading-timeout-test.cpp
+    LIBS swarm::autopilot swarm::registry
+)

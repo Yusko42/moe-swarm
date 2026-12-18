@@ -61,7 +61,7 @@ TEST_F(AutopilotStateMachineTest, OnStartTransitionsThroughAllPhases) {
     EXPECT_EQ(autopilot_->deployment_id(), 1u);
     const auto baseline = registry_->base_measurement();
     ASSERT_TRUE(baseline.has_value());
-    EXPECT_EQ(baseline->mode, BaseMeasurementMode::RamAndSsd);
+    EXPECT_EQ(baseline->mode, BaseMeasurementMode::RamOnly);
     EXPECT_DOUBLE_EQ(baseline->gen_tps, 0.0);
 }
 

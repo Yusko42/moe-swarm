@@ -16,6 +16,7 @@ struct DeployContext {
     types::DeploymentId deployment_id = 0;
     types::DeployPhase phase = types::DeployPhase::Baseline;
     std::chrono::steady_clock::time_point phase_started_at{};
+    std::chrono::milliseconds phase_timeout{0};
     std::optional<planner::Placement> placement;
     std::uint64_t timer_id = 0;
     bool baseline_done = false;

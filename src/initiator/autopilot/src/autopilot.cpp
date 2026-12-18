@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "autopilot/detail/baseline_mode.hpp"
+#include "autopilot/detail/loading_timeout.hpp"
 #include "autopilot/detail/memory_verification.hpp"
 #include "autopilot/detail/planner_bridge.hpp"
 #include "dispatcher/chat_dispatcher.hpp"
@@ -437,10 +438,25 @@ void Autopilot::Impl::start_phase(types::DeployPhase phase) {
     cancel_phase_timer();
     current.phase = phase;
     current.phase_started_at = std::chrono::steady_clock::now();
+    current.phase_timeout = phase_timeout(config, phase);
+    if (phase == types::DeployPhase::LoadingWeights && current.placement.has_value() && deps.registry != nullptr) {
+        std::error_code file_error;
+        const auto model_size = std::filesystem::file_size(config.model_path, file_error);
+        if (!file_error) {
+            const auto records = deps.registry->snapshot();
+            const auto ranges = detail::planned_ranges(*current.placement, planner_input.ids,
+                                                       planner_input.initiator_node_id);
+            const auto estimated = detail::estimate_loading_timeout(
+                model_size, current.placement->n_layers_total, ranges, records, planner_input.initiator_node_id);
+            if (estimated.has_value()) {
+                current.phase_timeout = *estimated;
+            }
+        }
+    }
 
     if (deps.timers != nullptr) {
         Event event = TimerExpired{0, current.deployment_id};
-        current.timer_id = deps.timers->schedule(phase_timeout(config, phase), std::move(event));
+        current.timer_id = deps.timers->schedule(current.phase_timeout, std::move(event));
     }
 
     switch (phase) {
@@ -748,7 +764,7 @@ void Autopilot::Impl::run_loading_phase() {
     }
 
     const auto deployment_id = current.deployment_id;
-    const auto timeout = phase_timeout(config, types::DeployPhase::LoadingWeights);
+    const auto timeout = current.phase_timeout;
 
     boost::asio::co_spawn(
         deps.loop->ioc(),

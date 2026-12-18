@@ -146,6 +146,7 @@ struct Autopilot::Impl : std::enable_shared_from_this<Autopilot::Impl> {
     void handle_engine_failed(types::DeploymentId deployment_id, engine::EngineError error);
 
     void cancel_phase_timer();
+    void cancel_generations();
     void notify(std::string_view message) const;
 };
 
@@ -161,6 +162,7 @@ Autopilot::~Autopilot() {
     // out instead of touching dependencies it does not own.
     impl_->shutting_down = true;
     impl_->cancel_phase_timer();
+    impl_->cancel_generations();
 }
 
 void Autopilot::on_start() { impl_->start_deployment(); }
@@ -202,6 +204,17 @@ void Autopilot::Impl::cancel_phase_timer() {
         deps.timers->cancel(current.timer_id);
     }
     current.timer_id = 0;
+}
+
+void Autopilot::Impl::cancel_generations() {
+    if (baseline_generation) {
+        baseline_generation->cancel();
+        baseline_generation.reset();
+    }
+    if (verify_generation) {
+        verify_generation->cancel();
+        verify_generation.reset();
+    }
 }
 
 void Autopilot::Impl::start_deployment() {
@@ -256,14 +269,7 @@ void Autopilot::Impl::request_disband() {
     rebuild_pending = false;
     composition_changed_during_deploying = false;
     state = types::SwarmState::Disbanding;
-    if (verify_generation) {
-        verify_generation->cancel();
-        verify_generation.reset();
-    }
-    if (baseline_generation) {
-        baseline_generation->cancel();
-        baseline_generation.reset();
-    }
+    cancel_generations();
     if (deps.registry != nullptr) {
         deps.registry->set_model_state(types::ModelState::NotStarted);
     }
@@ -937,10 +943,7 @@ void Autopilot::Impl::stop_engine_then(std::function<void()> continuation) {
 
 void Autopilot::Impl::abort_deployment(types::ErrorCode code, std::string_view reason) {
     cancel_phase_timer();
-    if (verify_generation) {
-        verify_generation->cancel();
-        verify_generation.reset();
-    }
+    cancel_generations();
 
     if (deps.registry != nullptr) {
         deps.registry->set_model_state(types::ModelState::NotStarted);
@@ -1072,6 +1075,7 @@ void Autopilot::Impl::start_rebuild(bool force) {
     // The old and new engine instances never coexist (§3.1).
     rebuild_pending = true;
     cancel_phase_timer();
+    cancel_generations();
 
     next_deployment_id += 1;
     current = DeployContext{};

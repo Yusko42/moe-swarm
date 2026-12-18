@@ -98,7 +98,12 @@ TEST_F(AutopilotVerifyTest, InitiatorMemoryTelemetryForCurrentDeploymentIsAccept
     const auto initiator = std::find_if(nodes.begin(), nodes.end(),
                                         [](const NodeRecord& node) { return node.role == NodeRole::Initiator; });
     ASSERT_NE(initiator, nodes.end());
-    ASSERT_TRUE(registry_.update_memory_telemetry(initiator->node_id, kDeployment, 700U, 1000U, 900U));
+    ASSERT_TRUE(registry_.update_memory_telemetry(initiator->node_id, kDeployment,
+                                                  MemoryTelemetry{
+                                                      .current_bytes = 700U,
+                                                      .limit_bytes = 1000U,
+                                                      .peak_bytes = 900U,
+                                                  }));
 
     const std::vector<std::string> expected{initiator->node_id};
     EXPECT_FALSE(detail::verify_memory_telemetry(expected, registry_.snapshot(), kDeployment).has_value());

@@ -118,7 +118,12 @@ TEST(NodeRegistry, StoresInitiatorMemoryTelemetryForDeployment) {
     const auto initiator =
         registry.register_initiator("init-agent", "pc-0", MemoryBudget{8 * kGib, 7 * kGib}, NodeCaps{});
 
-    ASSERT_TRUE(registry.update_memory_telemetry(initiator.node_id, 4, 5 * kGib, 8 * kGib, 6 * kGib));
+    ASSERT_TRUE(registry.update_memory_telemetry(initiator.node_id, 4,
+                                                 MemoryTelemetry{
+                                                     .current_bytes = 5 * kGib,
+                                                     .limit_bytes = 8 * kGib,
+                                                     .peak_bytes = 6 * kGib,
+                                                 }));
 
     const auto updated = registry.find(initiator.node_id);
     ASSERT_TRUE(updated.has_value());
@@ -131,8 +136,15 @@ TEST(NodeRegistry, StoresInitiatorMemoryTelemetryForDeployment) {
 TEST(NodeRegistry, RejectsMemoryTelemetryForUnknownOrNeighborNodes) {
     NodeRegistry registry;
     const auto neighbor = registry.join("agent-1", "pc-1", 8 * kGib, "192.168.1.10");
-    EXPECT_FALSE(registry.update_memory_telemetry("missing", 4, 1, 2, 1));
-    EXPECT_FALSE(registry.update_memory_telemetry(neighbor.node_id, 4, 1, 2, 1));
+
+    const MemoryTelemetry telemetry{
+        .current_bytes = 1,
+        .limit_bytes = 2,
+        .peak_bytes = 1,
+    };
+
+    EXPECT_FALSE(registry.update_memory_telemetry("missing", 4, telemetry));
+    EXPECT_FALSE(registry.update_memory_telemetry(neighbor.node_id, 4, telemetry));
 }
 
 TEST(NodeRegistry, RejectsStaleInitiatorMemoryTelemetry) {
@@ -143,7 +155,12 @@ TEST(NodeRegistry, RejectsStaleInitiatorMemoryTelemetry) {
     desired.deployment_id = 5;
     registry.set_desired(initiator.node_id, desired);
 
-    EXPECT_FALSE(registry.update_memory_telemetry(initiator.node_id, 4, 1, 2, 1));
+    EXPECT_FALSE(registry.update_memory_telemetry(initiator.node_id, 4,
+                                                  MemoryTelemetry{
+                                                      .current_bytes = 1,
+                                                      .limit_bytes = 2,
+                                                      .peak_bytes = 1,
+                                                  }));
 }
 
 }  // namespace

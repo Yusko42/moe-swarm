@@ -754,13 +754,12 @@ void Autopilot::Impl::run_rpc_start_phase() {
         }
 
         DesiredState desired;
-        if (node.desired.action == types::AgentCommand::Prepare && node.desired.deployment_id != kNoDeployment) {
-            desired.deployment_id = node.desired.deployment_id;
-        } else if (node.observed.deployment_id != kNoDeployment) {
-            desired.deployment_id = node.observed.deployment_id;
-        } else {
-            desired.deployment_id = node.desired.deployment_id;
-        }
+        const bool prepare_pending =
+            node.desired.action == types::AgentCommand::Prepare && node.desired.deployment_id != kNoDeployment;
+        const bool observed_deployment_available = node.observed.deployment_id != kNoDeployment;
+
+        desired.deployment_id = prepare_pending || !observed_deployment_available ? node.desired.deployment_id
+                                                                                  : node.observed.deployment_id;
         if (desired.deployment_id == kNoDeployment) {
             abort_deployment(types::ErrorCode::ProtocolError,
                              "Неизвестен deployment_id старого RPC узла " + node.node_id);
@@ -947,8 +946,11 @@ void Autopilot::Impl::run_verify_phase() {
             const auto metrics = process::Cgroup::current().read_metrics();
             if (!metrics.limits.memory_max.has_value() ||
                 !deps.registry->update_memory_telemetry(planner_input.initiator_node_id, current.deployment_id,
-                                                        metrics.memory_current, *metrics.limits.memory_max,
-                                                        metrics.memory_peak)) {
+                                                        MemoryTelemetry{
+                                                            .current_bytes = metrics.memory_current,
+                                                            .limit_bytes = metrics.limits.memory_max.value(),
+                                                            .peak_bytes = metrics.memory_peak,
+                                                        })) {
                 abort_deployment(types::ErrorCode::CgroupUnavailable,
                                  "Не удалось получить телеметрию памяти инициатора");
                 return;
@@ -1140,14 +1142,18 @@ void Autopilot::Impl::release_remote_rpcs() {
         // Release targets the deployment being prepared, or the deployment
         // currently observed on the node. This also cancels an unfinished
         // prepare after a failure in any later phase.
+        const bool observed_deployment_available = node.observed.deployment_id != kNoDeployment;
+        const bool desired_deployment_available = node.desired.deployment_id != kNoDeployment;
+
         std::uint64_t deployment_id = kNoDeployment;
-        if (rpc_may_be_active && node.observed.deployment_id != kNoDeployment) {
+
+        if (rpc_may_be_active && observed_deployment_available) {
             deployment_id = node.observed.deployment_id;
-        } else if (prepare_pending && node.desired.deployment_id != kNoDeployment) {
+        } else if (prepare_pending && desired_deployment_available) {
             deployment_id = node.desired.deployment_id;
-        } else if (node.observed.deployment_id != kNoDeployment) {
+        } else if (observed_deployment_available) {
             deployment_id = node.observed.deployment_id;
-        } else if (node.desired.deployment_id != kNoDeployment) {
+        } else if (desired_deployment_available) {
             deployment_id = node.desired.deployment_id;
         }
 

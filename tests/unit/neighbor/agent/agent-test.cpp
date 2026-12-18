@@ -118,7 +118,7 @@ class AgentTest : public ::testing::Test {
                       [this](const net::Request& request, net::ResponseWriter& writer) -> asio::awaitable<void> {
                           ++join_requests_;
                           if (registration_status_ != 200) {
-                              co_await writer.send(net::Response::empty(registration_status_));
+                              co_await writer.send(net::Response::json(registration_body_, registration_status_));
                               co_return;
                           }
                           EXPECT_EQ(request.header("Content-Type"), "application/json");
@@ -367,6 +367,7 @@ class AgentTest : public ::testing::Test {
     std::map<std::string, std::string> backend_hashes_;
     unsigned int join_requests_ = 0;
     unsigned int registration_status_ = 200;
+    std::string registration_body_;
     bool disband_on_running_ = false;
     bool final_snapshot_seen_ = false;
     std::optional<std::chrono::steady_clock::time_point> disband_requested_;
@@ -639,7 +640,9 @@ TEST_F(AgentTest, LoadingProgressUsesBaselineAndDoesNotExceedOneHundred) {
     assignment_ = desired("rpc_running");
     heartbeat_hook_ = [](const Json&) {};
     auto progress = std::make_shared<std::vector<unsigned int>>();
-    observed_hook_ = [this, progress](const Observed& observed) {
+    auto completed = std::make_shared<bool>(false);
+    observed_hook_ = [this, progress, completed](const Observed& observed) {
+        if (*completed) return;
         if (observed.rpc_state == types::RpcState::Running && !injected_) {
             injected_ = true;
             agent_->begin_loading(1, {.weights_bytes = 2097152, .kv_bytes = 524288});
@@ -665,12 +668,50 @@ TEST_F(AgentTest, LoadingProgressUsesBaselineAndDoesNotExceedOneHundred) {
             write("memory.peak", "4194304\n");
         } else if (percent == 100) {
             EXPECT_EQ(observed.rpc_state, types::RpcState::Running);
-            agent_->stop();
+            *completed = true;
+            write("memory.current", "524288\n");
+            check_timer_.expires_after(750ms);
+            check_timer_.async_wait([this](auto error) {
+                if (error) return;
+                const auto snapshot = agent_->observed();
+                EXPECT_EQ(snapshot.memory_current, 524288U);
+                EXPECT_EQ(snapshot.rpc_state, types::RpcState::Running);
+                EXPECT_EQ(snapshot.measurements.progress_pct, 100U);
+                agent_->update_measurements({.cpu_score = 1.0, .bandwidth_Bps = 0, .progress_pct = 25});
+                EXPECT_EQ(agent_->observed().rpc_state, types::RpcState::Running);
+                EXPECT_EQ(agent_->observed().measurements.progress_pct, 100U);
+                agent_->stop();
+            });
         }
     };
     launch();
     run();
     EXPECT_EQ(*progress, (std::vector<unsigned int>{0, 50, 100}));
+    EXPECT_EQ(reason_, ExitReason::Stopped);
+}
+
+TEST_F(AgentTest, NewDeploymentCanLoadAfterPreviousDeploymentCompleted) {
+    assignment_ = desired("rpc_running");
+    heartbeat_hook_ = [](const Json&) {};
+    observed_hook_ = [this](const Observed& observed) {
+        if (observed.rpc_state != types::RpcState::Running) return;
+        if (observed.deployment_id == 1 && !injected_) {
+            injected_ = true;
+            agent_->begin_loading(1, {.weights_bytes = 1048576});
+            agent_->update_measurements({.cpu_score = 1.0, .bandwidth_Bps = 0, .progress_pct = 100});
+            assignment_ = desired("rpc_running", 2);
+        } else if (observed.deployment_id == 2) {
+            EXPECT_FALSE(observed.measurements.progress_pct.has_value());
+            agent_->begin_loading(2, {.weights_bytes = 1048576});
+            EXPECT_EQ(agent_->observed().rpc_state, types::RpcState::Loading);
+            EXPECT_EQ(agent_->observed().measurements.progress_pct, 0U);
+            agent_->stop();
+        }
+    };
+    launch();
+    run();
+    EXPECT_TRUE(injected_);
+    EXPECT_EQ(rpc_starts(), 2U);
     EXPECT_EQ(reason_, ExitReason::Stopped);
 }
 
@@ -804,6 +845,43 @@ TEST_F(AgentTest, RejectedRegistrationPreservesAuthFailure) {
     EXPECT_EQ(agent_->observed().last_error, types::ErrorCode::AuthFailed);
     EXPECT_EQ(rpc_starts(), 0U);
 }
+
+struct RegistrationFailure {
+    unsigned int status;
+    std::string_view body;
+    types::ErrorCode expected;
+};
+class AgentRegistrationErrorTest : public AgentTest, public ::testing::WithParamInterface<RegistrationFailure> {};
+
+TEST_P(AgentRegistrationErrorTest, ReportsInitiatorErrorToObservedCallback) {
+    const auto& scenario = GetParam();
+    registration_status_ = scenario.status;
+    registration_body_ = scenario.body;
+    const auto expected = scenario.expected;
+    observed_hook_ = [this, expected](const Observed& observed) {
+        if (observed.last_error == expected) injected_ = true;
+    };
+    launch();
+    run();
+    EXPECT_EQ(reason_, ExitReason::RegistrationFailed);
+    EXPECT_EQ(agent_->observed().last_error, expected);
+    EXPECT_TRUE(injected_);
+    EXPECT_EQ(join_requests_, 1U);
+    EXPECT_EQ(rpc_starts(), 0U);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    RegistrationErrors, AgentRegistrationErrorTest,
+    ::testing::Values(
+        RegistrationFailure{409, R"({"error":{"code":"node_incompatible"}})", types::ErrorCode::NodeIncompatible},
+        RegistrationFailure{409, R"({"error":{"code":"rpc_version_mismatch"}})", types::ErrorCode::RpcVersionMismatch},
+        RegistrationFailure{409, R"({"error":{"code":"insufficient_memory"}})", types::ErrorCode::InsufficientMemory},
+        RegistrationFailure{503, R"({"error":{"code":"cgroup_unavailable"}})", types::ErrorCode::CgroupUnavailable},
+        RegistrationFailure{403, R"({"error":{"code":"disbanded"}})", types::ErrorCode::Disbanded},
+        RegistrationFailure{401, R"({"error":{"code":"auth_failed"}})", types::ErrorCode::AuthFailed},
+        RegistrationFailure{400, R"({"error":{"code":"unknown_error"}})", types::ErrorCode::ProtocolError},
+        RegistrationFailure{503, "not json", types::ErrorCode::ProtocolError},
+        RegistrationFailure{400, R"({"error":{"code":123}})", types::ErrorCode::ProtocolError}));
 
 TEST_F(AgentTest, LogsLifecycleWithSessionIdsAndWithoutTokenOrRpcOutput) {
     assignment_ = desired("rpc_running");

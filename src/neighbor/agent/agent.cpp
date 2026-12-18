@@ -45,6 +45,22 @@ bool hex_digest(const std::string& value) {
            });
 }
 
+types::ErrorCode registration_error(const net::Response& response) {
+    const auto body = Json::parse(response.body, nullptr, false);
+    if (body.is_object()) {
+        const auto error = body.find("error");
+        if (error != body.end() && error->is_object()) {
+            const auto code = error->find("code");
+            if (code != error->end() && code->is_string()) {
+                const auto parsed = types::parse_error_code(code->get_ref<const std::string&>());
+                if (parsed) return *parsed;
+            }
+        }
+    }
+    return response.status == 401 || response.status == 403 || response.status == 404 ? types::ErrorCode::AuthFailed
+                                                                                      : types::ErrorCode::ProtocolError;
+}
+
 void validate_cpu_backends(const AgentConfig& config) {
     if (!config.cpu_backend_directory.is_absolute() || config.cpu_backend_sha256.empty()) {
         throw std::invalid_argument("Нужны каталог CPU-библиотек и эталонные SHA-256 сборки");
@@ -147,7 +163,9 @@ class Agent::Session : public std::enable_shared_from_this<Session> {
     void update_measurements(Measurements value) {
         check_measurements(value);
         if (finished_) return;
-        if (!value.progress_pct && observed_.loading_memory)
+        if (observed_.measurements.progress_pct == 100)
+            value.progress_pct = 100;
+        else if (!value.progress_pct && observed_.loading_memory)
             value.progress_pct = observed_.measurements.progress_pct;
         else if (value.progress_pct)
             external_progress_ = true;
@@ -187,6 +205,7 @@ class Agent::Session : public std::enable_shared_from_this<Session> {
 
    private:
     void apply_progress(unsigned int value) {
+        if (observed_.measurements.progress_pct == 100) value = 100;
         const bool changed = observed_.measurements.progress_pct != value;
         observed_.measurements.progress_pct = value;
         loading_ = value < 100;
@@ -198,7 +217,10 @@ class Agent::Session : public std::enable_shared_from_this<Session> {
     }
 
     void refresh_loading() {
-        if (!observed_.loading_memory || external_progress_ || !rpc_.active() || rpc_.stopping()) return;
+        // Завершённая загрузка не пересчитывается до смены deployment_id.
+        if (!observed_.loading_memory || observed_.measurements.progress_pct == 100 || external_progress_ ||
+            !rpc_.active() || rpc_.stopping())
+            return;
         const auto& memory = *observed_.loading_memory;
         const auto loaded =
             observed_.memory_current > memory.base_bytes ? observed_.memory_current - memory.base_bytes : 0;
@@ -311,9 +333,12 @@ class Agent::Session : public std::enable_shared_from_this<Session> {
         const auto sent = Clock::now();
         const auto response = co_await client_.request(config_.initiator, request, options);
         if (response.status != 200 && response.status != 202) {
-            if (response.status == 401 || response.status == 403 || response.status == 404) {
+            if (!registered_) {
+                observed_.last_error = registration_error(response);
+                begin_exit(ExitReason::RegistrationFailed, true);
+            } else if (response.status == 401 || response.status == 403 || response.status == 404) {
                 observed_.last_error = types::ErrorCode::AuthFailed;
-                begin_exit(registered_ ? ExitReason::InitiatorLost : ExitReason::RegistrationFailed, true);
+                begin_exit(ExitReason::InitiatorLost, true);
             }
             throw std::runtime_error("Инициатор отклонил запрос");
         }
@@ -468,7 +493,7 @@ class Agent::Session : public std::enable_shared_from_this<Session> {
 
     void start_measure(const detail::Desired& desired) {
         attempted_.insert_or_assign(desired.action, desired);
-        action_deadline_ = Clock::now() + 10s;
+        action_deadline_ = Clock::now() + 10s;  // Бюджет фазы measure в архитектуре v0.6, §5.
         observed_.node_state = types::NodeState::Measuring;
         const auto token = measure_stop_.get_token();
         asio::co_spawn(

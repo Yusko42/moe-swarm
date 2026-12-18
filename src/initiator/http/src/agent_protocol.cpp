@@ -335,6 +335,10 @@ using nlohmann::json;
         !parse_heartbeat_measurements(body, out)) {
         return false;
     }
+    if ((out.memory_used_bytes.has_value() || out.memory_limit_bytes.has_value() || out.memory_peak_bytes.has_value()) &&
+        !out.deployment_id.has_value()) {
+        return false;
+    }
     if (const auto error_it = body.find("last_error"); error_it != body.end()) {
         if (error_it->is_null()) {
             out.last_error.reset();

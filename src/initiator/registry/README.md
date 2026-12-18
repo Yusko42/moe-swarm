@@ -12,6 +12,14 @@
 thread-safe (внутренний `std::mutex`); сам реестр не запускает процессов
 и не выполняет сетевых операций — только хранит и агрегирует.
 
+Heartbeat memory telemetry (`used_bytes`, `limit_bytes`, `peak_bytes`) хранится
+в `ObservedState` вместе с `memory_deployment_id`. Метрики нового deployment
+не наследуют отсутствующие значения предыдущего: до их получения поля остаются
+пустыми. Heartbeat с memory telemetry обязан содержать `rpc.deployment_id`.
+`peak_bytes` должен отражать пик отдельного deployment: агенту нужен отдельный
+cgroup на прогон либо проверенный сброс `memory.peak`; максимум из выборок
+`memory.current` не является эквивалентом.
+
 ## Контракт
 
 ### Заголовки
@@ -48,7 +56,7 @@ using types::RpcState;
 | `Measurements` | `initiator` | `rtt_us` (0 = не измерено), `bandwidth_bps` (0 = не измерено), `cpu_score` — §7.4. Реестр хранит, не измеряет |
 | `NodeCaps` | `initiator` | `cores`, `memory_bandwidth_bps` — §6.1 caps; для `planner` |
 | `DesiredState` | `initiator` | `deployment_id` + `layers` + `action` + `command_id` — желаемая раскладка и команда агенту |
-| `ObservedState` | `initiator` | `deployment_id` + `rpc_state` + `rpc_port` + `seq` + `measurements` + `command_results` + `last_seen` — что узел репортит в heartbeat (§6.1). **Не содержит `layers`**: раскладка приходит отдельным `mark_verified()` от autopilot |
+| `ObservedState` | `initiator` | `deployment_id` + `rpc_state` + `rpc_port` + `seq` + `measurements` + `memory_current_bytes` / `memory_limit_bytes` / `memory_peak_bytes` + `memory_deployment_id` + `command_results` + `last_seen` — что узел репортит в heartbeat (§6.1). Метрики памяти привязаны к deployment, для которого они сняты. **Не содержит `layers`**: раскладка приходит отдельным `mark_verified()` от autopilot |
 | `VerifiedLayers` | `initiator` | `deployment_id` + `range` — результат сверки autopilot'ом. Недействителен для другого `deployment_id` |
 | `BaseMeasurement` | `initiator` | `mode` + `prompt_tps` + `gen_tps` + `captured_at` |
 | `MemoryBudget` | `initiator` | `limit_bytes` + `available_bytes` — лимит `--memory` и `MemAvailable` при подключении |

@@ -119,6 +119,8 @@ TEST(AgentProtocol, ParsesValidHeartbeat) {
     EXPECT_EQ(*parsed->rpc_port, 50052U);
     EXPECT_EQ(*parsed->progress_pct, 100);
     EXPECT_EQ(*parsed->memory_used_bytes, 5010112512ULL);
+    EXPECT_EQ(*parsed->memory_limit_bytes, 8589934592ULL);
+    EXPECT_EQ(*parsed->memory_peak_bytes, 5203034112ULL);
     EXPECT_EQ(*parsed->rtt_us, 420U);
     EXPECT_DOUBLE_EQ(*parsed->cpu_score, 1.0);
     ASSERT_EQ(parsed->command_results.size(), 2U);
@@ -246,6 +248,14 @@ TEST(AgentProtocol, SerializesDesiredAndReplies) {
     EXPECT_EQ(to_json(heartbeat_reply).at("confirmed_command_ids"), json::array({9, 10}));
 
     EXPECT_EQ(to_json(LeaveReply{}), json({{"requested", true}}));
+}
+
+TEST(AgentProtocol, MemoryObservationRequiresDeploymentId) {
+    auto body = valid_heartbeat_object();
+    body["rpc"].erase("deployment_id");
+
+    const auto parsed = parse_heartbeat_request(body.dump(), "1", "application/json");
+    EXPECT_FALSE(parsed.has_value());
 }
 
 }  // namespace

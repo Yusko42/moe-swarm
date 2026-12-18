@@ -95,6 +95,11 @@ std::optional<HeartbeatReply> RegistryAgentBackend::heartbeat(const HeartbeatReq
     if (!existing.has_value() || existing->state == NodeState::Left) {
         return std::nullopt;
     }
+    if ((request.memory_used_bytes.has_value() || request.memory_limit_bytes.has_value() ||
+         request.memory_peak_bytes.has_value()) &&
+        !request.deployment_id.has_value()) {
+        return std::nullopt;
+    }
 
     ObservedState observed = existing->observed;
     observed.seq = request.seq;
@@ -103,6 +108,24 @@ std::optional<HeartbeatReply> RegistryAgentBackend::heartbeat(const HeartbeatReq
     }
     if (request.deployment_id.has_value()) {
         observed.deployment_id = *request.deployment_id;
+    }
+    if (request.memory_used_bytes.has_value() || request.memory_limit_bytes.has_value() ||
+        request.memory_peak_bytes.has_value()) {
+        if (observed.memory_deployment_id != observed.deployment_id) {
+            observed.memory_current_bytes.reset();
+            observed.memory_limit_bytes.reset();
+            observed.memory_peak_bytes.reset();
+        }
+        observed.memory_deployment_id = observed.deployment_id;
+    }
+    if (request.memory_used_bytes.has_value()) {
+        observed.memory_current_bytes = *request.memory_used_bytes;
+    }
+    if (request.memory_limit_bytes.has_value()) {
+        observed.memory_limit_bytes = *request.memory_limit_bytes;
+    }
+    if (request.memory_peak_bytes.has_value()) {
+        observed.memory_peak_bytes = *request.memory_peak_bytes;
     }
     if (request.rpc_port.has_value()) {
         observed.rpc_port = *request.rpc_port;

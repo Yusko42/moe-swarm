@@ -38,6 +38,9 @@ namespace {
     request.rtt_us = 420;
     request.bandwidth_bps = 112000000ULL;
     request.cpu_score = 1.0;
+    request.memory_used_bytes = 5010112512ULL;
+    request.memory_limit_bytes = 8589934592ULL;
+    request.memory_peak_bytes = 5203034112ULL;
     request.command_results = {
         CommandResult{.command_id = 9, .status = CommandResultStatus::Succeeded, .error = std::nullopt},
         CommandResult{.command_id = 10, .status = CommandResultStatus::Failed, .error = "rpc_failed"},
@@ -96,14 +99,20 @@ TEST(RegistryAgentBackend, HeartbeatObservesAndDropsStaleSequence) {
     EXPECT_EQ(nodes.front().observed.measurements.rtt_us, 420U);
     EXPECT_EQ(nodes.front().observed.measurements.bandwidth_bps, 112000000ULL);
     EXPECT_DOUBLE_EQ(nodes.front().observed.measurements.cpu_score, 1.0);
+    EXPECT_EQ(nodes.front().observed.memory_current_bytes, 5010112512ULL);
+    EXPECT_EQ(nodes.front().observed.memory_limit_bytes, 8589934592ULL);
+    EXPECT_EQ(nodes.front().observed.memory_peak_bytes, 5203034112ULL);
+    EXPECT_EQ(nodes.front().observed.memory_deployment_id, 7U);
 
     auto stale = make_heartbeat(join, 1);
     stale.rpc_state = RpcState::Failed;
+    stale.memory_peak_bytes = 1U;
     const auto stale_result = backend.heartbeat(stale);
     ASSERT_TRUE(stale_result.has_value());
     nodes = registry.snapshot();
     EXPECT_EQ(nodes.front().observed.seq, 1U);
     EXPECT_EQ(nodes.front().observed.rpc_state, RpcState::Running);
+    EXPECT_EQ(nodes.front().observed.memory_peak_bytes, 5203034112ULL);
     ASSERT_EQ(nodes.front().observed.command_results.size(), 2U);
     EXPECT_EQ(nodes.front().observed.command_results.front().command_id, 9U);
 
@@ -272,6 +281,38 @@ TEST(RegistryAgentBackend, LeaveAllowsExitOnNextHeartbeat) {
     EXPECT_FALSE(
         backend.leave(LeaveRequest{.swarm_id = join.swarm_id, .node_id = "00000000-0000-4000-8000-000000000999"})
             .has_value());
+}
+
+TEST(RegistryAgentBackend, ClearsPreviousMemoryMetricsForNewDeployment) {
+    NodeRegistry registry;
+    RegistryAgentBackend backend{registry};
+    const auto join = backend.join(make_join_request());
+    ASSERT_TRUE(backend.heartbeat(make_heartbeat(join, 1)));
+
+    auto next_deployment = make_heartbeat(join, 2);
+    next_deployment.deployment_id = 8U;
+    next_deployment.memory_used_bytes = 5300000000ULL;
+    next_deployment.memory_limit_bytes.reset();
+    next_deployment.memory_peak_bytes.reset();
+    ASSERT_TRUE(backend.heartbeat(next_deployment));
+
+    const auto node = registry.snapshot().front();
+    EXPECT_EQ(node.observed.memory_deployment_id, 8U);
+    EXPECT_EQ(node.observed.memory_current_bytes, 5300000000ULL);
+    EXPECT_FALSE(node.observed.memory_limit_bytes.has_value());
+    EXPECT_FALSE(node.observed.memory_peak_bytes.has_value());
+}
+
+
+TEST(RegistryAgentBackend, RejectsMemoryMetricsWithoutDeploymentId) {
+    NodeRegistry registry;
+    RegistryAgentBackend backend{registry};
+    const auto join = backend.join(make_join_request());
+
+    auto heartbeat = make_heartbeat(join, 1);
+    heartbeat.deployment_id.reset();
+    EXPECT_FALSE(backend.heartbeat(heartbeat).has_value());
+    EXPECT_FALSE(registry.snapshot().front().observed.memory_peak_bytes.has_value());
 }
 
 }  // namespace

@@ -125,6 +125,70 @@ TEST(RegistryAgentBackend, HeartbeatObservesAndDropsStaleSequence) {
     EXPECT_FALSE(backend.heartbeat(wrong_swarm).has_value());
 }
 
+TEST(RegistryAgentBackend, StoresDeploymentTelemetryAndRejectsOlderDeployment) {
+    NodeRegistry registry;
+    RegistryAgentBackend backend{registry};
+    const auto join = backend.join(make_join_request());
+
+    auto initial = make_heartbeat(join, 1);
+    initial.progress_pct = 75;
+    initial.rpc_memory_current_bytes = 4831838208ULL;
+    initial.last_error_present = true;
+    initial.last_error = "loading_failed";
+
+    ASSERT_TRUE(backend.heartbeat(initial).has_value());
+
+    auto nodes = registry.snapshot();
+    ASSERT_EQ(nodes.size(), 1U);
+    const auto internal_node_id = nodes.front().node_id;
+
+    EXPECT_EQ(nodes.front().observed.progress_pct, 75);
+    EXPECT_EQ(nodes.front().observed.rpc_memory_current_bytes, 4831838208ULL);
+    EXPECT_EQ(nodes.front().observed.last_error, "loading_failed");
+
+    DesiredState next_deployment;
+    next_deployment.deployment_id = 8;
+    ASSERT_TRUE(registry.set_desired(internal_node_id, next_deployment));
+
+    auto stale = make_heartbeat(join, 2);
+    stale.progress_pct = 10;
+    stale.rpc_memory_current_bytes = 100ULL;
+    stale.last_error_present = true;
+    stale.last_error = "stale_error";
+
+    ASSERT_TRUE(backend.heartbeat(stale).has_value());
+
+    nodes = registry.snapshot();
+    ASSERT_EQ(nodes.size(), 1U);
+    EXPECT_EQ(nodes.front().observed.deployment_id, 7U);
+    EXPECT_EQ(nodes.front().observed.progress_pct, 75);
+    EXPECT_EQ(nodes.front().observed.rpc_memory_current_bytes, 4831838208ULL);
+    EXPECT_EQ(nodes.front().observed.last_error, "loading_failed");
+
+    auto current = make_heartbeat(join, 3);
+    current.deployment_id = 8;
+    current.progress_pct = 0;
+    current.rpc_memory_current_bytes = 200ULL;
+    current.last_error_present = true;
+    current.last_error.reset();
+    current.memory_used_bytes.reset();
+    current.memory_limit_bytes.reset();
+    current.memory_peak_bytes.reset();
+
+    ASSERT_TRUE(backend.heartbeat(current).has_value());
+
+    nodes = registry.snapshot();
+    ASSERT_EQ(nodes.size(), 1U);
+    EXPECT_EQ(nodes.front().observed.deployment_id, 8U);
+    EXPECT_EQ(nodes.front().observed.progress_pct, 0);
+    EXPECT_EQ(nodes.front().observed.rpc_memory_current_bytes, 200ULL);
+    EXPECT_FALSE(nodes.front().observed.last_error.has_value());
+    EXPECT_FALSE(nodes.front().observed.memory_current_bytes.has_value());
+    EXPECT_FALSE(nodes.front().observed.memory_limit_bytes.has_value());
+    EXPECT_FALSE(nodes.front().observed.memory_peak_bytes.has_value());
+    EXPECT_EQ(nodes.front().observed.memory_deployment_id, 8U);
+}
+
 TEST(RegistryStateProvider, BuildsSnapshotFromRegistryAndAddress) {
     NodeRegistry registry;
     RegistryAgentBackend agent{registry};

@@ -139,6 +139,7 @@ std::optional<HeartbeatReply> RegistryAgentBackend::heartbeat(const HeartbeatReq
     if (request.cpu_score.has_value()) {
         observed.measurements.cpu_score = *request.cpu_score;
     }
+    // Command results belong to the control channel, not to a model deployment.
     for (const auto& incoming : request.command_results) {
         const auto existing_result =
             std::find_if(observed.command_results.begin(), observed.command_results.end(),

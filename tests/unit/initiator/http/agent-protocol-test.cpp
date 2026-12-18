@@ -258,6 +258,16 @@ TEST(AgentProtocol, MemoryObservationRequiresDeploymentId) {
     EXPECT_FALSE(parsed.has_value());
 }
 
+TEST(AgentProtocol, RpcProgressAndMemoryRequireDeploymentId) {
+    auto body = valid_heartbeat_object();
+    body["rpc"].erase("deployment_id");
+    body["rpc"].erase("state");
+    body["rpc"].erase("port");
+    body.erase("memory");
+
+    EXPECT_FALSE(parse_heartbeat_request(body.dump(), "1", "application/json").has_value());
+}
+
 }  // namespace
 
 }  // namespace swarm::initiator::http

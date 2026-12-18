@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "autopilot/detail/memory_verification.hpp"
 #include "autopilot/detail/planner_bridge.hpp"
 #include "dispatcher/chat_dispatcher.hpp"
 #include "engine/engine.hpp"
@@ -806,6 +807,20 @@ void Autopilot::Impl::run_verify_phase() {
     if (probed->size() != expected.size()) {
         abort_deployment(types::ErrorCode::PlacementMismatch,
                          "Число узлов в фактической раскладке не совпадает с планом");
+        return;
+    }
+
+    std::vector<std::string> expected_node_ids;
+    expected_node_ids.reserve(expected.size());
+    for (const auto& planned : expected) {
+        expected_node_ids.push_back(planned.node_id);
+    }
+    if (const auto memory_failure = detail::verify_memory_telemetry(
+            expected_node_ids, deps.registry->snapshot(), current.deployment_id);
+        memory_failure.has_value()) {
+        abort_deployment(memory_failure->code,
+                         "Проверка памяти узла " + memory_failure->node_id + " не пройдена: " +
+                             memory_failure->reason);
         return;
     }
 

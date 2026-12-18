@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include "autopilot/detail/memory_verification.hpp"
 #include "autopilot/detail/planner_bridge.hpp"
 #include "registry/node_registry.hpp"
 #include "types/types.hpp"
@@ -48,6 +49,63 @@ TEST_F(AutopilotVerifyTest, DivergenceOfOneLayerIsTolerated) {
     const auto& node_id = neighbours_.front();
     ASSERT_TRUE(registry_.mark_verified(node_id, kDeployment, LayerRange{0U, 14U}));
     EXPECT_FALSE(registry_.placement_mismatch(node_id));
+}
+
+
+TEST_F(AutopilotVerifyTest, MemoryTelemetryForCurrentDeploymentIsAccepted) {
+    NodeRecord node;
+    node.node_id = neighbours_.front();
+    node.observed.memory_deployment_id = kDeployment;
+    node.observed.memory_current_bytes = 700U;
+    node.observed.memory_limit_bytes = 1000U;
+    node.observed.memory_peak_bytes = 900U;
+
+    const std::vector<std::string> expected{node.node_id};
+    EXPECT_FALSE(detail::verify_memory_telemetry(expected, {node}, kDeployment).has_value());
+}
+
+TEST_F(AutopilotVerifyTest, MissingMemoryPeakIsRejected) {
+    NodeRecord node;
+    node.node_id = neighbours_.front();
+    node.observed.memory_deployment_id = kDeployment;
+    node.observed.memory_limit_bytes = 1000U;
+
+    const std::vector<std::string> expected{node.node_id};
+    const auto failure = detail::verify_memory_telemetry(expected, {node}, kDeployment);
+
+    ASSERT_TRUE(failure.has_value());
+    EXPECT_EQ(failure->code, types::ErrorCode::CgroupUnavailable);
+    EXPECT_EQ(failure->reason, "memory_telemetry_incomplete");
+}
+
+TEST_F(AutopilotVerifyTest, MemoryTelemetryFromPreviousDeploymentIsRejected) {
+    NodeRecord node;
+    node.node_id = neighbours_.front();
+    node.observed.memory_deployment_id = kDeployment - 1;
+    node.observed.memory_limit_bytes = 1000U;
+    node.observed.memory_peak_bytes = 900U;
+
+    const std::vector<std::string> expected{node.node_id};
+    const auto failure = detail::verify_memory_telemetry(expected, {node}, kDeployment);
+
+    ASSERT_TRUE(failure.has_value());
+    EXPECT_EQ(failure->code, types::ErrorCode::CgroupUnavailable);
+    EXPECT_EQ(failure->reason, "stale_memory_telemetry");
+}
+
+TEST_F(AutopilotVerifyTest, MemoryPeakAboveReportedLimitIsRejected) {
+    NodeRecord node;
+    node.node_id = neighbours_.front();
+    node.observed.memory_deployment_id = kDeployment;
+    node.observed.memory_limit_bytes = 1000U;
+    node.observed.memory_peak_bytes = 1001U;
+
+    const std::vector<std::string> expected{node.node_id};
+    const auto failure = detail::verify_memory_telemetry(expected, {node}, kDeployment);
+
+    ASSERT_TRUE(failure.has_value());
+    EXPECT_EQ(failure->code, types::ErrorCode::InsufficientMemory);
+    EXPECT_EQ(failure->reason, "memory_limit_exceeded");
 }
 
 TEST_F(AutopilotVerifyTest, LateVerificationOfOldDeploymentIsIgnored) {

@@ -103,41 +103,66 @@ std::optional<HeartbeatReply> RegistryAgentBackend::heartbeat(const HeartbeatReq
 
     ObservedState observed = existing->observed;
     observed.seq = request.seq;
-    if (request.rpc_state.has_value()) {
-        observed.rpc_state = *request.rpc_state;
-    }
-    if (request.progress_pct.has_value()) {
-        observed.progress_pct = request.progress_pct;
-    }
-    if (request.rpc_memory_current_bytes.has_value()) {
-        observed.rpc_memory_current_bytes = request.rpc_memory_current_bytes;
-    }
-    if (request.last_error_present) {
-        observed.last_error = request.last_error;
-    }
-    if (request.deployment_id.has_value()) {
-        observed.deployment_id = *request.deployment_id;
-    }
-    if (request.memory_used_bytes.has_value() || request.memory_limit_bytes.has_value() ||
-        request.memory_peak_bytes.has_value()) {
-        if (observed.memory_deployment_id != observed.deployment_id) {
-            observed.memory_current_bytes.reset();
-            observed.memory_limit_bytes.reset();
-            observed.memory_peak_bytes.reset();
+
+    // Deployment telemetry must not be overwritten by a heartbeat from an
+    // older deployment. Before the first deployment is observed, accept the
+    // agent's first deployment id. Afterwards, prefer the desired id when a
+    // deployment transition is pending; otherwise require the observed id.
+    bool deployment_is_current = request.deployment_id.has_value();
+    if (deployment_is_current) {
+        const auto desired_id = existing->desired.deployment_id;
+        const auto observed_id = existing->observed.deployment_id;
+        if (desired_id != kNoDeployment && desired_id != observed_id) {
+            deployment_is_current = *request.deployment_id == desired_id;
+        } else if (observed_id != kNoDeployment) {
+            deployment_is_current = *request.deployment_id == observed_id;
         }
-        observed.memory_deployment_id = observed.deployment_id;
     }
-    if (request.memory_used_bytes.has_value()) {
-        observed.memory_current_bytes = *request.memory_used_bytes;
+
+    const bool deployment_changed = deployment_is_current && *request.deployment_id != existing->observed.deployment_id;
+    if (deployment_changed) {
+        // All values below describe one deployment. Never carry them across a
+        // deployment boundary, even when the first new heartbeat is sparse.
+        observed.progress_pct.reset();
+        observed.rpc_memory_current_bytes.reset();
+        observed.last_error.reset();
+        observed.memory_current_bytes.reset();
+        observed.memory_limit_bytes.reset();
+        observed.memory_peak_bytes.reset();
     }
-    if (request.memory_limit_bytes.has_value()) {
-        observed.memory_limit_bytes = *request.memory_limit_bytes;
+
+    if (!request.deployment_id.has_value() || deployment_is_current) {
+        if (request.rpc_state.has_value()) {
+            observed.rpc_state = *request.rpc_state;
+        }
+        if (request.rpc_port.has_value()) {
+            observed.rpc_port = *request.rpc_port;
+        }
     }
-    if (request.memory_peak_bytes.has_value()) {
-        observed.memory_peak_bytes = *request.memory_peak_bytes;
-    }
-    if (request.rpc_port.has_value()) {
-        observed.rpc_port = *request.rpc_port;
+    if (deployment_is_current) {
+        observed.deployment_id = *request.deployment_id;
+        if (request.progress_pct.has_value()) {
+            observed.progress_pct = request.progress_pct;
+        }
+        if (request.rpc_memory_current_bytes.has_value()) {
+            observed.rpc_memory_current_bytes = request.rpc_memory_current_bytes;
+        }
+        if (request.last_error_present) {
+            observed.last_error = request.last_error;
+        }
+
+        // Mark the deployment even when this heartbeat contains no cgroup
+        // memory fields; this prevents old values from surviving a restart.
+        observed.memory_deployment_id = *request.deployment_id;
+        if (request.memory_used_bytes.has_value()) {
+            observed.memory_current_bytes = *request.memory_used_bytes;
+        }
+        if (request.memory_limit_bytes.has_value()) {
+            observed.memory_limit_bytes = *request.memory_limit_bytes;
+        }
+        if (request.memory_peak_bytes.has_value()) {
+            observed.memory_peak_bytes = *request.memory_peak_bytes;
+        }
     }
     if (request.rtt_us.has_value()) {
         observed.measurements.rtt_us = *request.rtt_us;

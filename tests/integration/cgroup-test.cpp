@@ -14,6 +14,8 @@
 namespace swarm::process {
 namespace {
 
+constexpr std::size_t kMiB = std::size_t{1024} * std::size_t{1024};
+
 namespace fs = std::filesystem;
 
 class CgroupFilesTest : public ::testing::Test {
@@ -195,17 +197,17 @@ TEST(CgroupTest, TracksMemoryPeakOnTheResetDescriptorAcrossDeployments) {
         EXPECT_EQ(::munmap(allocation, size), 0);
     };
 
-    allocate_and_release(64U * 1024U * 1024U);
+    allocate_and_release(64U * kMiB);
     const auto first = current.read_metrics();
-    EXPECT_GT(first.memory_peak, first.memory_current + 32U * 1024U * 1024U);
+    EXPECT_GT(first.memory_peak, first.memory_current + 32U * kMiB);
 
     current.reset_memory_peak();
     const auto reset = current.read_metrics();
-    EXPECT_LE(reset.memory_peak, reset.memory_current + 4U * 1024U * 1024U);
+    EXPECT_LE(reset.memory_peak, reset.memory_current + 4U * kMiB);
 
-    allocate_and_release(8U * 1024U * 1024U);
+    allocate_and_release(8U * kMiB);
     const auto second = current.read_metrics();
-    EXPECT_GT(second.memory_peak, second.memory_current + 4U * 1024U * 1024U);
+    EXPECT_GT(second.memory_peak, second.memory_current + 4U * kMiB);
 }
 
 TEST(CgroupTest, ResolvesCurrentMembership) {

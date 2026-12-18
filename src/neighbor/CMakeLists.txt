@@ -8,6 +8,7 @@ target_link_libraries(neighbor PUBLIC swarm::types)
 
 if(TARGET swarm::process)
     target_link_libraries(neighbor PRIVATE swarm::process)
+    add_subdirectory(agent)
 endif()
 
 if(WIN32)

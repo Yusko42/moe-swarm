@@ -735,17 +735,14 @@ void Autopilot::Impl::run_rpc_start_phase() {
     // A node that held RPC resources in the previous deployment must receive
     // an explicit release when it is no longer part of the new placement.
     // Prepare commands above fence old deployments on nodes that remain assigned.
-    const auto now = std::chrono::steady_clock::now();
     for (const auto& node : deps.registry->snapshot()) {
         if (node.role != NodeRole::Neighbor ||
             std::find(planned_neighbours.begin(), planned_neighbours.end(), node.node_id) != planned_neighbours.end()) {
             continue;
         }
-        if (node.state == types::NodeState::Lost || node.state == types::NodeState::Left) {
+        if (node.state == types::NodeState::Left) {
             continue;
         }
-        const bool stale = deps.registry->is_stale(node.node_id, now, AvailabilityContext::Deploying);
-
         const bool had_allocation = node.desired.layers.has_value() && node.desired.layers->count() > 0U;
         const bool rpc_may_be_active =
             node.observed.rpc_state != types::RpcState::Absent && node.observed.rpc_state != types::RpcState::Stopped;
@@ -771,11 +768,9 @@ void Autopilot::Impl::run_rpc_start_phase() {
             abort_deployment(types::ErrorCode::ProtocolError, "Не удалось освободить RPC узла " + node.node_id);
             return;
         }
-        // Keep the release as desired state for stale nodes, but do not block
-        // deployment on a heartbeat from a node that is currently unavailable.
-        if (!stale) {
-            pending_release_commands.push_back(PendingRelease{node.node_id, desired.command_id});
-        }
+        // Keep every release pending. Unavailable nodes do not block the
+        // deployment, but a node that returns before loading must complete it.
+        pending_release_commands.push_back(PendingRelease{node.node_id, desired.command_id});
     }
     // Poll until every planned neighbour reports Running with our deployment_id.
     // The phase timer (15 s) provides the outer deadline.
@@ -1051,8 +1046,9 @@ void Autopilot::Impl::complete_deployment() {
     const bool composition_changed = composition_changed_during_deploying;
     const bool rebuild_completed = rebuild_pending && !composition_changed;
     if (deps.registry != nullptr) {
-        deps.registry->set_model_state((rebuild_pending || composition_changed) ? types::ModelState::RebuildPending
-                                                                                : types::ModelState::Ready);
+        const auto model_state = composition_changed ? types::ModelState::RebuildPending
+                                                     : types::ModelState::Ready;
+        deps.registry->set_model_state(model_state);
     }
     state = types::SwarmState::Ready;
     if (deps.dispatcher != nullptr) {
@@ -1369,14 +1365,18 @@ bool Autopilot::Impl::all_rpc_ready() const {
         }
     }
 
-    // Do not load weights until every excluded old RPC has acknowledged release
-    // and its heartbeat confirms that the process is no longer running.
+    // Do not load weights until every available excluded old RPC has acknowledged
+    // release and its heartbeat confirms that the process is no longer running.
+    // Keep unavailable nodes in the pending set: if one returns during this
+    // deployment, its release must be acknowledged before loading starts.
+    const auto now = std::chrono::steady_clock::now();
     for (const auto& pending : pending_release_commands) {
         const auto record = deps.registry->find(pending.node_id);
         if (!record.has_value()) {
             return false;
         }
-        if (record->state == types::NodeState::Lost || record->state == types::NodeState::Left) {
+        if (record->state == types::NodeState::Lost || record->state == types::NodeState::Left ||
+            deps.registry->is_stale(pending.node_id, now, AvailabilityContext::Deploying)) {
             continue;
         }
         const auto result =

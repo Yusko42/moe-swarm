@@ -102,8 +102,33 @@ TEST_F(AutopilotRebuildTest, NodeLostDuringDeployingRestartsFromMeasure) {
     }
 
     // Mark the neighbour as lost in the registry, then notify autopilot.
-    registry_->mark_lost(neighbours_.front());
-    autopilot_->on_node_lost(neighbours_.front());
+    const auto lost_node_id = neighbours_.front();
+    const auto previous_desired = registry_->find(lost_node_id);
+    ASSERT_TRUE(previous_desired.has_value());
+    ASSERT_EQ(previous_desired->desired.action, types::AgentCommand::Prepare);
+
+    ASSERT_TRUE(registry_->mark_lost(lost_node_id));
+    autopilot_->on_node_lost(lost_node_id);
+
+    // The unavailable node keeps a release for the deployment it was preparing.
+    const auto released_node = registry_->find(lost_node_id);
+    ASSERT_TRUE(released_node.has_value());
+    EXPECT_EQ(released_node->desired.action, types::AgentCommand::Release);
+    EXPECT_EQ(released_node->desired.deployment_id, first_deployment_id);
+    EXPECT_FALSE(released_node->desired.layers.has_value());
+    EXPECT_GT(released_node->desired.command_id, previous_desired->desired.command_id);
+
+    // A returning node still receives the release that cancels its old prepare.
+    ObservedState returned_heartbeat;
+    returned_heartbeat.seq = 1;
+    returned_heartbeat.deployment_id = previous_desired->observed.deployment_id;
+    returned_heartbeat.rpc_state = types::RpcState::Running;
+    returned_heartbeat.rpc_port = 50052;
+    EXPECT_EQ(registry_->observe(lost_node_id, returned_heartbeat), ObserveResult::VersionMismatch);
+    const auto returned_node = registry_->find(lost_node_id);
+    ASSERT_TRUE(returned_node.has_value());
+    EXPECT_EQ(returned_node->desired.action, types::AgentCommand::Release);
+    EXPECT_EQ(returned_node->desired.deployment_id, first_deployment_id);
 
     // A new deployment attempt must have started.
     EXPECT_GT(autopilot_->deployment_id(), first_deployment_id);

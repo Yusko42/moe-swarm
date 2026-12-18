@@ -24,6 +24,7 @@
 
 #include "autopilot/autopilot.hpp"
 #include "autopilot/autopilot_config.hpp"
+#include "dispatcher/chat_dispatcher.hpp"
 #include "engine/engine.hpp"
 #include "loop/event.hpp"
 #include "loop/event_loop.hpp"
@@ -132,6 +133,7 @@ TEST(AutopilotIntegrationTest, SuccessfulDeploymentRunsAllPhasesAndDisbands) {
         "integration-agent", "initiator", MemoryBudget{8ULL * 1024 * 1024 * 1024, 8ULL * 1024 * 1024 * 1024},
         NodeCaps{8, 20'000'000'000ULL});
     engine::Engine engine{loop, wrapper};
+    dispatcher::ChatDispatcher dispatcher{engine};
 
     auto config = make_config(port);
     config.engine_executable = wrapper;
@@ -139,6 +141,7 @@ TEST(AutopilotIntegrationTest, SuccessfulDeploymentRunsAllPhasesAndDisbands) {
     dependencies.loop = &loop;
     dependencies.registry = &registry;
     dependencies.engine = &engine;
+    dependencies.dispatcher = &dispatcher;
     dependencies.timers = &timers;
     bool shutdown_called = false;
     dependencies.on_shutdown = [&shutdown_called, &loop] {
@@ -158,13 +161,34 @@ TEST(AutopilotIntegrationTest, SuccessfulDeploymentRunsAllPhasesAndDisbands) {
 
     bool timed_out = false;
     bool reached_ready = false;
+    bool rebuild_started = false;
+    bool reached_rebuild_ready = false;
+    types::DeploymentId initial_deployment_id = 0;
+    types::DeploymentId rebuild_deployment_id = 0;
+    types::ModelState registry_state_after_rebuild = types::ModelState::NotStarted;
+    dispatcher::ModelAvailability dispatcher_state_after_rebuild = dispatcher::ModelAvailability::NotStarted;
     boost::asio::co_spawn(
         loop.ioc(),
         [&]() -> boost::asio::awaitable<void> {
-            const auto deadline = std::chrono::steady_clock::now() + 15s;
+            const auto deadline = std::chrono::steady_clock::now() + 20s;
             while (std::chrono::steady_clock::now() < deadline) {
                 if (autopilot->state() == types::SwarmState::Ready && !reached_ready) {
                     reached_ready = true;
+                    initial_deployment_id = autopilot->deployment_id();
+                    const auto lost_node = registry.join("late-agent", "late-neighbour", NodeRole::Neighbor,
+                                                         MemoryBudget{8ULL * 1024 * 1024 * 1024,
+                                                                      8ULL * 1024 * 1024 * 1024},
+                                                         NodeCaps{8, 20'000'000'000ULL}, "127.0.0.2");
+                    EXPECT_TRUE(registry.mark_lost(lost_node.node_id));
+                    autopilot->on_node_lost(lost_node.node_id);
+                    rebuild_started = true;
+                } else if (rebuild_started && !reached_rebuild_ready &&
+                           autopilot->state() == types::SwarmState::Ready &&
+                           autopilot->deployment_id() > initial_deployment_id) {
+                    reached_rebuild_ready = true;
+                    rebuild_deployment_id = autopilot->deployment_id();
+                    registry_state_after_rebuild = registry.model_state();
+                    dispatcher_state_after_rebuild = dispatcher.snapshot().model.availability;
                     autopilot->on_disband();
                 }
                 if (shutdown_called ||
@@ -186,12 +210,16 @@ TEST(AutopilotIntegrationTest, SuccessfulDeploymentRunsAllPhasesAndDisbands) {
 
     EXPECT_FALSE(timed_out);
     EXPECT_TRUE(reached_ready);
+    EXPECT_TRUE(rebuild_started);
+    EXPECT_TRUE(reached_rebuild_ready);
+    EXPECT_EQ(registry_state_after_rebuild, types::ModelState::Ready);
+    EXPECT_EQ(dispatcher_state_after_rebuild, dispatcher::ModelAvailability::Ready);
     EXPECT_TRUE(shutdown_called);
-    EXPECT_EQ(autopilot->deployment_id(), 1U);
+    EXPECT_EQ(autopilot->deployment_id(), rebuild_deployment_id);
     EXPECT_EQ(autopilot->state(), types::SwarmState::Disbanding);
     EXPECT_FALSE(autopilot->last_error_code().has_value());
     EXPECT_EQ(registry.model_state(), types::ModelState::NotStarted);
-    EXPECT_EQ(engine.status().rpc_state, types::RpcState::Absent);
+    EXPECT_EQ(engine.status().rpc_state, types::RpcState::Stopped);
     autopilot.reset();
 }
 

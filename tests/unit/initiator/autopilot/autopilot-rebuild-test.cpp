@@ -33,7 +33,7 @@ class NullEngineGateway : public dispatcher::EngineGateway {
 class AutopilotRebuildTest : public ::testing::Test {
    protected:
     void SetUp() override {
-        config.model_path = std::filesystem::path(TEST_DATA_DIR) / "gguf" / "two_layers.gguf";
+        config.model_path = std::filesystem::path(TEST_DATA_DIR) / "gguf" / "with_pinned.gguf";
         config.engine_executable = "llama-server";
         config.engine_port = 8081;
 
@@ -53,10 +53,9 @@ class AutopilotRebuildTest : public ::testing::Test {
         autopilot_ = std::make_unique<Autopilot>(config, deps);
     }
 
-    // Register the initiator and two neighbours, then start a deployment.
-    // With engine == nullptr the deployment will abort at LoadingWeights,
-    // so we register neighbours with pre-set desired so that RpcStart
-    // sees them as Running.
+    // Register three participants for the three-layer fixture, then start a deployment.
+    // The two neighbours report RPC as Running for deployment 0; RpcStart must
+    // still wait for them to report readiness for the current deployment.
     void start_deployment_with_neighbours() {
         registry_->register_initiator("agent1", "initiator", MemoryBudget{8ULL * types::kGib, 8ULL * types::kGib},
                                       NodeCaps{8U, 20'000'000'000ULL});
@@ -106,8 +105,8 @@ TEST_F(AutopilotRebuildTest, NodeLostDuringDeployingRestartsFromMeasure) {
     // A new deployment attempt must have started.
     EXPECT_GT(autopilot_->deployment_id(), first_deployment_id);
     EXPECT_EQ(autopilot_->state(), types::SwarmState::Deploying);
-    // Baseline is not repeated; the new attempt starts from Measure.
-    EXPECT_EQ(autopilot_->phase(), types::DeployPhase::Measure);
+    // Measure and Plan complete synchronously, so the observable phase is RpcStart.
+    EXPECT_EQ(autopilot_->phase(), types::DeployPhase::RpcStart);
     EXPECT_TRUE(console_messages_.find("недоступен") != std::string::npos);
 }
 
@@ -153,7 +152,8 @@ TEST_F(AutopilotRebuildTest, BaselineIsSkippedOnRebuild) {
     registry_->mark_lost(neighbours_.front());
     autopilot_->on_node_lost(neighbours_.front());
 
-    EXPECT_EQ(autopilot_->phase(), types::DeployPhase::Measure);
+    // Measure and Plan complete synchronously, so the observable phase is RpcStart.
+    EXPECT_EQ(autopilot_->phase(), types::DeployPhase::RpcStart);
     // The deployment_id was incremented.
     EXPECT_GE(autopilot_->deployment_id(), 2u);
 }

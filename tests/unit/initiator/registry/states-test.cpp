@@ -97,8 +97,8 @@ TEST(LayerRange, EqualityComparesFirstAndEnd) {
 }
 
 TEST(AgentCommand, StringConversionRoundTripsAllCommands) {
-    constexpr std::array commands{types::AgentCommand::Measure, types::AgentCommand::Prepare,
-                                  types::AgentCommand::Release, types::AgentCommand::Message,
+    constexpr std::array commands{types::AgentCommand::Measure,   types::AgentCommand::Prepare,
+                                  types::AgentCommand::Release,   types::AgentCommand::Message,
                                   types::AgentCommand::LeaveDone, types::AgentCommand::Disband};
     for (const auto command : commands) {
         const auto parsed = types::parse_agent_command(types::to_string(command));

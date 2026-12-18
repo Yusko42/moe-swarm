@@ -163,20 +163,16 @@ std::optional<HeartbeatReply> RegistryAgentBackend::heartbeat(const HeartbeatReq
     reply.node_state = std::string{types::to_string(updated->state)};
 
     if (updated->desired.action == types::AgentCommand::Disband) {
-        reply.desired = DesiredAction{"disband", updated->desired.deployment_id,
-                                       updated->desired.command_id};
+        reply.desired = DesiredAction{"disband", updated->desired.deployment_id, updated->desired.command_id};
         if (result == ObserveResult::Stale) {
             return reply;
         }
 
         // Only a later, fresh observation can confirm the RPC has stopped.
-        const auto [first, inserted] =
-            disband_seq_.try_emplace(internal_node_id, updated->observed.seq);
-        if (!inserted && result == ObserveResult::Ok &&
-            request.seq > first->second &&
+        const auto [first, inserted] = disband_seq_.try_emplace(internal_node_id, updated->observed.seq);
+        if (!inserted && result == ObserveResult::Ok && request.seq > first->second &&
             request.deployment_id == updated->desired.deployment_id &&
-            (request.rpc_state == RpcState::Stopped ||
-             request.rpc_state == RpcState::Absent)) {
+            (request.rpc_state == RpcState::Stopped || request.rpc_state == RpcState::Absent)) {
             registry_.mark_left(internal_node_id);
             reply.node_state = "left";
         }
@@ -190,10 +186,9 @@ std::optional<HeartbeatReply> RegistryAgentBackend::heartbeat(const HeartbeatReq
             }
         }
 
-        reply.desired = DesiredAction{
-            leaving ? "leave_allowed" : std::string{types::to_string(updated->desired.action)},
-            updated->desired.deployment_id,
-            updated->desired.command_id};
+        reply.desired =
+            DesiredAction{leaving ? "leave_allowed" : std::string{types::to_string(updated->desired.action)},
+                          updated->desired.deployment_id, updated->desired.command_id};
     }
 
     if (result != ObserveResult::Stale) {

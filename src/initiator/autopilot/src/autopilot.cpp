@@ -514,7 +514,10 @@ void Autopilot::Impl::run_baseline_phase() {
             request.deployment_id = deployment_id;
             request.payload = std::make_shared<const nlohmann::json>(nlohmann::json{
                 {"messages", nlohmann::json::array({
-                                 nlohmann::json{{"role", "user"}, {"content", "Объясни простыми словами, как работает компьютер, из каких основных компонентов он состоит и за что отвечает каждый компонент"}},
+                                 nlohmann::json{{"role", "user"},
+                                                {"content",
+                                                 "Объясни простыми словами, как работает компьютер, из каких основных "
+                                                 "компонентов он состоит и за что отвечает каждый компонент"}},
                              })},
                 {"max_new_tokens", 256},
             });
@@ -815,12 +818,11 @@ void Autopilot::Impl::run_verify_phase() {
     for (const auto& planned : expected) {
         expected_node_ids.push_back(planned.node_id);
     }
-    if (const auto memory_failure = detail::verify_memory_telemetry(
-            expected_node_ids, deps.registry->snapshot(), current.deployment_id);
+    if (const auto memory_failure =
+            detail::verify_memory_telemetry(expected_node_ids, deps.registry->snapshot(), current.deployment_id);
         memory_failure.has_value()) {
         abort_deployment(memory_failure->code,
-                         "Проверка памяти узла " + memory_failure->node_id + " не пройдена: " +
-                             memory_failure->reason);
+                         "Проверка памяти узла " + memory_failure->node_id + " не пройдена: " + memory_failure->reason);
         return;
     }
 
@@ -852,7 +854,10 @@ void Autopilot::Impl::run_verify_phase() {
     request.deployment_id = deployment_id;
     request.payload = std::make_shared<const nlohmann::json>(nlohmann::json{
         {"messages", nlohmann::json::array({
-                         nlohmann::json{{"role", "user"}, {"content", "Объясни простыми словами, как работает компьютер, из каких основных компонентов он состоит и за что отвечает каждый компонент"}},
+                         nlohmann::json{{"role", "user"},
+                                        {"content",
+                                         "Объясни простыми словами, как работает компьютер, из каких основных "
+                                         "компонентов он состоит и за что отвечает каждый компонент"}},
                      })},
         {"max_new_tokens", 256},
         {"temperature", 0},

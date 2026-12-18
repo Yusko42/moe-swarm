@@ -162,11 +162,10 @@ tl::expected<ObservedState, HeartbeatParseError> parse_heartbeat(const nlohmann:
             return fail("invalid_memory");
         }
         const auto& memory = *memory_it;
-        const bool has_memory_observation = memory.contains("used_bytes") || memory.contains("limit_bytes") ||
-                                            memory.contains("peak_bytes");
+        const bool has_memory_observation =
+            memory.contains("used_bytes") || memory.contains("limit_bytes") || memory.contains("peak_bytes");
         if (has_memory_observation) {
-            if (!body.contains("rpc") || !body.at("rpc").is_object() ||
-                !body.at("rpc").contains("deployment_id")) {
+            if (!body.contains("rpc") || !body.at("rpc").is_object() || !body.at("rpc").contains("deployment_id")) {
                 return fail("missing_memory_deployment_id");
             }
             if (observed.memory_deployment_id != observed.deployment_id) {
@@ -176,9 +175,9 @@ tl::expected<ObservedState, HeartbeatParseError> parse_heartbeat(const nlohmann:
             }
             observed.memory_deployment_id = observed.deployment_id;
         }
-        const auto apply_memory_value = [&memory](std::string_view key,
-                                                  std::optional<std::uint64_t>& target)
-            -> tl::expected<void, HeartbeatParseError> {
+        const auto apply_memory_value =
+            [&memory](std::string_view key,
+                      std::optional<std::uint64_t>& target) -> tl::expected<void, HeartbeatParseError> {
             const auto value_it = memory.find(key);
             if (value_it == memory.end()) {
                 return {};

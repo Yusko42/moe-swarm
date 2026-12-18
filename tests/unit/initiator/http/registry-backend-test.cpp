@@ -303,7 +303,6 @@ TEST(RegistryAgentBackend, ClearsPreviousMemoryMetricsForNewDeployment) {
     EXPECT_FALSE(node.observed.memory_peak_bytes.has_value());
 }
 
-
 TEST(RegistryAgentBackend, RejectsMemoryMetricsWithoutDeploymentId) {
     NodeRegistry registry;
     RegistryAgentBackend backend{registry};

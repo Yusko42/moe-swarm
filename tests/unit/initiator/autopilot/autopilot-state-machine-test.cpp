@@ -1,7 +1,6 @@
 #include <gtest/gtest.h>
 
 #include <filesystem>
-#include <iostream>
 #include <string>
 
 #include "autopilot/autopilot.hpp"
@@ -27,6 +26,9 @@ class AutopilotStateMachineTest : public ::testing::Test {
             }
         });
         registry_ = std::make_unique<NodeRegistry>();
+        registry_->register_initiator("agent1", "initiator",
+                                      MemoryBudget{8ULL * 1024 * 1024 * 1024, 8ULL * 1024 * 1024 * 1024},
+                                      NodeCaps{8, 20000000000ULL});
         timer_service_ = std::make_unique<TimerService>(*loop_);
 
         deps.loop = loop_.get();
@@ -49,20 +51,13 @@ class AutopilotStateMachineTest : public ::testing::Test {
 };
 
 TEST_F(AutopilotStateMachineTest, OnStartTransitionsThroughAllPhases) {
-    // Register initiator node
-    registry_->register_initiator("agent1", "initiator",
-                                  MemoryBudget{8ULL * 1024 * 1024 * 1024, 8ULL * 1024 * 1024 * 1024},
-                                  NodeCaps{8, 20000000000ULL});
-
     EXPECT_EQ(autopilot_->state(), types::SwarmState::Idle);
 
     autopilot_->on_start();
-    std::cerr << "Messages: " << console_messages_ << '\n';
 
-    // With stubs, all phases transition immediately except LoadingWeights
-    // which waits for engine (not provided), so it stays in LoadingWeights
+    // RPC readiness is polled asynchronously; the event loop is not running in this test.
     EXPECT_EQ(autopilot_->state(), types::SwarmState::Deploying);
-    EXPECT_EQ(autopilot_->phase(), types::DeployPhase::LoadingWeights);
+    EXPECT_EQ(autopilot_->phase(), types::DeployPhase::RpcStart);
     EXPECT_EQ(autopilot_->deployment_id(), 1u);
     const auto baseline = registry_->base_measurement();
     ASSERT_TRUE(baseline.has_value());
@@ -72,12 +67,13 @@ TEST_F(AutopilotStateMachineTest, OnStartTransitionsThroughAllPhases) {
 
 TEST_F(AutopilotStateMachineTest, OnStartIgnoredIfAlreadyDeploying) {
     autopilot_->on_start();
+    EXPECT_EQ(autopilot_->state(), types::SwarmState::Deploying);
     EXPECT_EQ(autopilot_->deployment_id(), 1u);
 
     autopilot_->on_start();
 
     EXPECT_EQ(autopilot_->deployment_id(), 1u);
-    EXPECT_TRUE(console_messages_.find("Model is already running") != std::string::npos);
+    EXPECT_TRUE(console_messages_.find("Модель уже запущена") != std::string::npos);
 }
 
 TEST_F(AutopilotStateMachineTest, OnTimerWithStaleTimerIdForCurrentDeploymentIsIgnored) {

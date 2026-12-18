@@ -335,7 +335,8 @@ using nlohmann::json;
         !parse_heartbeat_measurements(body, out)) {
         return false;
     }
-    if ((out.memory_used_bytes.has_value() || out.memory_limit_bytes.has_value() || out.memory_peak_bytes.has_value()) &&
+    if ((out.memory_used_bytes.has_value() || out.memory_limit_bytes.has_value() ||
+         out.memory_peak_bytes.has_value()) &&
         !out.deployment_id.has_value()) {
         return false;
     }

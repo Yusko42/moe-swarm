@@ -186,8 +186,7 @@ TEST(HeartbeatParser, ClearsPreviousMemoryMetricsWhenDeploymentChanges) {
     previous.memory_limit_bytes = 200U;
     previous.memory_peak_bytes = 150U;
 
-    const auto result = parse_heartbeat(parse(R"({"rpc":{"deployment_id":2},"memory":{"used_bytes":120}})"),
-                                        previous);
+    const auto result = parse_heartbeat(parse(R"({"rpc":{"deployment_id":2},"memory":{"used_bytes":120}})"), previous);
     ASSERT_TRUE(result.has_value());
     EXPECT_EQ(result->memory_deployment_id, 2U);
     EXPECT_EQ(result->memory_current_bytes, 120U);

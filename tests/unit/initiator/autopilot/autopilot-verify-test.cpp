@@ -51,7 +51,6 @@ TEST_F(AutopilotVerifyTest, DivergenceOfOneLayerIsTolerated) {
     EXPECT_FALSE(registry_.placement_mismatch(node_id));
 }
 
-
 TEST_F(AutopilotVerifyTest, MemoryTelemetryForCurrentDeploymentIsAccepted) {
     NodeRecord node;
     node.node_id = neighbours_.front();

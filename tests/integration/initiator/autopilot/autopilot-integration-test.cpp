@@ -64,8 +64,8 @@ std::uint16_t pick_free_port() {
 }
 
 std::filesystem::path make_emulator_wrapper(std::uint16_t port, std::string_view scenario) {
-    const auto path = std::filesystem::temp_directory_path() /
-                      ("autopilot-emulator-" + std::to_string(std::random_device{}()) + ".sh");
+    auto path = std::filesystem::temp_directory_path() /
+                ("autopilot-emulator-" + std::to_string(std::random_device{}()) + ".sh");
     {
         std::ofstream output(path);
         if (!output) {

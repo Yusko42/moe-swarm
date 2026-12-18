@@ -155,6 +155,7 @@ struct Autopilot::Impl : std::enable_shared_from_this<Autopilot::Impl> {
     void run_warmup_phase();
     void run_verify_phase();
     void complete_deployment();
+    void release_remote_rpcs();
     void abort_deployment(types::ErrorCode code, std::string_view reason);
 
     void handle_engine_ready(types::DeploymentId deployment_id);
@@ -655,7 +656,7 @@ void Autopilot::Impl::run_measure_phase() {
     }
 
     // Agent-reported values are authoritative; bandwidth remains a passive estimate in MVP.
-    notify("Замеры узлов получены: память " + std::to_string(measured_memory) + ", RTT " +
+    notify("Доступные замеры узлов: память " + std::to_string(measured_memory) + ", RTT " +
            std::to_string(measured_rtt) + ", полоса " + std::to_string(measured_bandwidth) + "\n");
     advance_phase();
 }
@@ -1118,6 +1119,53 @@ void Autopilot::Impl::stop_engine_then(std::function<void()> continuation) {
         boost::asio::detached);
 }
 
+void Autopilot::Impl::release_remote_rpcs() {
+    if (deps.registry == nullptr) {
+        return;
+    }
+
+    for (const auto& node : deps.registry->snapshot()) {
+        if (node.role != NodeRole::Neighbor || node.state == types::NodeState::Left) {
+            continue;
+        }
+
+        const bool prepare_pending = node.desired.action == types::AgentCommand::Prepare;
+        const bool rpc_may_be_active =
+            node.observed.rpc_state != types::RpcState::Absent && node.observed.rpc_state != types::RpcState::Stopped;
+        const bool has_allocation = node.desired.layers.has_value() && node.desired.layers->count() > 0U;
+        if (!prepare_pending && !rpc_may_be_active && !has_allocation && node.state != types::NodeState::Assigned) {
+            continue;
+        }
+
+        // Release targets the deployment being prepared, or the deployment
+        // currently observed on the node. This also cancels an unfinished
+        // prepare after a failure in any later phase.
+        std::uint64_t deployment_id = kNoDeployment;
+        if (rpc_may_be_active && node.observed.deployment_id != kNoDeployment) {
+            deployment_id = node.observed.deployment_id;
+        } else if (prepare_pending && node.desired.deployment_id != kNoDeployment) {
+            deployment_id = node.desired.deployment_id;
+        } else if (node.observed.deployment_id != kNoDeployment) {
+            deployment_id = node.observed.deployment_id;
+        } else if (node.desired.deployment_id != kNoDeployment) {
+            deployment_id = node.desired.deployment_id;
+        }
+
+        if (deployment_id == kNoDeployment) {
+            notify("Не удалось определить deployment_id RPC узла " + node.node_id + " для освобождения\n");
+            continue;
+        }
+
+        DesiredState desired;
+        desired.deployment_id = deployment_id;
+        desired.action = types::AgentCommand::Release;
+        desired.command_id = ++next_command_id;
+        if (!deps.registry->set_desired(node.node_id, desired)) {
+            notify("Не удалось отправить Release узлу " + node.node_id + "\n");
+        }
+    }
+}
+
 void Autopilot::Impl::abort_deployment(types::ErrorCode code, std::string_view reason) {
     cancel_phase_timer();
     cancel_generations();
@@ -1146,7 +1194,11 @@ void Autopilot::Impl::abort_deployment(types::ErrorCode code, std::string_view r
     composition_changed_during_deploying = false;
 
     notify(std::string(reason) + "\n");
-    stop_engine_then([] {});
+    stop_engine_then([weak = weak_from_this()] {
+        if (auto self = weak.lock(); self && !self->shutting_down) {
+            self->release_remote_rpcs();
+        }
+    });
 }
 
 void Autopilot::Impl::handle_engine_ready(types::DeploymentId deployment_id) {

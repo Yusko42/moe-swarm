@@ -104,10 +104,10 @@ std::optional<HeartbeatReply> RegistryAgentBackend::heartbeat(const HeartbeatReq
     ObservedState observed = existing->observed;
     observed.seq = request.seq;
 
-    // Deployment telemetry must not be overwritten by a heartbeat from an
-    // older deployment. Before the first deployment is observed, accept the
-    // agent's first deployment id. Afterwards, prefer the desired id when a
-    // deployment transition is pending; otherwise require the observed id.
+    // Deployment telemetry must not be overwritten by an older deployment.
+    // While a desired transition is pending, only that exact deployment is
+    // current. Otherwise, accept monotonic deployment-id advances reported by
+    // the agent and reject delayed heartbeats from previous deployments.
     bool deployment_is_current = request.deployment_id.has_value();
     if (deployment_is_current) {
         const auto desired_id = existing->desired.deployment_id;
@@ -115,7 +115,7 @@ std::optional<HeartbeatReply> RegistryAgentBackend::heartbeat(const HeartbeatReq
         if (desired_id != kNoDeployment && desired_id != observed_id) {
             deployment_is_current = *request.deployment_id == desired_id;
         } else if (observed_id != kNoDeployment) {
-            deployment_is_current = *request.deployment_id == observed_id;
+            deployment_is_current = *request.deployment_id >= observed_id;
         }
     }
 
@@ -214,7 +214,9 @@ std::optional<HeartbeatReply> RegistryAgentBackend::heartbeat(const HeartbeatReq
     } else {
         const auto leave = pending_leave_.find(internal_node_id);
         const bool leaving = leave != pending_leave_.end();
-        if (leave != pending_leave_.end() && result != ObserveResult::Stale) {
+        // A stale sequence must not refresh node liveness or telemetry, but
+        // the leave handshake is control-plane state and remains actionable.
+        if (leave != pending_leave_.end()) {
             const bool newly_allowed = leave->second != LeaveState::Allowed;
             leave->second = LeaveState::Allowed;
             if (newly_allowed && on_leave_allowed_) {

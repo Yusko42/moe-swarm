@@ -334,7 +334,9 @@ TEST(RegistryAgentBackend, LeaveAllowsExitOnNextHeartbeat) {
     ASSERT_TRUE(stale.has_value());
     EXPECT_TRUE(stale->confirmed_command_ids.empty());
 
-    const auto next = backend.heartbeat(make_heartbeat(join, 2));
+    auto next_heartbeat = make_heartbeat(join, 2);
+    next_heartbeat.command_results.clear();
+    const auto next = backend.heartbeat(next_heartbeat);
     ASSERT_TRUE(next.has_value());
     EXPECT_TRUE(next->confirmed_command_ids.empty());
     const auto retained = registry.snapshot().front().observed.command_results;

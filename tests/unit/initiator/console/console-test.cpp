@@ -77,6 +77,7 @@ TEST(Console, DispatchesExactCommandsAndPrintsCallbackMessagesOnce) {
         }
         write_message(out, text);
     };
+    deps.on_shutdown = [&loop]() { loop.stop(); };
     autopilot::Autopilot pilot{{}, deps};
     handle_command({"/start"}, pilot, state, out);
     handle_command({"/start now"}, pilot, state, out);
@@ -87,7 +88,14 @@ TEST(Console, DispatchesExactCommandsAndPrintsCallbackMessagesOnce) {
     loop.run();
     write_message(out, "Модель уже запущена\n");
     EXPECT_EQ(out.str(),
-              "Замер скорости одного ПК\nНеизвестная команда: /start now\nРой расформирован\nМодель уже запущена\n");
+              "Начало развёртывания\n"
+              "Замер скорости одного ПК\n"
+              "Один ПК: не измерено\n"
+              "Неизвестная команда: /start now\n"
+              "Рой уже завершается\n"
+              "Ожидание подтверждений роспуска\n"
+              "Рой расформирован\n"
+              "Модель уже запущена\n");
 }
 
 TEST(Console, StatusReadsFreshRegistryDataAndOmitsUnknownDeploymentMetrics) {

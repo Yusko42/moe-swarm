@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
-#include <chrono>\n#include <cstdint>
+#include <chrono>
+#include <cstdint>
 #include <limits>
 #include <nlohmann/json.hpp>
 #include <string>
@@ -169,8 +170,6 @@ TEST(AgentProtocol, HeartbeatRejectsInvalidFields) {
     bad = valid_heartbeat_object();
     bad["measurements"]["cpu_score"] = -1.0;
     EXPECT_FALSE(parse_heartbeat_request(bad.dump(), "1", "application/json").has_value());
-
-
 }
 
 TEST(AgentProtocol, ParsesLeaveAndRejectsNoIdentity) {

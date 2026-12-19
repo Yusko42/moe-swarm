@@ -74,7 +74,7 @@ struct LeaveRequest {
 
 struct DesiredAction {
     types::Action action = types::Action::Noop;
-    types::DeploymentId deployment_id = types::kNoDeployment;
+    types::DeploymentId deployment_id = 0;
     std::optional<RpcLaunchParameters> rpc;
 };
 
@@ -84,7 +84,10 @@ struct JoinReply {
     std::string token{std::string{kStubToken}};
     std::uint32_t heartbeat_ms = kDefaultHeartbeatMs;
     std::uint32_t loss_timeout_ms = kDefaultLossTimeoutMs;
-    DesiredAction desired{.action = types::Action::Measure};
+    DesiredAction desired{
+        .action = types::Action::Measure,
+        .rpc = std::nullopt,
+    };
 };
 
 struct HeartbeatReply {

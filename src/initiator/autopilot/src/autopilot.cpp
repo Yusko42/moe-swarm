@@ -329,8 +329,7 @@ void Autopilot::Impl::publish_disband() {
             desired.action = types::Action::Disband;
             const auto observed_seq = node.observed.seq;
             if (deps.registry->set_desired(node.node_id, desired)) {
-                disband_pending_nodes.push_back(
-                    PendingTransition{node.node_id, current.deployment_id, observed_seq});
+                disband_pending_nodes.push_back(PendingTransition{node.node_id, current.deployment_id, observed_seq});
             }
         }
     }
@@ -393,8 +392,7 @@ void Autopilot::Impl::poll_disband() {
     }
     if (std::chrono::steady_clock::now() >= disband_deadline) {
         for (const auto& pending_node : disband_pending_nodes) {
-            const auto node =
-                deps.registry != nullptr ? deps.registry->find(pending_node.node_id) : std::nullopt;
+            const auto node = deps.registry != nullptr ? deps.registry->find(pending_node.node_id) : std::nullopt;
             notify("Узел " + (node.has_value() ? node->name : pending_node.node_id) + " не подтвердил роспуск\n");
         }
         finish_disband();
@@ -716,7 +714,7 @@ void Autopilot::Impl::run_rpc_start_phase() {
     const auto estimated_deadline =
         file_error ? std::optional<std::chrono::milliseconds>{}
                    : detail::estimate_loading_timeout(model_size, current.placement->n_layers_total, ranges, records,
-                                                       planner_input.initiator_node_id);
+                                                      planner_input.initiator_node_id);
     const auto loading_deadline = estimated_deadline.value_or(config.timeouts.loading_weights);
 
     for (const auto& item : ranges) {
@@ -728,9 +726,8 @@ void Autopilot::Impl::run_rpc_start_phase() {
         desired.deployment_id = current.deployment_id;
         desired.layers = item.range;
         desired.action = types::Action::RpcRunning;
-        const auto record = std::ranges::find_if(records, [&](const NodeRecord& value) {
-            return value.node_id == item.node_id;
-        });
+        const auto record =
+            std::ranges::find_if(records, [&](const NodeRecord& value) { return value.node_id == item.node_id; });
         const auto share = std::ranges::find_if(current.placement->rpc, [&](const planner::RpcShare& value) {
             return planner_input.ids.resolve(value.node_id).value_or("") == item.node_id;
         });
@@ -789,8 +786,7 @@ void Autopilot::Impl::run_rpc_start_phase() {
         }
         // Keep every stop pending. Unavailable nodes do not block the
         // deployment, but a node that returns before loading must report it.
-        pending_stop_nodes.push_back(
-            PendingTransition{node.node_id, desired.deployment_id, node.observed.seq});
+        pending_stop_nodes.push_back(PendingTransition{node.node_id, desired.deployment_id, node.observed.seq});
     }
     // Poll until every planned neighbour reports Running with our deployment_id.
     // The phase timer (15 s) provides the outer deadline.
@@ -1404,8 +1400,7 @@ bool Autopilot::Impl::all_rpc_ready() const {
             deps.registry->is_stale(pending.node_id, now, AvailabilityContext::Deploying)) {
             continue;
         }
-        if (record->observed.seq <= pending.after_seq ||
-            record->observed.deployment_id != pending.deployment_id ||
+        if (record->observed.seq <= pending.after_seq || record->observed.deployment_id != pending.deployment_id ||
             (record->observed.rpc_state != types::RpcState::Absent &&
              record->observed.rpc_state != types::RpcState::Stopped)) {
             return false;

@@ -15,10 +15,12 @@
 #include <limits>
 #include <map>
 #include <stdexcept>
+#include <system_error>
 #include <utility>
 
 #include "auth/sha256.hpp"
 #include "log/logger.hpp"
+#include "net/error.hpp"
 #include "net/http_client.hpp"
 #include "net/http_types.hpp"
 #include "process/cgroup.hpp"
@@ -434,6 +436,15 @@ class Agent::Session : public std::enable_shared_from_this<Session> {
             token_ = reply.token;
             registered_ = true;
             accept(reply);
+        } catch (const std::system_error& error) {
+            // Сетевой сбой до получения ответа отличается от отказа Инициатора.
+            const auto code = error.code();
+            if (registered_ || (code.category() == net::net_category() && code != net::NetErrc::timeout &&
+                                code != net::NetErrc::closed && code != net::NetErrc::connect_failed)) {
+                observed_.last_error = types::ErrorCode::ProtocolError;
+            }
+            begin_exit(ExitReason::RegistrationFailed, true);
+            co_return;
         } catch (const std::exception&) {
             if (!observed_.last_error) observed_.last_error = types::ErrorCode::ProtocolError;
             begin_exit(ExitReason::RegistrationFailed, true);

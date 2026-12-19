@@ -224,9 +224,9 @@ class AgentTest : public ::testing::Test {
         return session && auth_store_->validate(*session, token);
     }
 
-    void launch() {
+    void launch(std::optional<net::Endpoint> initiator = std::nullopt) {
         AgentConfig config;
-        config.initiator = server_->local_endpoint();
+        config.initiator = initiator.value_or(server_->local_endpoint());
         config.rpc_listen = {"127.0.0.1", rpc_port_};
         config.rpc_executable = RPC_FIXTURE_PATH;
         config.rpc_output = directory_ / "rpc-output.log";
@@ -835,6 +835,17 @@ TEST_F(AgentTest, RevokedAuthTokenStopsRpcAndReportsAuthFailure) {
         if (entry.at("event") == "agent_error" && entry.at("code") == "auth_failed") auth_error_logged = true;
     }
     EXPECT_TRUE(auth_error_logged);
+}
+
+TEST_F(AgentTest, UnreachableInitiatorDoesNotReportARegistrationRejection) {
+    asio::ip::tcp::acceptor reserved(io_);
+    reserved.open(asio::ip::tcp::v4());
+    reserved.bind({asio::ip::address_v4::loopback(), 0});
+    launch(net::Endpoint{"127.0.0.1", reserved.local_endpoint().port()});
+    run(3s);
+    EXPECT_EQ(reason_, ExitReason::RegistrationFailed);
+    EXPECT_FALSE(agent_->observed().last_error);
+    EXPECT_EQ(join_requests_, 0U);
 }
 
 TEST_F(AgentTest, RejectedRegistrationPreservesAuthFailure) {

@@ -128,6 +128,10 @@ int run_session(asio::io_context& io, const JoinOptions& options, agent::AgentCo
         return EXIT_SUCCESS;
     }
     if (const auto error = actions.node->observed().last_error) {
+        if (exit_reason == agent::ExitReason::RegistrationFailed) {
+            std::cerr << "Не удалось зарегистрироваться в рое: " << types::to_string(*error) << '\n';
+            return EXIT_FAILURE;
+        }
         std::cerr << "Сосед: " << types::to_string(*error) << '\n';
     }
     console.notify(connected ? NeighborConsoleNotice::ConnectionLost : NeighborConsoleNotice::ConnectionFailed);

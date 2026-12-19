@@ -1210,13 +1210,18 @@ void Autopilot::Impl::finish_verify_generation(types::DeploymentId deployment_id
         current.phase != types::DeployPhase::Verify) {
         return;
     }
+    if (deps.registry == nullptr || !current.placement.has_value()) {
+        abort_deployment(types::ErrorCode::ProtocolError, "Реестр или раскладка недоступны для проверки памяти");
+        return;
+    }
+    // Capture neighbor sequence numbers at the GenerationDone boundary, before
+    // any additional processing (e.g. reading the initiator cgroup), so a
+    // heartbeat that arrived after generation completion is not mistaken for
+    // pre-generation telemetry.
+    const auto generation_done_snapshot = deps.registry->snapshot();
     verify_generation.reset();
     if (result.output_tokens == 0 || result.predicted_tok_s <= 0.0) {
         abort_deployment(types::ErrorCode::ProbeTimeout, "Пробный запрос не вернул токены");
-        return;
-    }
-    if (deps.registry == nullptr || !current.placement.has_value()) {
-        abort_deployment(types::ErrorCode::ProtocolError, "Реестр или раскладка недоступны для проверки памяти");
         return;
     }
 
@@ -1258,7 +1263,7 @@ void Autopilot::Impl::finish_verify_generation(types::DeploymentId deployment_id
     std::vector<std::string> expected_node_ids;
     expected_node_ids.reserve(expected.size());
     std::map<std::string, std::uint64_t> baseline_seq;
-    const auto snapshot = deps.registry->snapshot();
+    const auto& snapshot = generation_done_snapshot;
     for (const auto& planned : expected) {
         expected_node_ids.push_back(planned.node_id);
         if (planned.node_id == planner_input.initiator_node_id) {

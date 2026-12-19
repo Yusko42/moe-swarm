@@ -127,7 +127,8 @@ struct PlacementVerificationFailure {
         const bool output_matches =
             result.output_node_id.has_value() && *result.output_node_id == *expected_output_node_id;
         if (!output_matches) {
-            auto failure = make_placement_failure(result.output_node_id.value_or({}), "output_node_mismatch");
+            auto failure =
+                make_placement_failure(result.output_node_id.value_or(std::string{}), "output_node_mismatch");
             failure.expected_output_node = *expected_output_node_id;
             failure.observed_output_node = result.output_node_id;
             return failure;

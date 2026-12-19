@@ -1313,7 +1313,9 @@ void Autopilot::Impl::wait_verify_memory(types::DeploymentId deployment_id, std:
                 }
                 const auto snapshot = self->deps.registry->snapshot();
                 bool fresh = true;
-                for (const auto& [node_id, after_seq] : baseline_seq) {
+                for (const auto& entry : baseline_seq) {
+                    const auto& node_id = entry.first;
+                    const auto after_seq = entry.second;
                     const auto record = std::ranges::find_if(
                         snapshot, [&node_id](const NodeRecord& item) { return item.node_id == node_id; });
                     if (record == snapshot.end()) {

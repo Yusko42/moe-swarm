@@ -2,11 +2,13 @@
 """Single-slot llama-server fixture for integration tests on Linux."""
 
 import argparse
+import bisect
 import json
 import math
 import os
 import select
 import signal
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -202,6 +204,132 @@ class Request(BaseHTTPRequestHandler):
         self.wfile.write(b"0\r\n\r\n")
 
 
+def _split_csv(text):
+    return [item.strip() for item in text.split(",") if item.strip()]
+
+
+def emit_placement_diagnostics(cfg):
+    """Emit llama-server-compatible placement diagnostics to stderr.
+
+    Reproduces the pinned revision's llama-model.cpp placement math:
+      i_gpu_start = max(N + 1 - ngl, 0)
+      act_gpu_layers = min(ngl, N + 1)
+      GPU device = upper_bound(normalized cumulative tensor_split,
+                               (layer - i_gpu_start) / act_gpu_layers)
+    The output layer has il == N and follows the same device rule.
+    """
+    if cfg.placement_mode == "none":
+        return
+
+    if cfg.noise_bytes:
+        line = b"0.00.000.000 D ggml_noise: " + b"x" * 200 + b"\n"
+        written = 0
+        while written < cfg.noise_bytes:
+            chunk = line * min(64, (cfg.noise_bytes - written + len(line) - 1) // len(line))
+            sys.stderr.buffer.write(chunk)
+            written += len(chunk)
+        sys.stderr.buffer.flush()
+
+    layers = cfg.placement_layers
+    endpoints = _split_csv(cfg.rpc)
+    splits = []
+    for item in _split_csv(cfg.tensor_split):
+        try:
+            value = int(item)
+        except ValueError:
+            value = 0
+        splits.append(value if value > 0 else 0)
+
+    mode = cfg.placement_mode
+    use_rpc = bool(endpoints) and mode != "cpu"
+    using_lines = []
+    devices = ["CPU"] * layers
+    output_device = "CPU"
+
+    if use_rpc:
+        ngl = cfg.n_gpu_layers if cfg.n_gpu_layers is not None else 0
+        if len(splits) != len(endpoints) or sum(splits) <= 0:
+            raw_splits = [1] * len(endpoints)
+        else:
+            raw_splits = splits
+        total_weight = sum(raw_splits)
+        cumulative = []
+        running = 0
+        for weight in raw_splits:
+            running += weight
+            cumulative.append(running / total_weight)
+
+        i_gpu_start = max(layers + 1 - ngl, 0)
+        act_gpu_layers = min(ngl, layers + 1) if ngl > 0 else 0
+
+        def device_for(il):
+            if il < i_gpu_start or (il - i_gpu_start) >= act_gpu_layers:
+                return "CPU"
+            position = float(il - i_gpu_start) / float(act_gpu_layers)
+            index = bisect.bisect_right(cumulative, position)
+            return f"RPC{min(index, len(endpoints) - 1)}"
+
+        devices = [device_for(il) for il in range(layers)]
+        output_device = device_for(layers)
+        for index, endpoint in enumerate(endpoints):
+            using_endpoint = endpoint
+            if mode == "wrong_endpoint" and index == 0:
+                using_endpoint = "10.255.255.1:50052"
+            using_lines.append((f"RPC{index}", using_endpoint))
+    else:
+        if mode == "wrong_endpoint":
+            using_lines.append(("RPC0", "10.255.255.1:50052"))
+
+    # Negative test modes. They keep the diagnostic syntax valid unless the
+    # mode explicitly targets parser completeness.
+    if mode == "unknown_device" and devices:
+        devices[-1] = "RPC9"
+    if mode == "missing_node":
+        for index, device in enumerate(devices):
+            if device != "CPU":
+                devices[index] = "CPU"
+                break
+    if mode == "extra_node":
+        extra_endpoint = (cfg.placement_extra_endpoint or "").strip()
+        if extra_endpoint:
+            extra_device = f"RPC{len(endpoints)}"
+            using_lines.append((extra_device, extra_endpoint))
+            if devices:
+                devices[-1] = extra_device
+    if mode == "range_mismatch":
+        for index in range(len(devices) - 1, 0, -1):
+            if devices[index - 1] != devices[index]:
+                devices[index - 1], devices[index] = devices[index], devices[index - 1]
+                break
+    if mode == "output_mismatch":
+        if len(endpoints) >= 2:
+            output_device = "RPC0" if output_device != "RPC0" else f"RPC{len(endpoints) - 1}"
+        elif endpoints:
+            output_device = "RPC1"
+        else:
+            output_device = "RPC9"
+
+    for name, endpoint in using_lines:
+        sys.stderr.write(
+            f"0.00.000.001 I llama_prepare_model_devices: using device {name} ({endpoint}) "
+            f"(unknown id) - 5250 MiB free\n"
+        )
+    for index, device in enumerate(devices):
+        if mode == "incomplete" and index == layers - 1:
+            continue
+        sys.stderr.write(
+            f"0.00.000.002 D load_tensors: layer {index:3d} assigned to device {device}, is_swa = 0\n"
+        )
+    sys.stderr.write(
+        f"0.00.000.002 D load_tensors: layer {layers:3d} assigned to device {output_device}, is_swa = 0\n"
+    )
+    if mode == "parse_error":
+        sys.stderr.write(
+            f"0.00.000.002 D load_tensors: layer {layers + 50:3d} assigned to device CPU, is_swa = 0\n"
+        )
+    sys.stderr.flush()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", default="127.0.0.1")
@@ -211,7 +339,21 @@ def main():
     parser.add_argument("--chunk-delay", type=float, default=0.1)
     parser.add_argument("--chunks", type=int, default=4)
     parser.add_argument("--input-tokens", type=int)
-    cfg = parser.parse_args()
+    # llama-server / diagnostic flags accepted for wrapper parity.
+    parser.add_argument("-lv", "--log-verbosity", dest="log_verbosity", type=int, default=3)
+    parser.add_argument("--verbose", nargs="?", const=5, type=int, default=None)
+    parser.add_argument("--placement-mode",
+                        choices=("auto", "none", "cpu", "incomplete", "unknown_device", "wrong_endpoint",
+                                 "range_mismatch", "output_mismatch", "parse_error", "missing_node", "extra_node"),
+                        default="auto")
+    parser.add_argument("--placement-layers", type=int, default=2)
+    parser.add_argument("--placement-extra-endpoint", default="")
+    parser.add_argument("--rpc", default="")
+    parser.add_argument("--tensor-split", default="")
+    parser.add_argument("-ngl", "--n-gpu-layers", dest="n_gpu_layers", type=int, default=None)
+    parser.add_argument("--noise-bytes", type=int, default=0)
+    # Unknown llama-server flags (from LaunchConfig::build_args) are ignored.
+    cfg, _unknown = parser.parse_known_args()
     if cfg.load_seconds is None:
         cfg.load_seconds = 10.0 if cfg.scenario == "slow_load" else 0.2
     for delay in (cfg.load_seconds, cfg.chunk_delay):
@@ -219,6 +361,11 @@ def main():
             parser.error("delays must be finite and non-negative")
     if cfg.chunks < 1 or (cfg.input_tokens is not None and cfg.input_tokens < 0):
         parser.error("--chunks must be positive and --input-tokens non-negative")
+    if cfg.placement_layers < 1:
+        parser.error("--placement-layers must be positive")
+    if cfg.noise_bytes < 0:
+        parser.error("--noise-bytes must be non-negative")
+    emit_placement_diagnostics(cfg)
     with Engine(cfg) as server:
         print(f"listening {cfg.host}:{server.server_port}", flush=True)
         server.serve_forever()

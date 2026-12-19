@@ -16,10 +16,12 @@ Heartbeat memory telemetry (`used_bytes`, `limit_bytes`, `peak_bytes`) хран�
 в `ObservedState` вместе с `memory_deployment_id`. Метрики нового deployment
 не наследуют отсутствующие значения предыдущего: до их получения поля остаются
 пустыми. Heartbeat с memory telemetry обязан содержать `rpc.deployment_id`.
-`peak_bytes` должен отражать пик отдельного deployment: агенту нужен отдельный
-cgroup на прогон либо проверенный сброс `memory.peak`; максимум из выборок
-`memory.current` не является эквивалентом. Инициатор обновляет те же поля через
-`update_memory_telemetry()` по локальным показателям cgroup.
+`peak_bytes` должен отражать пик отдельного deployment: для локального
+инициатора `memory.peak` сбрасывается при старте загрузки, а соседний
+агент сбрасывает `memory.peak` на границе нового запуска RPC/deployment.
+Максимум из выборок `memory.current` не является эквивалентом. Инициатор
+обновляет те же поля через `update_memory_telemetry()` по локальным
+показателям cgroup; автопилот проверяет телеметрию после пробной генерации.
 
 ## Контракт
 

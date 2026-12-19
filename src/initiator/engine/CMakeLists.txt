@@ -3,6 +3,7 @@ find_package(tl-expected CONFIG REQUIRED)
 
 add_library(swarm_engine STATIC
     src/launch_config.cpp
+    src/placement_diagnostics.cpp
     src/completion_stream.cpp
     src/generation_handle.cpp
     src/engine.cpp

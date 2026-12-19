@@ -591,7 +591,12 @@ class Agent::Session : public std::enable_shared_from_this<Session> {
             return;
         }
         try {
-            oom_kills_ = group_.read_metrics().memory_events.at("oom_kill");
+            // Each deployment gets a fresh memory peak window. The cgroup
+            // descriptor is retained so subsequent reads track this attempt.
+            group_.reset_memory_peak();
+            const auto metrics = group_.read_metrics();
+            oom_kills_ = metrics.memory_events.at("oom_kill");
+            observed_.memory_peak = metrics.memory_peak;
             rpc_oom_ = false;
             rpc_.start(config_, desired);
             loading_ = true;

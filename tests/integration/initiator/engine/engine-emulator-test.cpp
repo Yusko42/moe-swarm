@@ -65,16 +65,14 @@ std::filesystem::path create_emulator_wrapper(const std::filesystem::path& emula
     {
         std::ofstream out(path.string());
         out << "#!/bin/sh\n";
-        // We intentionally do NOT pass "$@" (llama-server flags from build_args).
-        // The emulator only understands --scenario and --port; strict argparse
-        // will fail with an error upon seeing unknown flags like -m or -ngl
-        // that were intended for llama-server.
+        // LaunchConfig flags are forwarded after emulator options; unknown
+        // llama-server flags are ignored by engine.py parse_known_args().
         out << "exec " << PYTHON_EXECUTABLE << " " << emulator_script.string() << " --scenario " << scenario
             << " --port " << port;
         for (const auto& arg : extra_args) {
             out << " " << arg;
         }
-        out << "\n";
+        out << " \"$@\"\n";
     }
     std::filesystem::permissions(path, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write |
                                            std::filesystem::perms::owner_exec);
@@ -213,7 +211,7 @@ TEST_F(EngineEmulatorTest, NormalScenario) {
             loop.stop();
         },
 
-        [&failure](std::exception_ptr error) { failure = std::move(error); });
+        [&failure](const std::exception_ptr& error) { failure = error; });
 
     loop.run();
 
@@ -903,7 +901,7 @@ TEST_F(EngineEmulatorTest, WaitReadyRespectsOverallDeadline) {
             loop.stop();
         },
 
-        [&failure](std::exception_ptr error) { failure = std::move(error); });
+        [&failure](const std::exception_ptr& error) { failure = error; });
 
     loop.run();
 
@@ -914,6 +912,453 @@ TEST_F(EngineEmulatorTest, WaitReadyRespectsOverallDeadline) {
     // Допускаем небольшой запас на планирование потоков,
     // но не допускаем прежнее ожидание до 180 секунд.
     EXPECT_LT(elapsed, 1500ms);
+}
+
+TEST_F(EngineEmulatorTest, PlacementObservationCapturedAndFencedAcrossRestart) {
+    using namespace std::chrono_literals;
+    const auto port = pick_free_port();
+    const auto wrapper = make_wrapper(port, "normal", {"--placement-layers", "2"});
+
+    swarm::initiator::EventLoop loop{[](const swarm::initiator::Event&) {}};
+    swarm::initiator::engine::Engine engine{loop, wrapper};
+    swarm::initiator::engine::LaunchConfig config;
+    config.model_path = "/test/model.gguf";
+    config.host = "127.0.0.1";
+    config.port = port;
+    config.deployment_id = 11;
+    config.placement_diagnostics = true;
+    config.expected_layers = 2;
+
+    std::exception_ptr failure;
+    bool done = false;
+    std::optional<swarm::initiator::engine::EnginePlacementObservation> first;
+    std::optional<swarm::initiator::engine::EnginePlacementObservation> after_stop;
+    std::optional<swarm::initiator::engine::EnginePlacementObservation> second;
+    bool ready1 = false;
+    bool ready2 = false;
+
+    boost::asio::co_spawn(
+        loop.ioc(),
+        [&]() -> boost::asio::awaitable<void> {
+            if (!engine.start(config).has_value()) {
+                loop.stop();
+                co_return;
+            }
+            ready1 = (co_await engine.wait_ready(10s)).has_value();
+            const auto deadline = std::chrono::steady_clock::now() + 3s;
+            while (std::chrono::steady_clock::now() < deadline) {
+                auto current = engine.placement_observation();
+                if (current.has_value() && current->complete) {
+                    first = std::move(current);
+                    break;
+                }
+                boost::asio::steady_timer timer{loop.ioc()};
+                timer.expires_after(10ms);
+                co_await timer.async_wait(boost::asio::use_awaitable);
+            }
+            co_await engine.stop();
+            after_stop = engine.placement_observation();
+
+            config.deployment_id = 12;
+            if (!engine.start(config).has_value()) {
+                loop.stop();
+                co_return;
+            }
+            ready2 = (co_await engine.wait_ready(10s)).has_value();
+            const auto second_deadline = std::chrono::steady_clock::now() + 3s;
+            while (std::chrono::steady_clock::now() < second_deadline) {
+                auto current = engine.placement_observation();
+                if (current.has_value() && current->complete) {
+                    second = std::move(current);
+                    break;
+                }
+                boost::asio::steady_timer timer{loop.ioc()};
+                timer.expires_after(10ms);
+                co_await timer.async_wait(boost::asio::use_awaitable);
+            }
+            co_await engine.stop();
+            done = true;
+            loop.stop();
+        },
+        [&failure](const std::exception_ptr& error) { failure = error; });
+
+    loop.run();
+
+    EXPECT_FALSE(failure);
+    EXPECT_TRUE(done);
+    EXPECT_TRUE(ready1);
+    EXPECT_TRUE(ready2);
+    ASSERT_TRUE(first.has_value());
+    EXPECT_EQ(first->deployment_id, 11U);
+    EXPECT_EQ(first->expected_layers, 2U);
+    EXPECT_TRUE(first->complete);
+    EXPECT_FALSE(first->parse_error);
+    ASSERT_EQ(first->layer_to_device.size(), 2U);
+    EXPECT_EQ(first->layer_to_device.at(0), "CPU");
+    EXPECT_EQ(first->layer_to_device.at(1), "CPU");
+    EXPECT_EQ(first->layers, (std::vector<std::uint16_t>{0, 1}));
+    EXPECT_EQ(first->layer_devices, (std::vector<std::string>{"CPU", "CPU"}));
+    ASSERT_TRUE(first->output_layer_device.has_value());
+    EXPECT_EQ(*first->output_layer_device, "CPU");
+    EXPECT_FALSE(after_stop.has_value());
+    ASSERT_TRUE(second.has_value());
+    EXPECT_EQ(second->deployment_id, 12U);
+    EXPECT_TRUE(second->complete);
+    EXPECT_EQ(second->layer_to_device.size(), 2U);
+}
+
+TEST_F(EngineEmulatorTest, PlacementObservationDisabledWithoutDiagnosticsFlag) {
+    using namespace std::chrono_literals;
+    const auto port = pick_free_port();
+    const auto wrapper = make_wrapper(port, "normal");
+
+    swarm::initiator::EventLoop loop{[](const swarm::initiator::Event&) {}};
+    swarm::initiator::engine::Engine engine{loop, wrapper};
+    swarm::initiator::engine::LaunchConfig config;
+    config.model_path = "/test/model.gguf";
+    config.host = "127.0.0.1";
+    config.port = port;
+    config.deployment_id = 5;
+    config.placement_diagnostics = false;
+
+    std::exception_ptr failure;
+    bool done = false;
+    bool ready = false;
+    bool observed = false;
+    bool failed_state = false;
+    std::optional<std::string> failure_reason;
+
+    boost::asio::co_spawn(
+        loop.ioc(),
+        [&]() -> boost::asio::awaitable<void> {
+            if (!engine.start(config).has_value()) {
+                loop.stop();
+                co_return;
+            }
+            ready = (co_await engine.wait_ready(10s)).has_value();
+            boost::asio::steady_timer timer{loop.ioc()};
+            timer.expires_after(100ms);
+            co_await timer.async_wait(boost::asio::use_awaitable);
+            observed = engine.placement_observation().has_value();
+            failed_state =
+                engine.placement_diagnostics_state() == swarm::initiator::engine::PlacementDiagnosticsState::Failed;
+            failure_reason = engine.placement_failure_reason();
+            co_await engine.stop();
+            done = true;
+            loop.stop();
+        },
+        [&failure](const std::exception_ptr& error) { failure = error; });
+
+    loop.run();
+
+    EXPECT_FALSE(failure);
+    EXPECT_TRUE(done);
+    EXPECT_TRUE(ready);
+    EXPECT_FALSE(observed);
+    EXPECT_TRUE(failed_state);
+    ASSERT_TRUE(failure_reason.has_value());
+    EXPECT_EQ(*failure_reason, "placement_diagnostics_disabled");
+}
+
+TEST_F(EngineEmulatorTest, LargeOutputIsDrainedWithoutBlockingServer) {
+    using namespace std::chrono_literals;
+    const auto port = pick_free_port();
+    const auto wrapper = make_wrapper(port, "normal", {"--noise-bytes", "200000", "--placement-layers", "2"});
+
+    swarm::initiator::EventLoop loop{[](const swarm::initiator::Event&) {}};
+    swarm::initiator::engine::Engine engine{loop, wrapper};
+    swarm::initiator::engine::LaunchConfig config;
+    config.model_path = "/test/model.gguf";
+    config.host = "127.0.0.1";
+    config.port = port;
+    config.deployment_id = 9;
+    config.placement_diagnostics = true;
+    config.expected_layers = 2;
+
+    std::exception_ptr failure;
+    bool done = false;
+    bool ready = false;
+    bool complete = false;
+
+    boost::asio::co_spawn(
+        loop.ioc(),
+        [&]() -> boost::asio::awaitable<void> {
+            if (!engine.start(config).has_value()) {
+                loop.stop();
+                co_return;
+            }
+            ready = (co_await engine.wait_ready(10s)).has_value();
+            const auto deadline = std::chrono::steady_clock::now() + 3s;
+            while (std::chrono::steady_clock::now() < deadline) {
+                const auto observation = engine.placement_observation();
+                if (observation.has_value() && observation->complete) {
+                    complete = true;
+                    break;
+                }
+                boost::asio::steady_timer timer{loop.ioc()};
+                timer.expires_after(10ms);
+                co_await timer.async_wait(boost::asio::use_awaitable);
+            }
+            co_await engine.stop();
+            done = true;
+            loop.stop();
+        },
+        [&failure](const std::exception_ptr& error) { failure = error; });
+
+    loop.run();
+
+    EXPECT_FALSE(failure);
+    EXPECT_TRUE(done);
+    EXPECT_TRUE(ready);
+    EXPECT_TRUE(complete);
+}
+
+TEST_F(EngineEmulatorTest, IncompletePlacementDiagnosticsIsNotComplete) {
+    using namespace std::chrono_literals;
+    const auto port = pick_free_port();
+    const auto wrapper = make_wrapper(port, "normal", {"--placement-mode", "incomplete", "--placement-layers", "2"});
+
+    swarm::initiator::EventLoop loop{[](const swarm::initiator::Event&) {}};
+    swarm::initiator::engine::Engine engine{loop, wrapper};
+    swarm::initiator::engine::LaunchConfig config;
+    config.model_path = "/test/model.gguf";
+    config.host = "127.0.0.1";
+    config.port = port;
+    config.deployment_id = 3;
+    config.placement_diagnostics = true;
+    config.expected_layers = 2;
+
+    std::exception_ptr failure;
+    bool done = false;
+    bool ready = false;
+    bool pending_state = false;
+    bool failed_after_stop = false;
+    std::optional<swarm::initiator::engine::EnginePlacementObservation> observation;
+
+    boost::asio::co_spawn(
+        loop.ioc(),
+        [&]() -> boost::asio::awaitable<void> {
+            if (!engine.start(config).has_value()) {
+                loop.stop();
+                co_return;
+            }
+            ready = (co_await engine.wait_ready(10s)).has_value();
+            boost::asio::steady_timer timer{loop.ioc()};
+            timer.expires_after(150ms);
+            co_await timer.async_wait(boost::asio::use_awaitable);
+            observation = engine.placement_observation();
+            pending_state =
+                engine.placement_diagnostics_state() == swarm::initiator::engine::PlacementDiagnosticsState::Pending;
+            co_await engine.stop();
+            failed_after_stop =
+                engine.placement_diagnostics_state() == swarm::initiator::engine::PlacementDiagnosticsState::Failed;
+            done = true;
+            loop.stop();
+        },
+        [&failure](const std::exception_ptr& error) { failure = error; });
+
+    loop.run();
+
+    EXPECT_FALSE(failure);
+    EXPECT_TRUE(done);
+    EXPECT_TRUE(ready);
+    EXPECT_TRUE(pending_state);
+    EXPECT_TRUE(failed_after_stop);
+    ASSERT_TRUE(observation.has_value());
+    EXPECT_FALSE(observation->complete);
+    EXPECT_FALSE(observation->parse_error);
+    EXPECT_EQ(observation->layer_to_device.size(), 1U);
+}
+
+TEST_F(EngineEmulatorTest, PlacementObservationMatchesLlamaFormulaForRpc) {
+    using namespace std::chrono_literals;
+    const auto port = pick_free_port();
+    const auto wrapper = make_wrapper(port, "normal", {"--placement-layers", "6"});
+
+    swarm::initiator::EventLoop loop{[](const swarm::initiator::Event&) {}};
+    swarm::initiator::engine::Engine engine{loop, wrapper};
+    swarm::initiator::engine::LaunchConfig config;
+    config.model_path = "/test/model.gguf";
+    config.host = "127.0.0.1";
+    config.port = port;
+    config.deployment_id = 21;
+    config.placement_diagnostics = true;
+    config.expected_layers = 6;
+    // Plan: CPU 3 blocks, RPC0 2 blocks, RPC1 1 block. build_args turns this
+    // into -ngl 4 and --tensor-split 2,2 for llama.cpp.
+    config.n_gpu_layers = 3;
+    config.tensor_split = {2, 1};
+    config.rpc_endpoints = {"127.0.0.1:50062", "127.0.0.1:50063"};
+
+    std::exception_ptr failure;
+    bool done = false;
+    bool ready = false;
+    bool ready_state = false;
+    std::optional<swarm::initiator::engine::EnginePlacementObservation> observation;
+
+    boost::asio::co_spawn(
+        loop.ioc(),
+        [&]() -> boost::asio::awaitable<void> {
+            if (!engine.start(config).has_value()) {
+                loop.stop();
+                co_return;
+            }
+            ready = (co_await engine.wait_ready(10s)).has_value();
+            const auto deadline = std::chrono::steady_clock::now() + 3s;
+            while (std::chrono::steady_clock::now() < deadline) {
+                auto current = engine.placement_observation();
+                if (current.has_value() && current->complete) {
+                    observation = std::move(current);
+                    break;
+                }
+                boost::asio::steady_timer timer{loop.ioc()};
+                timer.expires_after(10ms);
+                co_await timer.async_wait(boost::asio::use_awaitable);
+            }
+            ready_state =
+                engine.placement_diagnostics_state() == swarm::initiator::engine::PlacementDiagnosticsState::Ready;
+            co_await engine.stop();
+            done = true;
+            loop.stop();
+        },
+        [&failure](const std::exception_ptr& error) { failure = error; });
+
+    loop.run();
+
+    EXPECT_FALSE(failure);
+    EXPECT_TRUE(done);
+    EXPECT_TRUE(ready);
+    EXPECT_TRUE(ready_state);
+    ASSERT_TRUE(observation.has_value());
+    ASSERT_EQ(observation->layer_to_device.size(), 6U);
+    EXPECT_EQ(observation->layer_to_device.at(0), "CPU");
+    EXPECT_EQ(observation->layer_to_device.at(1), "CPU");
+    EXPECT_EQ(observation->layer_to_device.at(2), "CPU");
+    EXPECT_EQ(observation->layer_to_device.at(3), "RPC0");
+    EXPECT_EQ(observation->layer_to_device.at(4), "RPC0");
+    EXPECT_EQ(observation->layer_to_device.at(5), "RPC1");
+    ASSERT_TRUE(observation->output_layer_device.has_value());
+    EXPECT_EQ(*observation->output_layer_device, "RPC1");
+    EXPECT_EQ(observation->device_endpoints.at("RPC0"), "127.0.0.1:50062");
+    EXPECT_EQ(observation->device_endpoints.at("RPC1"), "127.0.0.1:50063");
+}
+
+TEST_F(EngineEmulatorTest, PlacementObservationMapsReversedRpcEndpoints) {
+    using namespace std::chrono_literals;
+    const auto port = pick_free_port();
+    const auto wrapper = make_wrapper(port, "normal", {"--placement-layers", "6"});
+
+    swarm::initiator::EventLoop loop{[](const swarm::initiator::Event&) {}};
+    swarm::initiator::engine::Engine engine{loop, wrapper};
+    swarm::initiator::engine::LaunchConfig config;
+    config.model_path = "/test/model.gguf";
+    config.host = "127.0.0.1";
+    config.port = port;
+    config.deployment_id = 22;
+    config.placement_diagnostics = true;
+    config.expected_layers = 6;
+    config.n_gpu_layers = 3;
+    config.tensor_split = {2, 1};
+    config.rpc_endpoints = {"127.0.0.1:50063", "127.0.0.1:50062"};
+
+    std::exception_ptr failure;
+    bool done = false;
+    bool ready = false;
+    std::optional<swarm::initiator::engine::EnginePlacementObservation> observation;
+
+    boost::asio::co_spawn(
+        loop.ioc(),
+        [&]() -> boost::asio::awaitable<void> {
+            if (!engine.start(config).has_value()) {
+                loop.stop();
+                co_return;
+            }
+            ready = (co_await engine.wait_ready(10s)).has_value();
+            const auto deadline = std::chrono::steady_clock::now() + 3s;
+            while (std::chrono::steady_clock::now() < deadline) {
+                auto current = engine.placement_observation();
+                if (current.has_value() && current->complete) {
+                    observation = std::move(current);
+                    break;
+                }
+                boost::asio::steady_timer timer{loop.ioc()};
+                timer.expires_after(10ms);
+                co_await timer.async_wait(boost::asio::use_awaitable);
+            }
+            co_await engine.stop();
+            done = true;
+            loop.stop();
+        },
+        [&failure](const std::exception_ptr& error) { failure = error; });
+
+    loop.run();
+
+    EXPECT_FALSE(failure);
+    EXPECT_TRUE(done);
+    EXPECT_TRUE(ready);
+    ASSERT_TRUE(observation.has_value());
+    EXPECT_EQ(observation->layer_to_device.at(3), "RPC0");
+    EXPECT_EQ(observation->layer_to_device.at(5), "RPC1");
+    ASSERT_TRUE(observation->output_layer_device.has_value());
+    EXPECT_EQ(*observation->output_layer_device, "RPC1");
+    EXPECT_EQ(observation->device_endpoints.at("RPC0"), "127.0.0.1:50063");
+    EXPECT_EQ(observation->device_endpoints.at("RPC1"), "127.0.0.1:50062");
+}
+
+TEST_F(EngineEmulatorTest, ParseErrorDiagnosticsReportFailedState) {
+    using namespace std::chrono_literals;
+    const auto port = pick_free_port();
+    const auto wrapper = make_wrapper(port, "normal", {"--placement-mode", "parse_error", "--placement-layers", "2"});
+
+    swarm::initiator::EventLoop loop{[](const swarm::initiator::Event&) {}};
+    swarm::initiator::engine::Engine engine{loop, wrapper};
+    swarm::initiator::engine::LaunchConfig config;
+    config.model_path = "/test/model.gguf";
+    config.host = "127.0.0.1";
+    config.port = port;
+    config.deployment_id = 23;
+    config.placement_diagnostics = true;
+    config.expected_layers = 2;
+
+    std::exception_ptr failure;
+    bool done = false;
+    bool ready = false;
+    bool failed_state = false;
+    std::optional<std::string> failure_reason;
+    std::optional<swarm::initiator::engine::EnginePlacementObservation> observation;
+
+    boost::asio::co_spawn(
+        loop.ioc(),
+        [&]() -> boost::asio::awaitable<void> {
+            if (!engine.start(config).has_value()) {
+                loop.stop();
+                co_return;
+            }
+            ready = (co_await engine.wait_ready(10s)).has_value();
+            boost::asio::steady_timer timer{loop.ioc()};
+            timer.expires_after(150ms);
+            co_await timer.async_wait(boost::asio::use_awaitable);
+            observation = engine.placement_observation();
+            failed_state =
+                engine.placement_diagnostics_state() == swarm::initiator::engine::PlacementDiagnosticsState::Failed;
+            failure_reason = engine.placement_failure_reason();
+            co_await engine.stop();
+            done = true;
+            loop.stop();
+        },
+        [&failure](const std::exception_ptr& error) { failure = error; });
+
+    loop.run();
+
+    EXPECT_FALSE(failure);
+    EXPECT_TRUE(done);
+    EXPECT_TRUE(ready);
+    EXPECT_TRUE(failed_state);
+    ASSERT_TRUE(failure_reason.has_value());
+    EXPECT_EQ(*failure_reason, "placement_parse_error");
+    ASSERT_TRUE(observation.has_value());
+    EXPECT_TRUE(observation->parse_error);
+    EXPECT_FALSE(observation->complete);
 }
 
 }  // namespace

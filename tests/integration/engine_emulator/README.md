@@ -28,6 +28,8 @@ curl -sSN --json '{"prompt":"раз два","stream":true,"n_predict":8}' "$base
 - `--load-seconds N` задаёт задержку готовности - 0,2 с
 - `--chunks K` кол-во чанков (кусочных ответов) - 4
 - `--chunk-delay S` — время перед каждым чанком - 0,1 с
+- `-lv`/`--log-verbosity`/`--verbose` и прочие флаги `llama-server` принимаются и игнорируются (совместимость с `LaunchConfig::build_args`)
+- `--placement-mode` (`auto`/`none`/`cpu`/`incomplete`/`unknown_device`/`wrong_endpoint`/`range_mismatch`/`output_mismatch`/`parse_error`/`missing_node`/`extra_node`) и `--placement-layers N` управляют эмиссией диагностических строк раскладки в stderr; `--rpc`, `--tensor-split`, `-ngl` задают распределение по RPC-устройствам по формулам закреплённой ревизии `llama.cpp` (`n_layer_all + 1`, `act_gpu_layers`, `upper_bound` по нормализованному `tensor_split`); `--placement-extra-endpoint` добавляет endpoint для режима `extra_node`; `--noise-bytes N` добавляет шум для проверки дренажа pipe
 
 # Отличия от HTTP API llama-server
 

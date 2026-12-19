@@ -5,6 +5,7 @@ find_package(Threads REQUIRED)
 add_library(swarm_autopilot STATIC
     src/autopilot.cpp
     src/detail/planner_bridge.cpp
+    src/engine_placement_probe.cpp
 )
 add_library(swarm::autopilot ALIAS swarm_autopilot)
 

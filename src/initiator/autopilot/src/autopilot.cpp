@@ -3,10 +3,14 @@
 #include <algorithm>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/detached.hpp>
+#include <boost/asio/redirect_error.hpp>
+#include <boost/asio/steady_timer.hpp>
+#include <boost/asio/use_awaitable.hpp>
 #include <chrono>
 #include <exception>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <set>
@@ -78,6 +82,68 @@ namespace {
 }
 
 enum class NodeEventKind : std::uint8_t { Joined, Left, Lost };
+
+[[nodiscard]] std::string range_text(const LayerRange& range) {
+    return "[" + std::to_string(range.first) + "," + std::to_string(range.end) + ")";
+}
+
+[[nodiscard]] std::string placement_failure_text(const detail::PlacementVerificationFailure& failure) {
+    if (failure.reason == "deployment_mismatch") {
+        std::string text = "Фактическая раскладка относится к другому deployment_id";
+        if (failure.deployment_id_text.has_value()) {
+            text += " (ожидается " + *failure.deployment_id_text + ")";
+        }
+        return text;
+    }
+    if (failure.reason == "output_node_mismatch") {
+        return "Выходной слой размещён на узле " +
+               (failure.observed_output_node.has_value() ? *failure.observed_output_node
+                                                         : std::string{"<отсутствует>"}) +
+               ", план ожидает " +
+               (failure.expected_output_node.has_value() ? *failure.expected_output_node : std::string{"<неизвестно>"});
+    }
+    if (failure.reason == "empty_nodes") {
+        return "Фактическая раскладка не содержит узлов";
+    }
+    if (failure.reason == "duplicate_node") {
+        return "Дублирующийся узел в фактической раскладке: " + failure.node_id;
+    }
+    if (failure.reason == "unexpected_node") {
+        return "Лишний узел в фактической раскладке: " + failure.node_id;
+    }
+    if (failure.reason == "empty_range") {
+        return "Пустой диапазон слоёв в фактической раскладке узла " + failure.node_id;
+    }
+    if (failure.reason == "range_out_of_bounds") {
+        return "Диапазон слоёв узла " + failure.node_id + " выходит за пределы модели";
+    }
+    if (failure.reason == "missing_node") {
+        return "В фактической раскладке отсутствует узел " + failure.node_id;
+    }
+    if (failure.reason == "overlapping_ranges") {
+        return "Пересекающиеся диапазоны слоёв в фактической раскладке (узел " + failure.node_id + ")";
+    }
+    if (failure.reason == "non_contiguous_coverage") {
+        return "Непоследовательное покрытие слоёв в фактической раскладке (узел " + failure.node_id + ")";
+    }
+    if (failure.reason == "incomplete_coverage") {
+        return "Диапазоны слоёв фактической раскладки не покрывают все слои модели";
+    }
+    if (failure.reason == "range_mismatch" && failure.planned_range.has_value() && failure.observed_range.has_value()) {
+        return "Границы раскладки узла " + failure.node_id + " не совпали с планом: план " +
+               range_text(*failure.planned_range) + ", факт " + range_text(*failure.observed_range);
+    }
+    if (failure.reason == "range_mismatch") {
+        return "Границы раскладки узла " + failure.node_id + " не совпали с планом";
+    }
+    if (failure.reason == "node_count_mismatch") {
+        return "Число узлов в фактической раскладке не совпадает с планом";
+    }
+    if (failure.reason == "invalid_total_layers") {
+        return "Некорректное число слоёв модели для проверки раскладки";
+    }
+    return "Фактическая раскладка не совпала с планом";
+}
 
 }  // namespace
 
@@ -153,6 +219,11 @@ struct Autopilot::Impl : std::enable_shared_from_this<Autopilot::Impl> {
     void run_loading_phase();
     void run_warmup_phase();
     void run_verify_phase();
+    void verify_placement_and_start_generation(types::DeploymentId deployment_id, PlacementProbeResult probed);
+    void finish_verify_generation(types::DeploymentId deployment_id, const dispatcher::GenerationDone& result);
+    void finish_verify_error(types::DeploymentId deployment_id, const dispatcher::GenerationFailure& failure);
+    void wait_verify_memory(types::DeploymentId deployment_id, std::vector<std::string> expected_node_ids,
+                            std::map<std::string, std::uint64_t> baseline_seq, double tok_s);
     void complete_deployment();
     void release_remote_rpcs();
     void abort_deployment(types::ErrorCode code, std::string_view reason);
@@ -976,101 +1047,181 @@ void Autopilot::Impl::run_verify_phase() {
         return;
     }
     if (!deps.placement_probe) {
-        abort_deployment(types::ErrorCode::ProtocolError, "Источник фактической раскладки не подключён");
+        abort_deployment(types::ErrorCode::PlacementMismatch, "Источник фактической раскладки не подключён");
         return;
     }
 
-    std::optional<PlacementProbeResult> probed;
-    try {
-        probed = deps.placement_probe();
-    } catch (const std::exception& error) {
-        abort_deployment(types::ErrorCode::PlacementMismatch,
-                         std::string("Не удалось получить фактическую раскладку: ") + error.what());
+    const auto deployment_id = current.deployment_id;
+    if (deps.loop == nullptr) {
+        PlacementProbeStatus status = PlacementProbeStatus::Pending;
+        if (deps.placement_probe_status) {
+            try {
+                status = deps.placement_probe_status();
+            } catch (...) {
+                status = PlacementProbeStatus::Failed;
+            }
+            if (status == PlacementProbeStatus::Failed) {
+                std::string reason = "Диагностика фактической раскладки недоступна";
+                if (deps.placement_probe_failure_reason) {
+                    try {
+                        const auto detail_reason = deps.placement_probe_failure_reason();
+                        if (!detail_reason.empty()) {
+                            reason += ": " + detail_reason;
+                        }
+                    } catch (...) {
+                        reason += ": reason_unavailable";
+                    }
+                }
+                abort_deployment(types::ErrorCode::PlacementMismatch, reason);
+                return;
+            }
+        }
+        std::optional<PlacementProbeResult> probed;
+        try {
+            probed = deps.placement_probe();
+        } catch (const std::exception& error) {
+            abort_deployment(types::ErrorCode::PlacementMismatch,
+                             std::string("Не удалось получить фактическую раскладку: ") + error.what());
+            return;
+        } catch (...) {
+            abort_deployment(types::ErrorCode::PlacementMismatch, "Не удалось получить фактическую раскладку");
+            return;
+        }
+        if (!probed.has_value()) {
+            abort_deployment(types::ErrorCode::PlacementMismatch, "Фактическая раскладка не получена");
+            return;
+        }
+        verify_placement_and_start_generation(deployment_id, std::move(*probed));
         return;
     }
-    if (!probed.has_value() || probed->nodes.empty()) {
-        abort_deployment(types::ErrorCode::PlacementMismatch, "Фактическая раскладка не получена");
+
+    // Engine diagnostics are drained asynchronously and can become complete
+    // slightly after /health and Warmup. Poll the probe until the phase
+    // deadline (with a small margin so absence maps to PlacementMismatch
+    // rather than racing the generic phase timer). Deterministic failures
+    // reported by placement_probe_status abort immediately.
+    const auto stop_at = current.phase_started_at + current.phase_timeout -
+                         std::min(std::chrono::milliseconds{25}, current.phase_timeout / 4);
+    boost::asio::co_spawn(
+        deps.loop->ioc(),
+        [weak = weak_from_this(), deployment_id, stop_at]() -> boost::asio::awaitable<void> {
+            while (true) {
+                auto self = weak.lock();
+                if (!self || self->shutting_down || self->state != types::SwarmState::Deploying ||
+                    self->current.deployment_id != deployment_id || self->current.phase != types::DeployPhase::Verify) {
+                    co_return;
+                }
+
+                PlacementProbeStatus status = PlacementProbeStatus::Pending;
+                if (self->deps.placement_probe_status) {
+                    try {
+                        status = self->deps.placement_probe_status();
+                    } catch (...) {
+                        status = PlacementProbeStatus::Failed;
+                    }
+                    if (status == PlacementProbeStatus::Failed) {
+                        std::string reason = "Диагностика фактической раскладки недоступна";
+                        if (self->deps.placement_probe_failure_reason) {
+                            try {
+                                const auto detail_reason = self->deps.placement_probe_failure_reason();
+                                if (!detail_reason.empty()) {
+                                    reason += ": " + detail_reason;
+                                }
+                            } catch (...) {
+                                reason += ": reason_unavailable";
+                            }
+                        }
+                        self->abort_deployment(types::ErrorCode::PlacementMismatch, reason);
+                        co_return;
+                    }
+                }
+
+                std::optional<PlacementProbeResult> probed;
+                try {
+                    probed = self->deps.placement_probe();
+                } catch (const std::exception& error) {
+                    self->abort_deployment(types::ErrorCode::PlacementMismatch,
+                                           std::string("Не удалось получить фактическую раскладку: ") + error.what());
+                    co_return;
+                } catch (...) {
+                    self->abort_deployment(types::ErrorCode::PlacementMismatch,
+                                           "Не удалось получить фактическую раскладку");
+                    co_return;
+                }
+
+                if (probed.has_value()) {
+                    self->verify_placement_and_start_generation(deployment_id, std::move(*probed));
+                    co_return;
+                }
+                if (self->deps.placement_probe_status && status == PlacementProbeStatus::Ready) {
+                    self->abort_deployment(types::ErrorCode::PlacementMismatch,
+                                           "Фактическая раскладка не получена при готовой диагностике");
+                    co_return;
+                }
+
+                const auto now = std::chrono::steady_clock::now();
+                if (now >= stop_at) {
+                    self->abort_deployment(types::ErrorCode::PlacementMismatch,
+                                           "Фактическая раскладка не получена: диагностика движка недоступна");
+                    co_return;
+                }
+                auto wait = std::min(std::chrono::milliseconds{25},
+                                     std::chrono::duration_cast<std::chrono::milliseconds>(stop_at - now));
+                if (wait <= std::chrono::milliseconds::zero()) {
+                    wait = std::chrono::milliseconds{1};
+                }
+                boost::asio::steady_timer timer{self->deps.loop->ioc()};
+                timer.expires_after(wait);
+                boost::system::error_code ec;
+                co_await timer.async_wait(boost::asio::redirect_error(boost::asio::use_awaitable, ec));
+                if (ec) {
+                    co_return;
+                }
+            }
+        },
+        boost::asio::detached);
+}
+
+void Autopilot::Impl::verify_placement_and_start_generation(types::DeploymentId deployment_id,
+                                                            PlacementProbeResult probed) {
+    if (shutting_down || state != types::SwarmState::Deploying || current.deployment_id != deployment_id ||
+        current.phase != types::DeployPhase::Verify) {
         return;
     }
-    if (!detail::belongs_to_deployment(*probed, current.deployment_id)) {
-        abort_deployment(types::ErrorCode::PlacementMismatch,
-                         "Фактическая раскладка относится к другому deployment_id");
+    if (deps.registry == nullptr || deps.engine == nullptr || !current.placement.has_value()) {
+        abort_deployment(types::ErrorCode::ProtocolError, "Раскладка или движок недоступны для проверки");
         return;
     }
 
     const auto expected =
         detail::planned_ranges(*current.placement, planner_input.ids, planner_input.initiator_node_id);
-    if (probed->nodes.size() != expected.size()) {
-        abort_deployment(types::ErrorCode::PlacementMismatch,
-                         "Число узлов в фактической раскладке не совпадает с планом");
+    const auto expected_output =
+        detail::planned_output_node_id(*current.placement, planner_input.ids, planner_input.initiator_node_id);
+    if (!expected_output.has_value()) {
+        abort_deployment(types::ErrorCode::PlacementMismatch, "Не удалось определить узел выходного слоя из плана");
+        return;
+    }
+    if (const auto failure = detail::verify_placement_probe(probed, deployment_id, expected,
+                                                            current.placement->n_layers_total, expected_output);
+        failure.has_value()) {
+        abort_deployment(types::ErrorCode::PlacementMismatch, placement_failure_text(*failure));
         return;
     }
 
-    if (std::ranges::any_of(expected, [this](const detail::PlannedRange& item) {
-            return item.node_id == planner_input.initiator_node_id;
-        })) {
-        try {
-            if (!deployment_cgroup.has_value()) {
-                abort_deployment(types::ErrorCode::CgroupUnavailable, "Дескриптор cgroup развёртывания недоступен");
-                return;
-            }
-            const auto metrics = deployment_cgroup->read_metrics();
-            deployment_cgroup.reset();
-            if (!metrics.limits.memory_max.has_value() ||
-                !deps.registry->update_memory_telemetry(planner_input.initiator_node_id, current.deployment_id,
-                                                        MemoryTelemetry{
-                                                            .current_bytes = metrics.memory_current,
-                                                            .limit_bytes = metrics.limits.memory_max.value(),
-                                                            .peak_bytes = metrics.memory_peak,
-                                                        })) {
-                abort_deployment(types::ErrorCode::CgroupUnavailable,
-                                 "Не удалось получить телеметрию памяти инициатора");
-                return;
-            }
-        } catch (const process::CgroupUnavailable& error) {
-            abort_deployment(types::ErrorCode::CgroupUnavailable, error.what());
-            return;
-        }
-    }
-
-    deployment_cgroup.reset();
-
-    std::vector<std::string> expected_node_ids;
-    expected_node_ids.reserve(expected.size());
+    // All structural and plan checks passed: record verified ranges for every
+    // planned node (including the initiator when it owns layers).
     for (const auto& planned : expected) {
-        expected_node_ids.push_back(planned.node_id);
-    }
-    if (const auto memory_failure =
-            detail::verify_memory_telemetry(expected_node_ids, deps.registry->snapshot(), current.deployment_id);
-        memory_failure.has_value()) {
-        abort_deployment(memory_failure->code,
-                         "Проверка памяти узла " + memory_failure->node_id + " не пройдена: " + memory_failure->reason);
-        return;
-    }
-
-    for (const auto& planned : expected) {
-        const auto actual =
-            std::find_if(probed->nodes.begin(), probed->nodes.end(),
-                         [&planned](const ObservedLayers& item) { return item.node_id == planned.node_id; });
-        if (actual == probed->nodes.end() || actual->range.empty()) {
+        const auto actual = std::ranges::find_if(
+            probed.nodes, [&planned](const ObservedLayers& item) { return item.node_id == planned.node_id; });
+        if (actual == probed.nodes.end() ||
+            !deps.registry->mark_verified(planned.node_id, deployment_id, actual->range) ||
+            deps.registry->placement_mismatch(planned.node_id)) {
             abort_deployment(types::ErrorCode::PlacementMismatch,
-                             "В фактической раскладке отсутствует узел " + planned.node_id);
+                             "Раскладка узла " + planned.node_id + " не совпала с планом");
             return;
-        }
-        if (planned.range != actual->range) {
-            abort_deployment(types::ErrorCode::PlacementMismatch, "Границы раскладки не совпали с планом");
-            return;
-        }
-        if (planned.node_id != planner_input.initiator_node_id) {
-            if (!deps.registry->mark_verified(planned.node_id, current.deployment_id, actual->range) ||
-                deps.registry->placement_mismatch(planned.node_id)) {
-                abort_deployment(types::ErrorCode::PlacementMismatch, "Раскладка не совпала с планом");
-                return;
-            }
         }
     }
 
-    const auto deployment_id = current.deployment_id;
     dispatcher::GenerationRequest request;
     request.deployment_id = deployment_id;
     request.payload = std::make_shared<const nlohmann::json>(nlohmann::json{
@@ -1085,19 +1236,13 @@ void Autopilot::Impl::run_verify_phase() {
     });
 
     dispatcher::GenerationCallbacks callbacks;
-    callbacks.on_done = [weak = weak_from_this(), deployment_id](dispatcher::GenerationDone result) {
+    callbacks.on_done = [weak = weak_from_this(), deployment_id](const dispatcher::GenerationDone& result) {
         auto self = weak.lock();
         if (!self || self->shutting_down || self->state != types::SwarmState::Deploying ||
             self->current.deployment_id != deployment_id || self->current.phase != types::DeployPhase::Verify) {
             return;
         }
-        self->verify_generation.reset();
-        if (result.output_tokens == 0 || result.predicted_tok_s <= 0.0) {
-            self->abort_deployment(types::ErrorCode::ProbeTimeout, "Пробный запрос не вернул токены");
-            return;
-        }
-        self->current.actual_tok_s = result.predicted_tok_s;
-        self->complete_deployment();
+        self->finish_verify_generation(deployment_id, result);
     };
     callbacks.on_error = [weak = weak_from_this(), deployment_id](const dispatcher::GenerationFailure& failure) {
         auto self = weak.lock();
@@ -1105,14 +1250,186 @@ void Autopilot::Impl::run_verify_phase() {
             self->current.deployment_id != deployment_id || self->current.phase != types::DeployPhase::Verify) {
             return;
         }
-        self->verify_generation.reset();
-        self->abort_deployment(failure.code, "Пробный запрос завершился ошибкой: " + failure.message);
+        self->finish_verify_error(deployment_id, failure);
     };
 
     verify_generation = deps.engine->start_generation(request, std::move(callbacks));
     if (!verify_generation) {
         abort_deployment(types::ErrorCode::ProbeTimeout, "Не удалось запустить пробный запрос");
     }
+}
+
+void Autopilot::Impl::finish_verify_generation(types::DeploymentId deployment_id,
+                                               const dispatcher::GenerationDone& result) {
+    if (shutting_down || state != types::SwarmState::Deploying || current.deployment_id != deployment_id ||
+        current.phase != types::DeployPhase::Verify) {
+        return;
+    }
+    if (deps.registry == nullptr || !current.placement.has_value()) {
+        abort_deployment(types::ErrorCode::ProtocolError, "Реестр или раскладка недоступны для проверки памяти");
+        return;
+    }
+    // Capture neighbor sequence numbers at the GenerationDone boundary, before
+    // any additional processing (e.g. reading the initiator cgroup), so a
+    // heartbeat that arrived after generation completion is not mistaken for
+    // pre-generation telemetry.
+    const auto generation_done_snapshot = deps.registry->snapshot();
+    verify_generation.reset();
+    if (result.output_tokens == 0 || result.predicted_tok_s <= 0.0) {
+        abort_deployment(types::ErrorCode::ProbeTimeout, "Пробный запрос не вернул токены");
+        return;
+    }
+
+    const auto expected =
+        detail::planned_ranges(*current.placement, planner_input.ids, planner_input.initiator_node_id);
+    const bool initiator_owns_layers = std::ranges::any_of(
+        expected, [this](const detail::PlannedRange& item) { return item.node_id == planner_input.initiator_node_id; });
+
+    // Memory usage is verified after the trial generation: the initiator
+    // cgroup peak descriptor was kept open since LoadingWeights.
+    if (initiator_owns_layers) {
+        try {
+            if (!deployment_cgroup.has_value()) {
+                abort_deployment(types::ErrorCode::CgroupUnavailable, "Дескриптор cgroup развёртывания недоступен");
+                return;
+            }
+            const auto metrics = deployment_cgroup->read_metrics();
+            if (!metrics.limits.memory_max.has_value()) {
+                abort_deployment(types::ErrorCode::CgroupUnavailable, "Не удалось определить лимит памяти инициатора");
+                return;
+            }
+            if (!deps.registry->update_memory_telemetry(planner_input.initiator_node_id, deployment_id,
+                                                        MemoryTelemetry{
+                                                            .current_bytes = metrics.memory_current,
+                                                            .limit_bytes = metrics.limits.memory_max.value(),
+                                                            .peak_bytes = metrics.memory_peak,
+                                                        })) {
+                abort_deployment(types::ErrorCode::CgroupUnavailable,
+                                 "Не удалось получить телеметрию памяти инициатора");
+                return;
+            }
+        } catch (const process::CgroupUnavailable& error) {
+            abort_deployment(types::ErrorCode::CgroupUnavailable, error.what());
+            return;
+        }
+    }
+    deployment_cgroup.reset();
+
+    std::vector<std::string> expected_node_ids;
+    expected_node_ids.reserve(expected.size());
+    std::map<std::string, std::uint64_t> baseline_seq;
+    const auto& snapshot = generation_done_snapshot;
+    for (const auto& planned : expected) {
+        expected_node_ids.push_back(planned.node_id);
+        if (planned.node_id == planner_input.initiator_node_id) {
+            continue;
+        }
+        const auto record = std::ranges::find_if(
+            snapshot, [&planned](const NodeRecord& item) { return item.node_id == planned.node_id; });
+        if (record == snapshot.end()) {
+            abort_deployment(types::ErrorCode::ProtocolError,
+                             "Узел " + planned.node_id + " отсутствует в реестре после пробной генерации");
+            return;
+        }
+        baseline_seq.emplace(planned.node_id, record->observed.seq);
+    }
+    wait_verify_memory(deployment_id, std::move(expected_node_ids), std::move(baseline_seq), result.predicted_tok_s);
+}
+
+void Autopilot::Impl::wait_verify_memory(types::DeploymentId deployment_id, std::vector<std::string> expected_node_ids,
+                                         std::map<std::string, std::uint64_t> baseline_seq, double tok_s) {
+    if (shutting_down || state != types::SwarmState::Deploying || current.deployment_id != deployment_id ||
+        current.phase != types::DeployPhase::Verify) {
+        return;
+    }
+    if (deps.registry == nullptr || deps.loop == nullptr) {
+        abort_deployment(types::ErrorCode::ProtocolError, "Реестр или цикл событий недоступны для проверки памяти");
+        return;
+    }
+    if (baseline_seq.empty()) {
+        if (const auto memory_failure =
+                detail::verify_memory_telemetry(expected_node_ids, deps.registry->snapshot(), deployment_id, {});
+            memory_failure.has_value()) {
+            abort_deployment(memory_failure->code, "Проверка памяти узла " + memory_failure->node_id +
+                                                       " не пройдена: " + memory_failure->reason);
+            return;
+        }
+        current.actual_tok_s = tok_s;
+        complete_deployment();
+        return;
+    }
+
+    const auto stop_at = current.phase_started_at + current.phase_timeout -
+                         std::min(std::chrono::milliseconds{25}, current.phase_timeout / 4);
+    boost::asio::co_spawn(
+        deps.loop->ioc(),
+        [weak = weak_from_this(), deployment_id, expected_node_ids = std::move(expected_node_ids),
+         baseline_seq = std::move(baseline_seq), tok_s, stop_at]() -> boost::asio::awaitable<void> {
+            while (true) {
+                auto self = weak.lock();
+                if (!self || self->shutting_down || self->state != types::SwarmState::Deploying ||
+                    self->current.deployment_id != deployment_id || self->current.phase != types::DeployPhase::Verify) {
+                    co_return;
+                }
+                const auto snapshot = self->deps.registry->snapshot();
+                bool fresh = true;
+                for (const auto& entry : baseline_seq) {
+                    const auto& node_id = entry.first;
+                    const auto after_seq = entry.second;
+                    const auto record = std::ranges::find_if(
+                        snapshot, [&node_id](const NodeRecord& item) { return item.node_id == node_id; });
+                    if (record == snapshot.end()) {
+                        self->abort_deployment(types::ErrorCode::ProtocolError,
+                                               "Узел " + node_id + " отсутствует в реестре после пробной генерации");
+                        co_return;
+                    }
+                    if (record->observed.seq <= after_seq) {
+                        fresh = false;
+                    }
+                }
+                if (fresh) {
+                    if (const auto memory_failure =
+                            detail::verify_memory_telemetry(expected_node_ids, snapshot, deployment_id, baseline_seq);
+                        memory_failure.has_value()) {
+                        self->abort_deployment(memory_failure->code, "Проверка памяти узла " + memory_failure->node_id +
+                                                                         " не пройдена: " + memory_failure->reason);
+                        co_return;
+                    }
+                    self->current.actual_tok_s = tok_s;
+                    self->complete_deployment();
+                    co_return;
+                }
+                const auto now = std::chrono::steady_clock::now();
+                if (now >= stop_at) {
+                    self->abort_deployment(types::ErrorCode::CgroupUnavailable,
+                                           "Не получена свежая телеметрия памяти соседей после пробной генерации");
+                    co_return;
+                }
+                auto wait = std::min(std::chrono::milliseconds{25},
+                                     std::chrono::duration_cast<std::chrono::milliseconds>(stop_at - now));
+                if (wait <= std::chrono::milliseconds::zero()) {
+                    wait = std::chrono::milliseconds{1};
+                }
+                boost::asio::steady_timer timer{self->deps.loop->ioc()};
+                timer.expires_after(wait);
+                boost::system::error_code ec;
+                co_await timer.async_wait(boost::asio::redirect_error(boost::asio::use_awaitable, ec));
+                if (ec) {
+                    co_return;
+                }
+            }
+        },
+        boost::asio::detached);
+}
+
+void Autopilot::Impl::finish_verify_error(types::DeploymentId deployment_id,
+                                          const dispatcher::GenerationFailure& failure) {
+    if (shutting_down || state != types::SwarmState::Deploying || current.deployment_id != deployment_id ||
+        current.phase != types::DeployPhase::Verify) {
+        return;
+    }
+    verify_generation.reset();
+    abort_deployment(failure.code, "Пробный запрос завершился ошибкой: " + failure.message);
 }
 
 void Autopilot::Impl::complete_deployment() {

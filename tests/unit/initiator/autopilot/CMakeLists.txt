@@ -40,3 +40,9 @@ swarm_add_test(
     SOURCES loading-timeout-test.cpp
     LIBS swarm::autopilot swarm::registry
 )
+
+swarm_add_test(
+    NAME autopilot-engine-placement-probe-test
+    SOURCES engine-placement-probe-test.cpp
+    LIBS swarm::autopilot swarm::registry swarm::engine
+)

@@ -6,6 +6,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <boost/asio/bind_cancellation_slot.hpp>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/detached.hpp>
@@ -330,6 +331,15 @@ struct GenerationContext {
 }  // namespace
 
 struct Engine::Impl {
+    struct PlacementSession {
+        std::uint64_t generation = 0;
+        types::DeploymentId deployment_id = 0;
+        bool diagnostics_enabled = false;
+        bool stopped = false;
+        PlacementLogParser parser;
+        std::shared_ptr<boost::asio::cancellation_signal> cancel = std::make_shared<boost::asio::cancellation_signal>();
+    };
+
     Impl(EventLoop& event_loop, std::filesystem::path exe)
         : loop(event_loop), http_client(event_loop.ioc(), make_engine_client_config()), executable(std::move(exe)) {}
 
@@ -344,12 +354,47 @@ struct Engine::Impl {
     std::atomic<std::uint64_t> next_epoch{1};
     std::optional<EngineError> last_error;
 
+    // Placement diagnostics belong to exactly one spawned process generation.
+    // The session is shared with the output-drain coroutine and fenced on
+    // stop/restart/process exit.
+    std::uint64_t next_placement_generation = 1;
+    std::shared_ptr<PlacementSession> placement_session;
+
     [[nodiscard]] net::Endpoint endpoint() const { return {config.host, config.port}; }
+
+    void invalidate_placement() {
+        if (!placement_session) {
+            return;
+        }
+        placement_session->stopped = true;
+        placement_session->cancel->emit(boost::asio::cancellation_type::all);
+        placement_session.reset();
+    }
+
+    boost::asio::awaitable<void> drain_output(std::shared_ptr<PlacementSession> session, int fd) {
+        boost::asio::posix::stream_descriptor output{loop.ioc(), fd};
+        std::array<char, 4096> buffer{};
+        while (!session->stopped) {
+            boost::system::error_code ec;
+            const auto read = co_await output.async_read_some(
+                boost::asio::buffer(buffer),
+                boost::asio::bind_cancellation_slot(session->cancel->slot(),
+                                                    boost::asio::redirect_error(boost::asio::use_awaitable, ec)));
+            if (ec || read == 0 || session->stopped) {
+                if (!session->stopped && (ec == boost::asio::error::eof || read == 0)) {
+                    session->parser.finish();
+                }
+                break;
+            }
+            session->parser.feed(std::string_view{buffer.data(), read});
+        }
+    }
 
     void on_process_exit(process::ExitStatus status) {
         if (expected_stop.load()) {
             return;
         }
+        invalidate_placement();
         const auto current = state.load();
         if (current != types::RpcState::Starting && current != types::RpcState::Running) {
             return;
@@ -454,6 +499,7 @@ Engine::Engine(EventLoop& loop, std::filesystem::path executable)
 
 Engine::~Engine() {
     if (impl_) {
+        impl_->invalidate_placement();
         impl_->monitor_cancel.emit(boost::asio::cancellation_type::all);
         if (impl_->child.has_value()) {
             impl_->child->stop();
@@ -467,6 +513,8 @@ tl::expected<void, EngineError> Engine::start(const LaunchConfig& config) {
         current == types::RpcState::Running) {
         return tl::unexpected{EngineError::AlreadyRunning};
     }
+
+    impl_->invalidate_placement();
 
     // RDMA is force-disabled on both ends: build flag + runtime env.
     // Safe: all Engine methods run on the single io thread.
@@ -485,6 +533,30 @@ tl::expected<void, EngineError> Engine::start(const LaunchConfig& config) {
     impl_->state.store(types::RpcState::Starting);
     impl_->expected_stop.store(false);
     impl_->last_error.reset();
+
+    auto session = std::make_shared<Impl::PlacementSession>();
+    session->generation = impl_->next_placement_generation++;
+    session->deployment_id = config.deployment_id;
+    session->diagnostics_enabled = config.placement_diagnostics;
+    session->parser.reset(config.placement_diagnostics ? config.expected_layers : 0, config.deployment_id);
+    impl_->placement_session = session;
+
+    // Always drain stdout/stderr: even without placement diagnostics an
+    // undrained pipe blocks llama-server once its buffer fills.
+    const int output_fd = impl_->child->release_output_fd();
+    if (output_fd >= 0) {
+        boost::asio::co_spawn(
+            impl_->loop.ioc(),
+            [impl = impl_, session, output_fd]() -> boost::asio::awaitable<void> {
+                try {
+                    co_await impl->drain_output(session, output_fd);
+                    // NOLINTNEXTLINE(bugprone-empty-catch): output draining must never crash the io loop.
+                } catch (...) {
+                    // Cancellation during process teardown is expected.
+                }
+            },
+            boost::asio::detached);
+    }
 
     boost::asio::co_spawn(
         impl_->loop.ioc(), [impl = impl_]() -> boost::asio::awaitable<void> { co_await impl->monitor_process(); },
@@ -573,6 +645,8 @@ boost::asio::awaitable<void> Engine::stop() {
         co_return;
     }
 
+    impl_->invalidate_placement();
+
     if (!impl_->child.has_value()) {
         co_return;
     }
@@ -644,6 +718,57 @@ EngineStatus Engine::status() const {
     st.deployment_id = impl_->config.deployment_id;
     st.last_error = impl_->last_error;
     return st;
+}
+
+std::optional<EnginePlacementObservation> Engine::placement_observation() const {
+    const auto& session = impl_->placement_session;
+    if (!session || session->stopped || !session->diagnostics_enabled) {
+        return std::nullopt;
+    }
+
+    EnginePlacementObservation observation;
+    observation.deployment_id = session->deployment_id;
+    observation.expected_layers = session->parser.expected_layers();
+    observation.complete = session->parser.complete();
+    observation.parse_error = session->parser.parse_error();
+    observation.layer_to_device = session->parser.layer_to_device();
+    observation.device_endpoints = session->parser.device_endpoints();
+    observation.output_layer_device = session->parser.output_layer_device();
+    observation.layers.reserve(observation.layer_to_device.size());
+    observation.layer_devices.reserve(observation.layer_to_device.size());
+    for (const auto& [layer, device] : observation.layer_to_device) {
+        observation.layers.push_back(layer);
+        observation.layer_devices.push_back(device);
+    }
+    return observation;
+}
+
+PlacementDiagnosticsState Engine::placement_diagnostics_state() const {
+    const auto& session = impl_->placement_session;
+    if (session && !session->stopped && session->diagnostics_enabled) {
+        if (session->parser.parse_error()) {
+            return PlacementDiagnosticsState::Failed;
+        }
+        if (session->parser.complete()) {
+            return PlacementDiagnosticsState::Ready;
+        }
+        return PlacementDiagnosticsState::Pending;
+    }
+    return PlacementDiagnosticsState::Failed;
+}
+
+std::optional<std::string> Engine::placement_failure_reason() const {
+    if (placement_diagnostics_state() != PlacementDiagnosticsState::Failed) {
+        return std::nullopt;
+    }
+    if (impl_->placement_session && impl_->placement_session->diagnostics_enabled &&
+        impl_->placement_session->parser.parse_error()) {
+        return "placement_parse_error";
+    }
+    if (!impl_->config.placement_diagnostics) {
+        return "placement_diagnostics_disabled";
+    }
+    return "placement_diagnostics_not_active";
 }
 
 boost::asio::awaitable<tl::expected<ProbeResult, EngineError>> Engine::probe() {

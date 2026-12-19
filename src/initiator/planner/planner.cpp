@@ -128,7 +128,11 @@ std::optional<CapacityPlan> calculate_capacity(const ModelMemory& memory, const 
                         .layer_cost = layer_cost,
                         .provided = limit,
                         .devices = {{.budget = cpu_available, .capacity = cpu_available / layer_cost}}};
-    const bool full_offload = result.devices.front().capacity == 0;
+    struct Candidate {
+        const RpcNode* rpc = nullptr;
+        Bytes raw_budget = 0;
+    };
+    std::vector<Candidate> candidates;
 
     std::set<types::NodeId> seen;
     for (const auto& node : nodes.rpc) {
@@ -140,11 +144,29 @@ std::optional<CapacityPlan> calculate_capacity(const ModelMemory& memory, const 
         }
         result.provided = capped_sum(result.provided, node.memory_limit_bytes);
         const Bytes raw_budget = rpc_capacity(node.memory_limit_bytes, compute.rpc_bytes, settings).value_or(0);
-        const Bytes output = full_offload && result.devices.size() == 1 ? memory.output : 0;
-        const Bytes budget = remaining(raw_budget, {output}).value_or(0);
+        if (raw_budget >= layer_cost) {
+            candidates.push_back({.rpc = &node, .raw_budget = raw_budget});
+        }
+    }
+
+    // The output layer is always offloaded to the last participating RPC
+    // device when any GPU offload is used. Drop trailing nodes that cannot
+    // hold the output tensors together with at least one repeating block.
+    while (!candidates.empty()) {
+        const auto last_budget = remaining(candidates.back().raw_budget, {memory.output});
+        if (last_budget && *last_budget >= layer_cost) {
+            break;
+        }
+        candidates.pop_back();
+    }
+    for (std::size_t i = 0; i < candidates.size(); ++i) {
+        Bytes budget = candidates[i].raw_budget;
+        if (i + 1 == candidates.size()) {
+            budget = remaining(budget, {memory.output}).value_or(0);
+        }
         const Bytes capacity = budget / layer_cost;
         if (capacity != 0) {
-            result.devices.push_back({.rpc = &node, .budget = budget, .capacity = capacity});
+            result.devices.push_back({.rpc = candidates[i].rpc, .budget = budget, .capacity = capacity});
             result.rpc_layers = capped_sum(result.rpc_layers, capacity);
         }
     }
@@ -288,7 +310,7 @@ void add_prediction(Placement& placement, const NodeSet& nodes, const Settings& 
         return;
     }
     const auto& profile = *settings.prediction;
-    const std::size_t output_device = placement.cpu_layers == 0 ? 1 + placement.main_gpu : 0;
+    const std::size_t output_device = placement.rpc.empty() ? 0 : devices.size() - 1;
     double network_seconds = 0;
     if (output_device != 0) {
         if (profile.logits_bytes == 0) {
@@ -388,7 +410,7 @@ tl::expected<Placement, PlanError> plan(const ModelProfile& model, const NodeSet
         const auto end = (*layout)[i + 1];
         const auto bytes = block_memory(model, begin, end);
         const auto layers = static_cast<std::uint16_t>(end - begin);
-        const auto output = result.cpu_layers == 0 && i == 1 ? memory->output : 0;
+        const auto output = (i + 1 == devices.size()) ? memory->output : 0;
         result.rpc.push_back({.node_id = devices[i].rpc->node_id,
                               .layers = layers,
                               .weights_bytes = bytes.weight_bytes,
@@ -398,6 +420,9 @@ tl::expected<Placement, PlanError> plan(const ModelProfile& model, const NodeSet
         result.tensor_split.push_back(layers);
     }
     result.main_gpu = 0;
+    if (!result.rpc.empty()) {
+        result.output_node_id = result.rpc.back().node_id;
+    }
     add_prediction(result, nodes, settings, devices, *layout, memory->output);
     return result;
 }

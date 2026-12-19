@@ -55,10 +55,15 @@ struct PlannedRange {
     LayerRange range;
 };
 
-// Planned contiguous ranges: the initiator owns the prefix, RPC devices split
-// the suffix in device order (§4.6).
+// Planned block ranges: the initiator owns the prefix, RPC devices split the
+// suffix in device order (§4.6). The output layer placement is returned
+// separately by planned_output_node_id().
 [[nodiscard]] std::vector<PlannedRange> planned_ranges(const planner::Placement& placement, const NodeIdMap& ids,
                                                        const std::string& initiator_node_id);
+
+[[nodiscard]] std::optional<std::string> planned_output_node_id(const planner::Placement& placement,
+                                                                const NodeIdMap& ids,
+                                                                const std::string& initiator_node_id);
 
 [[nodiscard]] std::string format_placement_summary(const planner::Placement& placement, const NodeIdMap& ids,
                                                    const std::string& initiator_node_id,

@@ -33,9 +33,9 @@ std::vector<std::string> expected_distributed() {
         "--split-mode",
         "layer",
         "--tensor-split",
-        "15,15",
+        "15,16",
         "-ngl",
-        "30",
+        "31",
         "--main-gpu",
         "0",
         "-lm",
@@ -361,6 +361,27 @@ TEST(LaunchConfig, FlashAttentionOptional) {
     {
         const auto args = build_args(config, "llama-server");
         EXPECT_FALSE(contains(args, "-fa"));
+    }
+}
+
+TEST(LaunchConfig, PlacementDiagnosticsAddsLogVerbosityFive) {
+    LaunchConfig config;
+    config.model_path = "/m.gguf";
+
+    {
+        const auto args = build_args(config, "llama-server");
+        EXPECT_FALSE(contains(args, "-lv"));
+        EXPECT_FALSE(contains(args, "--log-verbosity"));
+    }
+
+    config.placement_diagnostics = true;
+    config.expected_layers = 48;
+    {
+        const auto args = build_args(config, "llama-server");
+        const auto it = std::find(args.begin(), args.end(), "-lv");
+        ASSERT_NE(it, args.end());
+        ASSERT_NE(it + 1, args.end());
+        EXPECT_EQ(*(it + 1), "5");
     }
 }
 

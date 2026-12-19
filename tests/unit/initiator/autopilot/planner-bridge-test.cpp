@@ -1,5 +1,9 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <string>
+#include <vector>
+
 #include "autopilot/detail/planner_bridge.hpp"
 #include "registry/node_registry.hpp"
 #include "types/types.hpp"
@@ -136,6 +140,8 @@ TEST(PlannerBridgeTest, LaunchConfigKeepsDeviceOrder) {
 
     EXPECT_EQ(config.deployment_id, 7U);
     EXPECT_EQ(config.n_gpu_layers, 30U);
+    EXPECT_TRUE(config.placement_diagnostics);
+    EXPECT_EQ(config.expected_layers, 48U);
     ASSERT_EQ(config.rpc_endpoints.size(), 2U);
     EXPECT_EQ(config.rpc_endpoints[0], "192.168.1.51:50052");
     EXPECT_EQ(config.rpc_endpoints[1], "192.168.1.52:50052");
@@ -172,6 +178,59 @@ TEST(PlannerBridgeTest, MissingRpcPortFallsBackToComputePlanePort) {
 
     ASSERT_EQ(config.rpc_endpoints.size(), 1U);
     EXPECT_EQ(config.rpc_endpoints[0], "10.0.0.9:50052");
+}
+
+TEST(PlannerBridgeTest, BuildsLaunchArgsWithOutputLayerUnit) {
+    NodeIdMap ids;
+    const auto n2 = ids.assign("n2");
+    const auto n3 = ids.assign("n3");
+    auto placement = make_placement();
+    placement.cpu_layers = 2;
+    placement.n_gpu_layers = 3;
+    placement.n_layers_total = 5;
+    placement.tensor_split = {2U, 1U};
+    placement.rpc.push_back(planner::RpcShare{n2, 2U, 0U, 0U, 0U});
+    placement.rpc.push_back(planner::RpcShare{n3, 1U, 0U, 0U, 0U});
+    placement.output_node_id = n3;
+    const std::vector<NodeRecord> records{
+        make_record("n1", NodeRole::Initiator, types::NodeState::Idle, 8ULL * types::kGib),
+        make_record("n2", NodeRole::Neighbor, types::NodeState::Idle, 8ULL * types::kGib, "192.168.1.51"),
+        make_record("n3", NodeRole::Neighbor, types::NodeState::Idle, 8ULL * types::kGib, "192.168.1.52"),
+    };
+    const auto config = build_launch_config("/models/m.gguf", 8081, placement, ids, records, 9U);
+    const auto args = engine::build_args(config, "/usr/local/bin/llama-server");
+    ASSERT_NE(args.size(), 0U);
+    const auto ngl =
+        std::ranges::find_if(args.begin() + 1, args.end(), [](const std::string& value) { return value == "-ngl"; });
+    ASSERT_NE(ngl, args.end());
+    EXPECT_EQ(*(ngl + 1), "4");
+    const auto split = std::ranges::find_if(args.begin() + 1, args.end(),
+                                            [](const std::string& value) { return value == "--tensor-split"; });
+    ASSERT_NE(split, args.end());
+    EXPECT_EQ(*(split + 1), "2,2");
+    const auto output = planned_output_node_id(placement, ids, "n1");
+    ASSERT_TRUE(output.has_value());
+    EXPECT_EQ(*output, "n3");
+}
+
+TEST(PlannerBridgeTest, PlannedOutputNodeIsCpuOrLastRpc) {
+    NodeIdMap ids;
+    const auto n2 = ids.assign("n2");
+    const auto n3 = ids.assign("n3");
+    auto placement = make_placement();
+    placement.rpc.push_back(planner::RpcShare{n2, 15U, 0U, 0U, 0U});
+    placement.rpc.push_back(planner::RpcShare{n3, 15U, 0U, 0U, 0U});
+
+    const auto with_rpc = planned_output_node_id(placement, ids, "n1");
+    ASSERT_TRUE(with_rpc.has_value());
+    EXPECT_EQ(*with_rpc, "n3");
+
+    placement.rpc.clear();
+    placement.cpu_layers = placement.n_layers_total;
+    placement.n_gpu_layers = 0;
+    const auto cpu_only = planned_output_node_id(placement, ids, "n1");
+    ASSERT_TRUE(cpu_only.has_value());
+    EXPECT_EQ(*cpu_only, "n1");
 }
 
 }  // namespace

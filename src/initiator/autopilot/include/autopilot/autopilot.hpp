@@ -41,6 +41,15 @@ struct ObservedLayers {
 struct PlacementProbeResult {
     types::DeploymentId deployment_id = 0;
     std::vector<ObservedLayers> nodes;
+    // Registry id of the node that hosts the output layer. Missing value is a
+    // probe mismatch when verification expects an output placement.
+    std::optional<std::string> output_node_id = std::nullopt;
+};
+
+enum class PlacementProbeStatus : std::uint8_t {
+    Pending,  // diagnostics are still being drained
+    Ready,    // probe result is available
+    Failed,   // deterministic failure (parse error, disabled diagnostics, no run, invalid data)
 };
 
 // Autopilot owns the swarm-level deployment state machine.
@@ -73,6 +82,8 @@ class Autopilot {
     // Source of the actual placement for the verify phase (§4.6). The callback
     // must return every node in the placement; missing data fails verification.
     using PlacementProbe = std::function<std::optional<PlacementProbeResult>()>;
+    using PlacementProbeStatusCallback = std::function<PlacementProbeStatus()>;
+    using PlacementProbeFailureReason = std::function<std::string()>;
     using ShutdownCallback = std::function<void()>;
 
     struct Dependencies {
@@ -84,6 +95,10 @@ class Autopilot {
         ConsoleCallback on_console_message{};
         PlacementProbe placement_probe{};
         ShutdownCallback on_shutdown{};
+        // Optional: distinguishes pending vs deterministic failure so Verify
+        // can abort immediately on parse errors / disabled diagnostics.
+        PlacementProbeStatusCallback placement_probe_status{};
+        PlacementProbeFailureReason placement_probe_failure_reason{};
     };
 
     Autopilot(AutopilotConfig config, Dependencies deps);

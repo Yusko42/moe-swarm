@@ -24,11 +24,20 @@ struct RpcShare {
 
 struct Placement {
     std::uint16_t n_layers_total = 0;
+    // Number of repeating block layers offloaded to RPC devices. Launch
+    // arguments add the output layer unit on top (llama.cpp counts the output
+    // layer in -ngl; see build_args()).
     std::uint16_t n_gpu_layers = 0;
     std::uint16_t cpu_layers = 0;
     std::vector<RpcShare> rpc;
+    // Repeating block layer shares per RPC device. Launch arguments increment
+    // the last weight by one for the output-layer unit.
     std::vector<std::uint32_t> tensor_split;
-    std::uint16_t main_gpu = 0;               // Index into rpc. Ignored for a CPU-only plan.
+    std::uint16_t main_gpu = 0;  // Index into rpc. Ignored for a CPU-only plan.
+    // RPC node that hosts the output layer. nullopt means the initiator (CPU).
+    // In llama.cpp with -ngl > 0 the output layer always goes to the last RPC
+    // device of the split.
+    std::optional<types::NodeId> output_node_id;
     types::Bytes initiator_budget_bytes = 0;  // Available for block and pinned weights after KV and reserves.
     types::Bytes pinned_bytes = 0;            // All nonblock tensors reserved on the initiator.
     double predicted_tok_s = 0;               // Zero when the estimate is unavailable.

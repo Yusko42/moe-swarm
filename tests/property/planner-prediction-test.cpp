@@ -150,8 +150,8 @@ TEST(PlannerPrediction, SeparatesTransportFromNormalizedComputeTimes) {
     const auto actual = plan(model, nodes, settings);
     ASSERT_TRUE(actual);
     ASSERT_EQ(actual->cpu_layers, 1);
-    // 10 ms CPU, 20 ms RPC, two 1 ms round trips. Output stays on the CPU.
-    EXPECT_DOUBLE_EQ(actual->predicted_tok_s, 31.25);
+    // 10 ms CPU, 20 ms RPC, two 1 ms round trips. Output layer is on the RPC.
+    EXPECT_DOUBLE_EQ(actual->predicted_tok_s, 1.0 / (0.032 + 607744.0 / 200'000'000));
     ASSERT_EQ(actual->work_share.size(), 2);
     EXPECT_NEAR(actual->work_share[0], 1.0 / 3, 1e-12);
     EXPECT_NEAR(actual->work_share[1], 2.0 / 3, 1e-12);
@@ -173,33 +173,34 @@ TEST(PlannerPrediction, UsesLayerOrderAndOnlyParticipatingNeighbors) {
                         .initiator_mem_bw_Bps = 400 * kMiB};
     Settings settings;
     settings.rpc_passes = 3;
-    settings.prediction = PredictionProfile{{4 * kMiB, 2 * kMiB, 8 * kMiB}};
+    settings.prediction = PredictionProfile{{4 * kMiB, 2 * kMiB, 8 * kMiB}, 607744};
     const auto actual = plan(model, nodes, settings);
     ASSERT_TRUE(actual);
     ASSERT_EQ(actual->rpc.size(), 2);
     EXPECT_EQ(actual->rpc[0].node_id, nodes.rpc[1].node_id);
     EXPECT_EQ(actual->rpc[1].node_id, last.node_id);
-    EXPECT_NEAR(actual->predicted_tok_s, 1.0 / (0.035 + 3 * 0.004), 1e-12);
+    EXPECT_NEAR(actual->predicted_tok_s, 1.0 / (0.035 + 3 * 0.004 + 607744.0 / 200'000'000), 1e-12);
     ASSERT_EQ(actual->work_share.size(), 3);
     EXPECT_NEAR(actual->work_share[0], 2.0 / 7, 1e-12);
     EXPECT_NEAR(actual->work_share[1], 1.0 / 7, 1e-12);
     EXPECT_NEAR(actual->work_share[2], 4.0 / 7, 1e-12);
 }
 
-TEST(PlannerPrediction, ChargesOnlyOutputAndNormOnTheInitiator) {
+TEST(PlannerPrediction, ChargesOutputOnLastRpc) {
     auto model = make_model(2);
     model.nonblock_tensors = {
         {"token_embd.weight", 20 * kMiB}, {"output.weight", 3 * kMiB}, {"output_norm.weight", kMiB}};
     const NodeSet nodes{
         .initiator_memory_limit_bytes = 4 * types::kGib, .rpc = {assigned_node(1)}, .initiator_mem_bw_Bps = 400 * kMiB};
     Settings settings;
-    settings.prediction = PredictionProfile{{8 * kMiB, 8 * kMiB}};
+    settings.prediction = PredictionProfile{{8 * kMiB, 8 * kMiB}, 400'000};
     const auto actual = plan(model, nodes, settings);
     ASSERT_TRUE(actual);
     ASSERT_EQ(actual->cpu_layers, 1);
-    EXPECT_NEAR(actual->predicted_tok_s, 1.0 / 0.052, 1e-12);
+    EXPECT_NEAR(actual->predicted_tok_s, 1.0 / 0.054, 1e-12);
     ASSERT_EQ(actual->work_share.size(), 2);
-    EXPECT_NEAR(actual->work_share[0], 0.6, 1e-12);
+    EXPECT_NEAR(actual->work_share[0], 0.4, 1e-12);
+    EXPECT_NEAR(actual->work_share[1], 0.6, 1e-12);
 }
 
 Bytes initiator_reserves() {
@@ -209,7 +210,7 @@ Bytes initiator_reserves() {
            settings.compute_by_ubatch.at(settings.ubatch).initiator_bytes + margin;
 }
 
-TEST(PlannerPrediction, FullOffloadTransfersLogitsOnceFromMainGpu) {
+TEST(PlannerPrediction, FullOffloadTransfersLogitsFromLastRpc) {
     auto model = make_model(2);
     model.nonblock_tensors = {{"token_embd.weight", 4 * kMiB}};
     auto second = assigned_node(2);
@@ -221,14 +222,14 @@ TEST(PlannerPrediction, FullOffloadTransfersLogitsOnceFromMainGpu) {
     ASSERT_TRUE(actual);
     ASSERT_EQ(actual->cpu_layers, 0);
     ASSERT_EQ(actual->rpc.size(), 2);
-    // Tied weights are read once on the first RPC. The initiator owns no blocks.
-    EXPECT_NEAR(actual->predicted_tok_s, 1.0 / (0.054 + 607744.0 / 200'000'000), 1e-12);
+    // Tied output weights are read on the last RPC; logits return from it.
+    EXPECT_NEAR(actual->predicted_tok_s, 1.0 / (0.054 + 607744.0), 1e-12);
     ASSERT_EQ(actual->work_share.size(), 3);
     EXPECT_DOUBLE_EQ(actual->work_share[0], 0.0);
-    EXPECT_NEAR(actual->work_share[1], 0.6, 1e-12);
-    EXPECT_NEAR(actual->work_share[2], 0.4, 1e-12);
+    EXPECT_NEAR(actual->work_share[1], 0.4, 1e-12);
+    EXPECT_NEAR(actual->work_share[2], 0.6, 1e-12);
 
-    nodes.rpc.front().bandwidth_Bps = 0;
+    nodes.rpc.back().bandwidth_Bps = 0;
     const auto initial = plan(model, nodes, settings);
     ASSERT_TRUE(initial);
     EXPECT_NEAR(initial->predicted_tok_s, 1.0 / (0.054 + 607744.0 / 100'000'000), 1e-12);

@@ -81,6 +81,9 @@ engine::LaunchConfig build_launch_config(const std::filesystem::path& model_path
     config.deployment_id = deployment_id;
     config.n_gpu_layers = placement.n_gpu_layers;
     config.main_gpu = placement.main_gpu;
+    // Actual placement is verified from llama-server debug diagnostics (-lv 5).
+    config.placement_diagnostics = true;
+    config.expected_layers = placement.n_layers_total;
 
     // Endpoint order must match tensor_split order (§14.1).
     for (const auto& share : placement.rpc) {
@@ -121,6 +124,20 @@ std::vector<PlannedRange> planned_ranges(const planner::Placement& placement, co
         cursor = end;
     }
     return result;
+}
+
+std::optional<std::string> planned_output_node_id(const planner::Placement& placement, const NodeIdMap& ids,
+                                                  const std::string& initiator_node_id) {
+    if (!placement.rpc.empty()) {
+        if (placement.output_node_id.has_value()) {
+            return ids.resolve(*placement.output_node_id);
+        }
+        return ids.resolve(placement.rpc.back().node_id);
+    }
+    if (initiator_node_id.empty()) {
+        return std::nullopt;
+    }
+    return initiator_node_id;
 }
 
 std::string format_placement_summary(const planner::Placement& placement, const NodeIdMap& ids,

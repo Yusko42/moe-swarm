@@ -21,11 +21,12 @@ enum class LoadMode : std::uint8_t { None, Mlock, Mmap };
 // at LaunchConfig. Engine does not know about planner.
 struct LaunchConfig {
     // Model and topology
-    std::filesystem::path model_path;         // -m
-    std::vector<std::string> rpc_endpoints;   // --rpc, "ip:port"; order = tensor_split
-    std::vector<std::uint16_t> tensor_split;  // --tensor-split
-    std::uint16_t n_gpu_layers = 0;           // -ngl
-    std::uint16_t main_gpu = 0;               // --main-gpu (only if n_gpu_layers > 0)
+    std::filesystem::path model_path;        // -m
+    std::vector<std::string> rpc_endpoints;  // --rpc, "ip:port"; order = tensor_split
+    std::vector<std::uint16_t>
+        tensor_split;                // --tensor-split (repeating block shares; output layer is added on last RPC)
+    std::uint16_t n_gpu_layers = 0;  // Offloaded repeating blocks; build_args adds output layer for -ngl
+    std::uint16_t main_gpu = 0;      // --main-gpu (only if n_gpu_layers > 0)
 
     // Runtime
     types::ContextTokens context_tokens = types::kContextLimit;  // -c 8192
@@ -58,7 +59,9 @@ struct LaunchConfig {
     std::uint16_t port = 8081;       // --port
 
     // Diagnostics
-    bool metrics = false;  // --metrics
+    bool metrics = false;                // --metrics
+    bool placement_diagnostics = false;  // -lv 5: capture layer placement diagnostics
+    std::uint16_t expected_layers = 0;   // n_layers_total for placement diagnostics
 
     // Identity
     types::DeploymentId deployment_id = 0;

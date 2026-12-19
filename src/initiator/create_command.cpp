@@ -1,6 +1,7 @@
 #include "create_command.hpp"
 
 #include "autopilot/autopilot.hpp"
+#include "autopilot/engine_placement_probe.hpp"
 #include "console/console.hpp"
 #include "console/messages.hpp"
 #include "engine/engine.hpp"
@@ -109,6 +110,7 @@ int run_create(const CreateCliArguments& args) {
     autopilot::AutopilotConfig config;
     config.model_path = options.model_path;
     engine::Engine engine{loop, config.engine_executable};
+    autopilot::EnginePlacementProbe placement_probe{engine, registry};
     dispatcher::ChatDispatcher chat{engine};
     autopilot::Autopilot pilot{
         std::move(config),
@@ -118,7 +120,10 @@ int run_create(const CreateCliArguments& args) {
          .engine = &engine,
          .timers = &timers,
          .on_console_message = [](std::string_view message) { console::write_message(std::cout, message); },
-         .on_shutdown = [&loop] { loop.stop(); }}};
+         .placement_probe = [&placement_probe] { return placement_probe.probe(); },
+         .on_shutdown = [&loop] { loop.stop(); },
+         .placement_probe_status = [&placement_probe] { return placement_probe.probe_status(); },
+         .placement_probe_failure_reason = [&placement_probe] { return placement_probe.failure_reason(); }}};
     http::HttpServer server{loop, options.port, http::default_ui_options()};
     if (!server.bind()) {
         std::cerr << "Порт " << options.port << " занят. Укажите другой параметром --port\n";

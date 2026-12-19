@@ -4,15 +4,18 @@
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <string>
 #include <tl/expected.hpp>
+#include <vector>
 
 #include "dispatcher/engine_gateway.hpp"
 #include "engine/engine_error.hpp"
 #include "engine/launch_config.hpp"
+#include "engine/placement_diagnostics.hpp"
 #include "loop/event_loop.hpp"
 #include "types/types.hpp"
 
@@ -24,6 +27,28 @@ struct EngineStatus {
     std::uint16_t port = 0;
     types::DeploymentId deployment_id = 0;
     std::optional<EngineError> last_error;
+};
+
+enum class PlacementDiagnosticsState : std::uint8_t {
+    Pending,  // diagnostics enabled for an active run, layers are still being parsed
+    Ready,    // all repeated layers parsed without errors
+    Failed,   // parse error, diagnostics disabled, or no active engine run
+};
+
+// Layer placement parsed from llama-server diagnostics (-lv 5) for the current
+// engine run. Complete only when every repeated block layer [0, expected_layers)
+// was assigned without parser conflicts. The output layer (index
+// expected_layers) is stored separately and never part of the block map.
+struct EnginePlacementObservation {
+    types::DeploymentId deployment_id = 0;
+    std::uint16_t expected_layers = 0;
+    bool complete = false;
+    bool parse_error = false;
+    std::map<std::uint16_t, std::string> layer_to_device;
+    std::vector<std::uint16_t> layers;
+    std::vector<std::string> layer_devices;
+    std::map<std::string, std::string> device_endpoints;
+    std::optional<std::string> output_layer_device;
 };
 
 struct ProbeResult {
@@ -79,6 +104,17 @@ class Engine final : public dispatcher::EngineGateway {
     boost::asio::awaitable<tl::expected<ProbeResult, EngineError>> probe();
 
     [[nodiscard]] EngineStatus status() const;
+
+    // Actual layer placement observed from the current engine process output.
+    // Returns nullopt when placement diagnostics are disabled, no run is
+    // active, or the previous run has been stopped/fenced. Stale data from a
+    // previous start/stop is never exposed.
+    [[nodiscard]] std::optional<EnginePlacementObservation> placement_observation() const;
+
+    // Distinguishes pending diagnostics from deterministic failures so
+    // Autopilot::Verify can fail fast instead of waiting for the full timeout.
+    [[nodiscard]] PlacementDiagnosticsState placement_diagnostics_state() const;
+    [[nodiscard]] std::optional<std::string> placement_failure_reason() const;
 
     // Gateway (dispatcher)
 

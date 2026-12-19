@@ -13,6 +13,9 @@
 - `LaunchConfig` + `build_args` — флаги запуска по §14.1 (v0.6, пин ≥b12658);
 - `Engine` — жизненный цикл (`start` / `wait_ready` / `stop` / `probe` / `status`);
 - `CompletionStream` — инкрементальный SSE-парсер `/completion`;
+- `PlacementLogParser` — потоковый парсер диагностики раскладки из вывода `llama-server` (`-lv 5`);
+- захват и постоянный асинхронный drain stdout/stderr процесса с привязкой к поколению запуска;
+- `Engine::placement_observation()` — снимок фактической раскладки текущего запуска;
 - `EngineGenerationHandle` + `GenerationState` — отмена через `cancellation_signal`;
 - Gateway: `start_generation`, `estimate_context` (полноценные, не заглушки);
 - Мониторинг процесса через `pidfd` (event-driven, `WNOWAIT` без reap);
@@ -29,7 +32,8 @@
 | Заголовок | Назначение |
 |---|---|
 | `engine/launch_config.hpp` | `LaunchConfig`, `KvCacheType`, `LoadMode`, `build_args`. |
-| `engine/engine.hpp` | `Engine`, `EngineStatus`, `ProbeResult`. |
+| `engine/engine.hpp` | `Engine`, `EngineStatus`, `ProbeResult`, `EnginePlacementObservation`. |
+| `engine/placement_diagnostics.hpp` | `PlacementLogParser` — разбор строк `using device ...` и `load_tensors: layer ... assigned to device ...`. |
 | `engine/engine_error.hpp` | `EngineError`, `to_string`, `to_error_code`. |
 | `engine/completion_stream.hpp` | `CompletionStream`, `TokenText`, `DoneInfo`, `ErrorInfo`, `parse_error_response`. |
 | `engine/generation_state.hpp` | `GenerationState` (shared между корутиной и handle). |
@@ -39,7 +43,7 @@
 
 | Тип | Описание |
 |---|---|
-| `LaunchConfig` | Параметры запуска `llama-server`. Значения по умолчанию — Architecture MoE Swarm v0.6 §14.1. |
+| `LaunchConfig` | Параметры запуска `llama-server`. Значения по умолчанию — Architecture MoE Swarm v0.6 §14.1. `n_gpu_layers` задаёт число выгружаемых повторяющихся блоков (без выходного слоя), `tensor_split` — доли повторяющихся блоков; `build_args()` преобразует их в фактические `-ngl` и `--tensor-split` с учётом выходного слоя `llama.cpp`. |
 | `KvCacheType` | `F16` / `Q8_0` — тип KV-кэша (`--cache-type-k/v`). По умолчанию `Q8_0` (требует `-fa on`). |
 | `LoadMode` | `None` / `Mlock` / `Mmap` — режим загрузки весов (`-lm`). На новых ревизиях заменяет `--no-mmap`/`--mlock`. |
 | `EngineError` | Внутренние ошибки адаптера (не протокольные). |
@@ -103,6 +107,43 @@ SIGKILL (при таймауте) → поллинг до 1 с → `child->wait(
 для liveness, фактическую скорость автопилот читает из `GenerationDone::predicted_tok_s`.
 
 **`status()`** — снимок `EngineStatus` (read-only).
+
+### Семантика `-ngl` / `--tensor-split` (закреплённая ревизия `llama.cpp`)
+
+В `llama-model.cpp` (`load_tensors`) выходной слой имеет индекс `n_layer_all`
+и учитывается в `-ngl`:
+
+```cpp
+i_gpu_start = max(n_layer_all + 1 - n_gpu_layers, 0);
+act_gpu_layers = devices.empty() ? 0 : min(n_gpu_layers, n_layer_all + 1);
+// device = upper_bound(normalized cumulative tensor_split,
+//                      (il - i_gpu_start) / act_gpu_layers)
+// output layer il == n_layer_all проходит ту же функцию
+```
+
+`LaunchConfig::n_gpu_layers` хранит число выгружаемых повторяющихся блоков.
+`build_args()`:
+
+- при `n_gpu_layers > 0` передаёт `-ngl = n_gpu_layers + 1` и увеличивает
+  последний вес `--tensor-split` на 1 (выходной слой);
+- при `n_gpu_layers == 0` передаёт `-ngl 0` и не меняет `--tensor-split`.
+
+Благодаря этому фактические диапазоны повторяющихся блоков совпадают с
+планируемыми, а выходной слой при любой выгрузке закрепляется на последнем
+RPC-устройстве.
+
+### Диагностика фактической раскладки (`[Э-03c]`, `-lv 5`):
+
+- `LaunchConfig::placement_diagnostics = true` добавляет в argv `-lv 5`; `expected_layers` задаёт `n_layers_total`. Для `Baseline` диагностика выключена.
+- После `spawn()` `Engine` забирает `ChildProcess::release_output_fd()` и постоянно читает объединённый stdout/stderr через `boost::asio::posix::stream_descriptor` на `io_context` цикла. Дренаж идёт всегда (даже без диагностики), чтобы заполненный pipe не блокировал `llama-server`; вывод не пишется в системный журнал.
+- `PlacementLogParser` принимает произвольные чанки, ограничивает длину строки (8 КиБ, переполненные строки отбрасываются), игнорирует шум и извлекает:
+  - `using device <name> (<description>)` — соответствие `RPC<n>` ↔ endpoint (для CPU такой строки нет; CPU сопоставляется с инициатором);
+  - `load_tensors: layer <il> assigned to device <device>, is_swa = ...` — назначение повторяющихся слоёв `[0, expected_layers)` и отдельно выходного слоя `il == expected_layers`.
+- Выходной слой не входит в `layer_to_device` и не должен попадать в диапазоны блоков; он сохраняется в `output_layer_device`.
+- `Engine::placement_observation()` возвращает `EnginePlacementObservation` (`deployment_id`, `complete`, `parse_error`, карта слоёв, устройства и endpoints, `output_layer_device`). При выключенной диагностике, после `stop()`, смерти процесса или нового `start()` возвращается `std::nullopt`/новое поколение — данные старого запуска не смешиваются с новым.
+- `Engine::placement_diagnostics_state()` различает `Pending` (активный запуск, слои ещё дренируются), `Ready` (все повторяющиеся слои разобраны) и `Failed` (`parse_error`, диагностика выключена или нет активного запуска). `placement_failure_reason()` возвращает причину `Failed`, чтобы `Autopilot::Verify` завершался быстро без ожидания тайм-аута.
+- При EOF pipe вызывается `PlacementLogParser::finish()`, обрабатывая последнюю строку без завершающего `\n`.
+- Формат строк относится к закреплённой ревизии `llama.cpp`; при неожиданном формате парсер/адаптер завершают проверку fail-closed (`PlacementMismatch`).
 
 **Классификация смерти процесса** (монитор + `wait_ready`):
 - `SIGKILL` при `expected_stop == false` → `ProcessKilled` (жертва
@@ -230,8 +271,7 @@ SIGKILL (при таймауте) → поллинг до 1 с → `child->wait(
 
 - `--split-mode layer` — всегда, никогда не `row` (§4.6).
 - `--host` по умолчанию `127.0.0.1` (§6.3: движок только на loopback).
-- Если `n_gpu_layers == 0`, флаги `--rpc`, `--tensor-split`, `--main-gpu`
-  не передаются.
+- `-ngl` / `--tensor-split` — преобразуются из числа повторяющихся блоков и их долей; при ненулевой выгрузке добавляется выходной слой (`-ngl + 1`, последний вес split + 1), чтобы фактические диапазоны совпадали с планом (см. раздел выше).
 - `--threads` / `--threads-batch` — только если установлены явно
   (nullopt → llama-server применит свой дефолт).
 - `--reasoning off` — по умолчанию (Qwen3 thinking off); отключается
@@ -264,6 +304,8 @@ SIGKILL (при таймауте) → поллинг до 1 с → `child->wait(
 - `completion-stream-test.cpp` — нормальный поток, `stop_type=limit`,
   `[DONE]` no-op, EOF без stop → malformed, битый JSON, `error`-объект,
   byte-by-byte feed, несколько событий в одном feed, feed после done/malformed.
+- `placement-diagnostics-test.cpp` — golden-строки CPU/RPC/выходного слоя,
+  произвольные чанки, шум, конфликт слоёв, неполный набор, переполненная строка.
 - `generation-handle-test.cpp` — идемпотентность `cancel()`, отсутствие
   подписчика, non-retroactive сигнал, все типы `cancellation_type`.
 - `engine-lifecycle-test.cpp` — start/stop, double-start → `AlreadyRunning`,

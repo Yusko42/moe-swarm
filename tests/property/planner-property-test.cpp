@@ -86,6 +86,12 @@ void check_placement(const ModelProfile& model, const NodeSet& nodes, const Sett
     EXPECT_EQ(placement.predicted_tok_s, 0);
     EXPECT_TRUE(placement.work_share.empty());
     ASSERT_EQ(placement.tensor_split.size(), placement.rpc.size());
+    if (placement.rpc.empty()) {
+        EXPECT_FALSE(placement.output_node_id.has_value());
+    } else {
+        ASSERT_TRUE(placement.output_node_id.has_value());
+        EXPECT_EQ(*placement.output_node_id, placement.rpc.back().node_id);
+    }
     ASSERT_LE(placement.cpu_layers, model.layers.size());
     const auto cpu = layer_sum(model, 0, placement.cpu_layers);
     const auto compute = settings.compute_by_ubatch.at(settings.ubatch).initiator_bytes;
@@ -110,7 +116,7 @@ void check_placement(const ModelProfile& model, const NodeSet& nodes, const Sett
         EXPECT_EQ(share.weights_bytes, expected.weight_bytes);
         EXPECT_EQ(share.kv_bytes, expected.kv_bytes);
         EXPECT_EQ(placement.tensor_split[i], share.layers);
-        check_rpc(share, *node, placement.cpu_layers == 0 && i == 0 ? pinned.output : 0, settings);
+        check_rpc(share, *node, i + 1 == placement.rpc.size() ? pinned.output : 0, settings);
         begin = end;
         ++node;
     }
@@ -138,6 +144,8 @@ TEST(PlannerTest, UsesProportionsAndLargestRemainders) {
     // Capacities 5:3:2, quotas 3.5:2.1:1.4; the remaining layer goes to CPU.
     EXPECT_EQ(actual->cpu_layers, 4);
     EXPECT_EQ(actual->tensor_split, (std::vector<std::uint32_t>{2, 1}));
+    ASSERT_TRUE(actual->output_node_id.has_value());
+    EXPECT_EQ(*actual->output_node_id, nodes.rpc.back().node_id);
 }
 
 TEST(PlannerTest, ResolvesEqualRemaindersInDeviceOrder) {
@@ -222,23 +230,42 @@ TEST(PlannerTest, ReservesPinnedWeightsAndFullOffloadOutputOnBothCandidates) {
     ASSERT_TRUE(actual);
     EXPECT_EQ(actual->cpu_layers, 0);
     EXPECT_EQ(actual->main_gpu, 0);
-    EXPECT_EQ(actual->tensor_split, (std::vector<std::uint32_t>{2, 2}));
+    EXPECT_EQ(actual->tensor_split, (std::vector<std::uint32_t>{3, 1}));
     ASSERT_EQ(actual->rpc.size(), 2);
-    EXPECT_EQ(actual->rpc[0].rpc_mem_mib, 283);
-    EXPECT_EQ(actual->rpc[1].rpc_mem_mib, 276);
+    EXPECT_EQ(actual->rpc[0].rpc_mem_mib, 286);
+    EXPECT_EQ(actual->rpc[1].rpc_mem_mib, 273);
     check_placement(model, nodes, settings, *actual, {.initiator = 10 * kMiB, .output = 7 * kMiB});
 }
 
-TEST(PlannerTest, KeepsOutputOnCpuDuringPartialOffload) {
+TEST(PlannerTest, PlacesOutputOnLastRpcDuringPartialOffload) {
     auto model = uniform_model(4);
     model.nonblock_tensors = {{"token_embd.weight", 3 * kMiB}, {"output.weight", 7 * kMiB}};
-    const NodeSet nodes{.initiator_memory_limit_bytes = kMargin + 30 * kMiB, .rpc = {neighbor(1, kMargin + 20 * kMiB)}};
+    const NodeSet nodes{.initiator_memory_limit_bytes = kMargin + 30 * kMiB, .rpc = {neighbor(1, kMargin + 27 * kMiB)}};
     const auto settings = minimal_reserves();
     const auto actual = plan(model, nodes, settings);
     ASSERT_TRUE(actual);
     EXPECT_EQ(actual->cpu_layers, 2);
     ASSERT_EQ(actual->rpc.size(), 1);
-    EXPECT_EQ(actual->rpc.front().rpc_mem_mib, 276);
+    EXPECT_EQ(actual->rpc.front().layers, 2);
+    EXPECT_EQ(actual->rpc.front().rpc_mem_mib, 283);
+    ASSERT_TRUE(actual->output_node_id.has_value());
+    EXPECT_EQ(*actual->output_node_id, nodes.rpc.front().node_id);
+    check_placement(model, nodes, settings, *actual, {.initiator = 10 * kMiB, .output = 7 * kMiB});
+}
+
+TEST(PlannerTest, FullOffloadKeepsOutputUnitOnLastRpc) {
+    auto model = uniform_model(4);
+    model.nonblock_tensors = {{"token_embd.weight", 3 * kMiB}, {"output.weight", 7 * kMiB}};
+    const NodeSet nodes{.initiator_memory_limit_bytes = kMargin + 10 * kMiB,
+                        .rpc = {neighbor(1, kMargin + 50 * kMiB), neighbor(2, kMargin + 50 * kMiB)}};
+    const auto settings = minimal_reserves();
+    const auto actual = plan(model, nodes, settings);
+    ASSERT_TRUE(actual);
+    EXPECT_EQ(actual->cpu_layers, 0);
+    EXPECT_EQ(actual->n_gpu_layers, 4);
+    EXPECT_EQ(actual->tensor_split, (std::vector<std::uint32_t>{2, 2}));
+    ASSERT_TRUE(actual->output_node_id.has_value());
+    EXPECT_EQ(*actual->output_node_id, nodes.rpc.back().node_id);
     check_placement(model, nodes, settings, *actual, {.initiator = 10 * kMiB, .output = 7 * kMiB});
 }
 

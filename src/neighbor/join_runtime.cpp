@@ -96,15 +96,13 @@ class Actions final : public NeighborConsoleActions {
     const JoinOptions& options_;
 };
 
-constexpr measure::CpuMeasureOptions kCpuOptions{.working_set_bytes = 128U << 20U,
-                                                 .reference_bandwidth_Bps = 10'000'000'000ULL};
-
 asio::awaitable<agent::Measurements> measure_node(std::stop_token stop) {
-    const auto cpu = measure::CpuMeasure::run(kCpuOptions, stop);
+    const auto cpu = measure::CpuMeasure::run(measure::kNodeCpuOptions, stop);
     if (!cpu) throw std::runtime_error("Замер CPU отменён");
     agent::Measurements result;
     result.cpu_score = cpu->cpu_score;
-    result.available_bytes = measure::MemoryMeasure::host_memory().mem_available_bytes;
+    result.mem_bw_Bps = cpu->mem_bw_Bps;
+    result.available_bytes = measure::MemoryMeasure{}.read().available_bytes();
     co_return result;
 }
 
@@ -153,7 +151,7 @@ int run_session(asio::io_context& io, const JoinOptions& options, agent::AgentCo
 int run_join_runtime(const JoinOptions& options) {
     asio::io_context io;
     auto config = make_config(io, options);
-    const auto cpu = measure::CpuMeasure::run(kCpuOptions);
+    const auto cpu = measure::CpuMeasure::run(measure::kNodeCpuOptions);
     if (!cpu) throw std::runtime_error("Замер CPU отменён");
     config.registration.cores = cpu->cpu.logical_cpus;
     config.registration.flags = cpu->cpu.flags;

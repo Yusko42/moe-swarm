@@ -63,6 +63,7 @@ struct HeartbeatRequest {
     std::optional<std::uint32_t> rtt_us;
     std::optional<std::uint64_t> bandwidth_bps;
     std::optional<double> cpu_score;
+    std::optional<std::uint64_t> mem_bw_Bps;
 
     std::optional<std::string> last_error;
     bool last_error_present = false;

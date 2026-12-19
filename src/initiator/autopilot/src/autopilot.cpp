@@ -635,6 +635,12 @@ void Autopilot::Impl::finish_baseline(types::DeploymentId deployment_id, std::op
     });
 }
 
+namespace {
+bool available_for_measure(types::NodeState state) {
+    return state == types::NodeState::Measuring || planner::eligible_for_layers(state);
+}
+}  // namespace
+
 void Autopilot::Impl::run_measure_phase() {
     if (deps.registry == nullptr) {
         advance_phase();
@@ -646,7 +652,7 @@ void Autopilot::Impl::run_measure_phase() {
     desired.action = types::Action::Measure;
     desired.deployment_id = current.deployment_id;
     for (const auto& node : deps.registry->snapshot()) {
-        if (node.role != NodeRole::Neighbor || !planner::eligible_for_layers(node.state) ||
+        if (node.role != NodeRole::Neighbor || !available_for_measure(node.state) ||
             node.observed.deployment_id >= current.deployment_id || node.desired.deployment_id > current.deployment_id)
             continue;
         if (deps.registry->set_desired(node.node_id, desired)) measure_nodes.insert(node.node_id);
@@ -660,7 +666,7 @@ void Autopilot::Impl::poll_measure() {
     bool waiting = false;
     for (auto it = measure_nodes.begin(); it != measure_nodes.end();) {
         const auto node = deps.registry->find(*it);
-        if (!node || !planner::eligible_for_layers(node->state) || node->desired.action != types::Action::Measure ||
+        if (!node || !available_for_measure(node->state) || node->desired.action != types::Action::Measure ||
             node->desired.deployment_id != current.deployment_id) {
             it = measure_nodes.erase(it);
             continue;
@@ -668,8 +674,8 @@ void Autopilot::Impl::poll_measure() {
         const auto& observed = node->observed;
         const auto& sample = observed.measurements;
         const bool ready = observed.deployment_id == current.deployment_id && !observed.last_error &&
-                           sample.cpu_score > 0 && sample.available_bytes > 0 &&
-                           sample.completed_at >= current.phase_started_at && sample.completed_at <= deadline;
+                           sample.complete() && sample.completed_at >= current.phase_started_at &&
+                           sample.completed_at <= deadline;
         if (!ready && now >= deadline) {
             DesiredState stop;
             stop.action = types::Action::RpcStopped;

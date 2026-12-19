@@ -101,6 +101,12 @@ using nlohmann::json;
         out.bandwidth_bps = bandwidth->get<std::uint64_t>();
         if (out.bandwidth_bps > INT64_MAX) return fail("invalid_bandwidth_Bps");
     }
+    if (const auto bw = m.find("mem_bw_Bps"); bw != m.end()) {
+        if (!bw->is_number_unsigned() || !bw->get<std::uint64_t>() || bw->get<std::uint64_t>() > INT64_MAX) {
+            return fail("invalid_mem_bw_Bps");
+        }
+        out.mem_bw_Bps = bw->get<std::uint64_t>();
+    }
     if (const auto cpu = m.find("cpu_score"); cpu != m.end()) {
         if (!cpu->is_number()) {
             return fail("invalid_cpu_score");

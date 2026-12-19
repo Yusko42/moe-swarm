@@ -48,6 +48,13 @@ HostMemory MemoryMeasure::host_memory() {
     return {.ram_bytes = *total, .mem_available_bytes = *available};
 }
 
+swarm::types::Bytes MemoryMeasurement::available_bytes() const {
+    const auto limit = cgroup.limits.memory_max;
+    if (!limit) return host.mem_available_bytes;
+    if (cgroup.memory_current >= *limit) return 0;
+    return std::min(host.mem_available_bytes, *limit - cgroup.memory_current);
+}
+
 MemoryMeasurement MemoryMeasure::read() const { return {.host = host_memory(), .cgroup = group_.read_metrics()}; }
 
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): Параметры следуют формуле used − weights − KV − base.

@@ -317,6 +317,10 @@ using nlohmann::json;
         out.bandwidth_bps.value_or(0) > INT64_MAX || out.rtt_us.value_or(0) > INT32_MAX) {
         return false;
     }
+    if (!get_optional_uint_field(measurements, "mem_bw_Bps", out.mem_bw_Bps) || out.mem_bw_Bps == 0 ||
+        out.mem_bw_Bps.value_or(0) > INT64_MAX) {
+        return false;
+    }
     if (const auto cpu_it = measurements.find("cpu_score"); cpu_it != measurements.end()) {
         if (!cpu_it->is_number()) {
             return false;

@@ -96,7 +96,7 @@ std::optional<HeartbeatReply> RegistryAgentBackend::heartbeat(const HeartbeatReq
     if (!existing.has_value() || existing->state == NodeState::Left) {
         return std::nullopt;
     }
-    if (request.memory_available_bytes == 0) return std::nullopt;
+    if (request.memory_available_bytes == 0 || request.mem_bw_Bps == 0) return std::nullopt;
     if ((request.memory_available_bytes.has_value() || request.memory_used_bytes.has_value() ||
          request.memory_limit_bytes.has_value() || request.memory_peak_bytes.has_value()) &&
         !request.deployment_id.has_value()) {
@@ -176,6 +176,7 @@ std::optional<HeartbeatReply> RegistryAgentBackend::heartbeat(const HeartbeatReq
         if (request.rtt_us.value_or(0)) sample.rtt_us = *request.rtt_us;
         if (request.bandwidth_bps.value_or(0)) sample.bandwidth_bps = *request.bandwidth_bps;
         if (request.cpu_score.value_or(0) != 0) sample.cpu_score = *request.cpu_score;
+        if (request.mem_bw_Bps) sample.mem_bw_Bps = *request.mem_bw_Bps;
         if (request.memory_available_bytes) sample.available_bytes = *request.memory_available_bytes;
     }
     const auto result = registry_.observe(internal_node_id, observed);

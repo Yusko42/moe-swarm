@@ -158,6 +158,7 @@ Json heartbeat_body(const Observed& observed, const AgentConfig& config, const s
                 {"cpu_score", observed.measurements.cpu_score}}},
               {"last_error", observed.last_error ? Json(types::to_string(*observed.last_error)) : Json(nullptr)}};
     if (observed.measurements.available_bytes) {
+        body["measurements"]["mem_bw_Bps"] = counter(observed.measurements.mem_bw_Bps);
         body["memory"]["available_bytes"] = counter(observed.measurements.available_bytes);
     }
     return body;

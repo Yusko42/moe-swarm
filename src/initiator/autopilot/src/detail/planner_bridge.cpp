@@ -65,7 +65,7 @@ PlannerInput build_planner_input(const std::vector<NodeRecord>& records) {
         node.bandwidth_Bps = record.observed.measurements.bandwidth_bps;
         node.rtt_us = record.observed.measurements.rtt_us;
         node.cpu_cores = static_cast<std::uint32_t>(record.caps.cores);
-        node.mem_bw_Bps = record.caps.memory_bandwidth_bps;
+        node.mem_bw_Bps = sample.mem_bw_Bps ? sample.mem_bw_Bps : record.caps.memory_bandwidth_bps;
         input.nodes.rpc.push_back(node);
     }
     return input;

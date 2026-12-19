@@ -76,6 +76,43 @@ TEST(RegistryAgentBackend, JoinUsesExistingNodeRegistry) {
     EXPECT_EQ(registry.snapshot().size(), 1U);
 }
 
+TEST(RegistryAgentBackend, MeasuringSurvivesHeartbeatsUntilCompleteOrFailed) {
+    NodeRegistry registry;
+    RegistryAgentBackend backend{registry};
+    const auto join = backend.join(make_join_request());
+    const auto id = registry.snapshot().front().node_id;
+    DesiredState desired;
+    desired.action = types::Action::Measure;
+    desired.deployment_id = 7;
+    ASSERT_TRUE(registry.set_desired(id, desired));
+    auto pulse = make_heartbeat(join, 1);
+    pulse.rpc_state = RpcState::Stopped;
+    pulse.memory_available_bytes = 1234;
+    for (int i = 0; i < 2; ++i) {
+        const auto reply = backend.heartbeat(pulse);
+        ASSERT_TRUE(reply);
+        EXPECT_EQ(reply->node_state, "measuring");
+        EXPECT_EQ(registry.find(id)->state, NodeState::Measuring);
+        ++pulse.seq;
+    }
+    pulse.mem_bw_Bps = 31000000000ULL;
+    ASSERT_TRUE(backend.heartbeat(pulse));
+    EXPECT_EQ(registry.find(id)->state, NodeState::Idle);
+    ++pulse.seq;
+    pulse.mem_bw_Bps.reset();
+    ASSERT_TRUE(backend.heartbeat(pulse));
+    EXPECT_EQ(registry.find(id)->observed.measurements.mem_bw_Bps, 31000000000ULL);
+    desired.deployment_id = 8;
+    ASSERT_TRUE(registry.set_desired(id, desired));
+    ++pulse.seq;
+    pulse.deployment_id = 8;
+    pulse.last_error_present = true;
+    pulse.last_error = "protocol_error";
+    ASSERT_TRUE(backend.heartbeat(pulse));
+    EXPECT_EQ(registry.find(id)->state, NodeState::Idle);
+    EXPECT_EQ(registry.find(id)->observed.measurements.mem_bw_Bps, 0U);
+}
+
 TEST(RegistryAgentBackend, SamplesAreSparseValidatedAndFencedByDeployment) {
     NodeRegistry registry;
     RegistryAgentBackend backend{registry};

@@ -86,6 +86,7 @@ class AutopilotRebuildTest : public ::testing::Test {
         observed.deployment_id = autopilot_->deployment_id();
         observed.rpc_state = types::RpcState::Stopped;
         observed.measurements.cpu_score = 1.5;
+        observed.measurements.mem_bw_Bps = 30000000000ULL;
         observed.measurements.available_bytes = 8 * types::kGib;
         ASSERT_EQ(registry_->observe(id, observed), ObserveResult::Ok);
     }
@@ -114,6 +115,7 @@ TEST_F(AutopilotRebuildTest, NodeLostDuringDeployingRestartsFromMeasure) {
         EXPECT_EQ(registry_->find(id)->desired.deployment_id, autopilot_->deployment_id());
     }
     report(neighbours_.front());
+    EXPECT_EQ(registry_->find(neighbours_.back())->state, types::NodeState::Measuring);
     poll();
     EXPECT_EQ(autopilot_->phase(), types::DeployPhase::Measure);
     report(neighbours_.back());

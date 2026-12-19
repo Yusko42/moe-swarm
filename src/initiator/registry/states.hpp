@@ -141,6 +141,8 @@ struct Measurements {
     std::uint64_t bandwidth_bps = 0;
     double cpu_score = 0.0;
     std::uint64_t available_bytes = 0;
+    std::uint64_t mem_bw_Bps = 0;
+    [[nodiscard]] bool complete() const { return cpu_score > 0 && available_bytes && mem_bw_Bps; }
     std::chrono::steady_clock::time_point completed_at{};
 };
 

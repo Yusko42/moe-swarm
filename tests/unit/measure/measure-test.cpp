@@ -18,6 +18,21 @@ namespace swarm::measure {
 
 using namespace std::chrono_literals;
 
+TEST(MeasureMemory, AvailableBytesRespectHostAndCgroupWithoutUnderflow) {
+    MemoryMeasurement memory{};
+    memory.host.mem_available_bytes = 1000;
+    EXPECT_EQ(memory.available_bytes(), 1000U);
+    memory.cgroup.limits.memory_max = 2000;
+    memory.cgroup.memory_current = 500;
+    EXPECT_EQ(memory.available_bytes(), 1000U);
+    memory.cgroup.memory_current = 1800;
+    EXPECT_EQ(memory.available_bytes(), 200U);
+    memory.cgroup.memory_current = 2000;
+    EXPECT_EQ(memory.available_bytes(), 0U);
+    memory.cgroup.memory_current = 2100;
+    EXPECT_EQ(memory.available_bytes(), 0U);
+}
+
 TEST(MeasureMemory, CalculatesBuffersAndRejectsInconsistentUsage) {
     const auto buffers = MemoryMeasure::buffers(1000, 400, 200, 100);
     if (!buffers.has_value()) {

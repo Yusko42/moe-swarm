@@ -71,10 +71,6 @@ struct NodeRecord {
     std::optional<VerifiedLayers> verified_layers;
 };
 
-// A node whose verified layer count differs from the desired count by more
-// than this threshold is considered mis-placed. See FT-2 / autopilot contract.
-inline constexpr std::uint32_t kPlacementMismatchLayerThreshold = 1;
-
 struct MemoryBudget {
     std::uint64_t limit_bytes = 0;
     std::uint64_t available_bytes = 0;

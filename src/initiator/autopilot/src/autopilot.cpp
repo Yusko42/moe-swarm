@@ -78,10 +78,6 @@ namespace {
 
 enum class NodeEventKind : std::uint8_t { Joined, Left, Lost };
 
-[[nodiscard]] bool within_one_layer(std::uint32_t lhs, std::uint32_t rhs) {
-    return lhs > rhs ? lhs - rhs <= 1U : rhs - lhs <= 1U;
-}
-
 }  // namespace
 
 // The state machine lives here; Autopilot is a thin facade. A detached
@@ -111,15 +107,14 @@ struct Autopilot::Impl : std::enable_shared_from_this<Autopilot::Impl> {
     bool rebuild_pending = false;
     bool composition_changed_during_deploying = false;
     std::vector<std::function<void()>> after_engine_stop;
-    struct PendingRelease {
+    struct PendingTransition {
         std::string node_id;
-        std::uint64_t command_id = 0;
+        types::DeploymentId deployment_id = kNoDeployment;
+        std::uint64_t after_seq = 0;
     };
-    std::vector<PendingRelease> pending_release_commands;
-    std::uint64_t next_command_id = 0;
-    std::uint64_t disband_command_id = 0;
+    std::vector<PendingTransition> pending_stop_nodes;
+    std::vector<PendingTransition> disband_pending_nodes;
     std::chrono::steady_clock::time_point disband_deadline{};
-    std::vector<std::string> disband_pending_nodes;
 
     // Set by ~Autopilot. The injected dependencies are not owned by us and may
     // already be destroyed while a coroutine still holds this state alive.
@@ -316,7 +311,6 @@ void Autopilot::Impl::publish_disband() {
         return;
     }
 
-    disband_command_id = ++next_command_id;
     disband_pending_nodes.clear();
     if (deps.registry != nullptr) {
         for (const auto& node : deps.registry->snapshot()) {
@@ -333,9 +327,10 @@ void Autopilot::Impl::publish_disband() {
             DesiredState desired;
             desired.deployment_id = current.deployment_id;
             desired.action = types::Action::Disband;
-            desired.command_id = disband_command_id;
+            const auto observed_seq = node.observed.seq;
             if (deps.registry->set_desired(node.node_id, desired)) {
-                disband_pending_nodes.push_back(node.node_id);
+                disband_pending_nodes.push_back(
+                    PendingTransition{node.node_id, current.deployment_id, observed_seq});
             }
         }
     }
@@ -367,24 +362,20 @@ void Autopilot::Impl::poll_disband() {
 
     auto pending = disband_pending_nodes.begin();
     while (pending != disband_pending_nodes.end()) {
-        const auto node = deps.registry != nullptr ? deps.registry->find(*pending) : std::nullopt;
+        const auto node = deps.registry != nullptr ? deps.registry->find(pending->node_id) : std::nullopt;
         bool completed = false;
         if (node.has_value()) {
             const auto now = std::chrono::steady_clock::now();
             if (node->state == types::NodeState::Lost || node->state == types::NodeState::Left ||
-                (deps.registry != nullptr && deps.registry->is_stale(*pending, now, AvailabilityContext::Ready))) {
+                (deps.registry != nullptr &&
+                 deps.registry->is_stale(pending->node_id, now, AvailabilityContext::Ready))) {
                 notify("Узел " + node->name + " недоступен, о роспуске не уведомлён\n");
                 completed = true;
-            }
-            const auto result =
-                std::find_if(node->observed.command_results.begin(), node->observed.command_results.end(),
-                             [this](const CommandResult& item) { return item.command_id == disband_command_id; });
-            if (!completed && result != node->observed.command_results.end()) {
-                completed =
-                    result->status == CommandResultStatus::Succeeded || result->status == CommandResultStatus::Failed;
-                if (result->status == CommandResultStatus::Failed) {
-                    notify("Узел " + node->name + " сообщил об ошибке роспуска\n");
-                }
+            } else if (node->observed.seq > pending->after_seq &&
+                       node->observed.deployment_id == pending->deployment_id &&
+                       (node->observed.rpc_state == types::RpcState::Stopped ||
+                        node->observed.rpc_state == types::RpcState::Absent)) {
+                completed = true;
             }
         } else {
             completed = true;
@@ -401,9 +392,10 @@ void Autopilot::Impl::poll_disband() {
         return;
     }
     if (std::chrono::steady_clock::now() >= disband_deadline) {
-        for (const auto& node_id : disband_pending_nodes) {
-            const auto node = deps.registry != nullptr ? deps.registry->find(node_id) : std::nullopt;
-            notify("Узел " + (node.has_value() ? node->name : node_id) + " не подтвердил роспуск\n");
+        for (const auto& pending_node : disband_pending_nodes) {
+            const auto node =
+                deps.registry != nullptr ? deps.registry->find(pending_node.node_id) : std::nullopt;
+            notify("Узел " + (node.has_value() ? node->name : pending_node.node_id) + " не подтвердил роспуск\n");
         }
         finish_disband();
         return;
@@ -716,7 +708,16 @@ void Autopilot::Impl::run_rpc_start_phase() {
     const auto ranges = detail::planned_ranges(*current.placement, planner_input.ids, planner_input.initiator_node_id);
     std::vector<std::string> planned_neighbours;
     planned_neighbours.reserve(ranges.size());
-    pending_release_commands.clear();
+    pending_stop_nodes.clear();
+
+    const auto records = deps.registry->snapshot();
+    std::error_code file_error;
+    const auto model_size = std::filesystem::file_size(config.model_path, file_error);
+    const auto estimated_deadline =
+        file_error ? std::optional<std::chrono::milliseconds>{}
+                   : detail::estimate_loading_timeout(model_size, current.placement->n_layers_total, ranges, records,
+                                                       planner_input.initiator_node_id);
+    const auto loading_deadline = estimated_deadline.value_or(config.timeouts.loading_weights);
 
     for (const auto& item : ranges) {
         if (item.node_id == planner_input.initiator_node_id) {
@@ -727,7 +728,24 @@ void Autopilot::Impl::run_rpc_start_phase() {
         desired.deployment_id = current.deployment_id;
         desired.layers = item.range;
         desired.action = types::Action::RpcRunning;
-        desired.command_id = ++next_command_id;
+        const auto record = std::ranges::find_if(records, [&](const NodeRecord& value) {
+            return value.node_id == item.node_id;
+        });
+        const auto share = std::ranges::find_if(current.placement->rpc, [&](const planner::RpcShare& value) {
+            return planner_input.ids.resolve(value.node_id).value_or("") == item.node_id;
+        });
+        if (record == records.end() || share == current.placement->rpc.end() || record->memory_limit_bytes == 0U ||
+            record->caps.cores == 0U) {
+            abort_deployment(types::ErrorCode::ProtocolError,
+                             "Не удалось сформировать параметры RPC узла " + item.node_id);
+            return;
+        }
+        desired.rpc = RpcLaunchParameters{
+            .mem_limit_bytes = record->memory_limit_bytes,
+            .rpc_mem_mib = share->rpc_mem_mib,
+            .threads = record->caps.cores,
+            .deadline = loading_deadline,
+        };
         if (!deps.registry->set_desired(item.node_id, desired)) {
             abort_deployment(types::ErrorCode::ProtocolError, "Не удалось назначить слои узлу " + item.node_id);
             return;
@@ -735,8 +753,8 @@ void Autopilot::Impl::run_rpc_start_phase() {
     }
 
     // A node that held RPC resources in the previous deployment must receive
-    // an explicit release when it is no longer part of the new placement.
-    // Prepare commands above fence old deployments on nodes that remain assigned.
+    // an explicit stop action when it is no longer part of the new placement.
+    // New RpcRunning actions fence old deployments on nodes that remain assigned.
     for (const auto& node : deps.registry->snapshot()) {
         if (node.role != NodeRole::Neighbor ||
             std::find(planned_neighbours.begin(), planned_neighbours.end(), node.node_id) != planned_neighbours.end()) {
@@ -765,14 +783,14 @@ void Autopilot::Impl::run_rpc_start_phase() {
             return;
         }
         desired.action = types::Action::RpcStopped;
-        desired.command_id = ++next_command_id;
         if (!deps.registry->set_desired(node.node_id, desired)) {
             abort_deployment(types::ErrorCode::ProtocolError, "Не удалось освободить RPC узла " + node.node_id);
             return;
         }
-        // Keep every release pending. Unavailable nodes do not block the
-        // deployment, but a node that returns before loading must complete it.
-        pending_release_commands.push_back(PendingRelease{node.node_id, desired.command_id});
+        // Keep every stop pending. Unavailable nodes do not block the
+        // deployment, but a node that returns before loading must report it.
+        pending_stop_nodes.push_back(
+            PendingTransition{node.node_id, desired.deployment_id, node.observed.seq});
     }
     // Poll until every planned neighbour reports Running with our deployment_id.
     // The phase timer (15 s) provides the outer deadline.
@@ -988,8 +1006,7 @@ void Autopilot::Impl::run_verify_phase() {
                              "В фактической раскладке отсутствует узел " + planned.node_id);
             return;
         }
-        if (!within_one_layer(planned.range.first, actual->range.first) ||
-            !within_one_layer(planned.range.end, actual->range.end)) {
+        if (planned.range != actual->range) {
             abort_deployment(types::ErrorCode::PlacementMismatch, "Границы раскладки не совпали с планом");
             return;
         }
@@ -1144,9 +1161,8 @@ void Autopilot::Impl::release_remote_rpcs() {
             continue;
         }
 
-        // Release targets the deployment being prepared, or the deployment
-        // currently observed on the node. This also cancels an unfinished
-        // prepare after a failure in any later phase.
+        // Stop the deployment being prepared, or the deployment currently
+        // observed on the node. This also cancels an unfinished start after a later failure.
         const bool observed_deployment_available = node.observed.deployment_id != kNoDeployment;
         const bool desired_deployment_available = node.desired.deployment_id != kNoDeployment;
 
@@ -1165,9 +1181,8 @@ void Autopilot::Impl::release_remote_rpcs() {
         DesiredState desired;
         desired.deployment_id = deployment_id;
         desired.action = types::Action::RpcStopped;
-        desired.command_id = ++next_command_id;
         if (!deps.registry->set_desired(node.node_id, desired)) {
-            notify("Не удалось отправить Release узлу " + node.node_id + "\n");
+            notify("Не удалось остановить RPC узла " + node.node_id + "\n");
         }
     }
 }
@@ -1375,12 +1390,12 @@ bool Autopilot::Impl::all_rpc_ready() const {
         }
     }
 
-    // Do not load weights until every available excluded old RPC has acknowledged
-    // release and its heartbeat confirms that the process is no longer running.
+    // Do not load weights until every available excluded old RPC reports
+    // a fresh heartbeat confirming that the process is no longer running.
     // Keep unavailable nodes in the pending set: if one returns during this
-    // deployment, its release must be acknowledged before loading starts.
+    // deployment, its stop must be observed before loading starts.
     const auto now = std::chrono::steady_clock::now();
-    for (const auto& pending : pending_release_commands) {
+    for (const auto& pending : pending_stop_nodes) {
         const auto record = deps.registry->find(pending.node_id);
         if (!record.has_value()) {
             return false;
@@ -1389,14 +1404,10 @@ bool Autopilot::Impl::all_rpc_ready() const {
             deps.registry->is_stale(pending.node_id, now, AvailabilityContext::Deploying)) {
             continue;
         }
-        const auto result =
-            std::find_if(record->observed.command_results.begin(), record->observed.command_results.end(),
-                         [&pending](const CommandResult& item) { return item.command_id == pending.command_id; });
-        if (result == record->observed.command_results.end() || result->status != CommandResultStatus::Succeeded) {
-            return false;
-        }
-        if (record->observed.rpc_state != types::RpcState::Absent &&
-            record->observed.rpc_state != types::RpcState::Stopped) {
+        if (record->observed.seq <= pending.after_seq ||
+            record->observed.deployment_id != pending.deployment_id ||
+            (record->observed.rpc_state != types::RpcState::Absent &&
+             record->observed.rpc_state != types::RpcState::Stopped)) {
             return false;
         }
     }

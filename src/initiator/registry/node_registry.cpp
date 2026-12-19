@@ -74,6 +74,15 @@ std::vector<NodeRecord> NodeRegistry::snapshot() const {
 }
 
 bool NodeRegistry::set_desired(const std::string& node_id, DesiredState desired) {
+    if (desired.action == types::Action::RpcRunning) {
+        if (!desired.rpc.has_value() || desired.rpc->mem_limit_bytes == 0U || desired.rpc->rpc_mem_mib == 0U ||
+            desired.rpc->threads == 0U || desired.rpc->deadline <= std::chrono::milliseconds::zero()) {
+            return false;
+        }
+    } else if (desired.rpc.has_value()) {
+        return false;
+    }
+
     std::lock_guard lock{mu_};
     const auto it = by_node_id_.find(node_id);
     if (it == by_node_id_.end()) {
@@ -188,10 +197,7 @@ bool NodeRegistry::placement_mismatch(const std::string& node_id) const {
         return false;
     }
 
-    const auto desired_count = rec.desired.layers->count();
-    const auto verified_count = rec.verified_layers->range.count();
-    const auto diff = desired_count > verified_count ? desired_count - verified_count : verified_count - desired_count;
-    return diff > kPlacementMismatchLayerThreshold;
+    return *rec.desired.layers != rec.verified_layers->range;
 }
 
 std::optional<double> NodeRegistry::work_share(const std::string& node_id, std::uint32_t total_layers) const {

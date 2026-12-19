@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 
+#include <chrono>
+
 #include "registry/node_registry.hpp"
 
 namespace swarm::initiator {
@@ -164,4 +166,29 @@ TEST(NodeRegistry, RejectsStaleInitiatorMemoryTelemetry) {
 }
 
 }  // namespace
+
+TEST(NodeRegistry, SetDesiredRequiresRpcParametersOnlyForRpcRunning) {
+    NodeRegistry registry;
+    const auto node = registry.join("agent-1", "pc-1", 8ULL * types::kGib, "192.168.1.10");
+
+    DesiredState running;
+    running.deployment_id = 1;
+    running.action = types::Action::RpcRunning;
+    EXPECT_FALSE(registry.set_desired(node.node_id, running));
+
+    running.rpc = RpcLaunchParameters{
+        .mem_limit_bytes = 8ULL * types::kGib,
+        .rpc_mem_mib = 4096,
+        .threads = 8,
+        .deadline = std::chrono::milliseconds{15000},
+    };
+    EXPECT_TRUE(registry.set_desired(node.node_id, running));
+
+    DesiredState stopped;
+    stopped.deployment_id = 1;
+    stopped.action = types::Action::RpcStopped;
+    stopped.rpc = running.rpc;
+    EXPECT_FALSE(registry.set_desired(node.node_id, stopped));
+}
+
 }  // namespace swarm::initiator

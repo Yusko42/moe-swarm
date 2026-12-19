@@ -152,7 +152,7 @@ struct RpcLaunchParameters {
     types::Bytes mem_limit_bytes = 0;
     std::uint32_t rpc_mem_mib = 0;
     std::uint32_t threads = 0;
-    std::chrono::milliseconds deadline{15000};
+    std::chrono::milliseconds deadline{0};
 
     friend bool operator==(const RpcLaunchParameters&, const RpcLaunchParameters&) = default;
 };
@@ -162,51 +162,6 @@ struct DesiredState {
     std::optional<LayerRange> layers;
     types::Action action = types::Action::Measure;
     std::optional<RpcLaunchParameters> rpc;
-    // Transitional until the command-result handshake is removed in the next patch.
-    std::uint64_t command_id = 0;
-};
-
-enum class CommandResultStatus : std::uint8_t {
-    Accepted,
-    Running,
-    Succeeded,
-    Failed,
-};
-
-[[nodiscard]] constexpr std::string_view to_string(CommandResultStatus status) {
-    switch (status) {
-        case CommandResultStatus::Accepted:
-            return "accepted";
-        case CommandResultStatus::Running:
-            return "running";
-        case CommandResultStatus::Succeeded:
-            return "succeeded";
-        case CommandResultStatus::Failed:
-            return "failed";
-    }
-    return "failed";
-}
-
-[[nodiscard]] constexpr std::optional<CommandResultStatus> parse_command_result_status(std::string_view text) {
-    if (text == "accepted") {
-        return CommandResultStatus::Accepted;
-    }
-    if (text == "running") {
-        return CommandResultStatus::Running;
-    }
-    if (text == "succeeded") {
-        return CommandResultStatus::Succeeded;
-    }
-    if (text == "failed") {
-        return CommandResultStatus::Failed;
-    }
-    return std::nullopt;
-}
-
-struct CommandResult {
-    std::uint64_t command_id = 0;
-    CommandResultStatus status = CommandResultStatus::Accepted;
-    std::optional<std::string> error;
 };
 
 struct ObservedState {
@@ -228,7 +183,6 @@ struct ObservedState {
     std::optional<std::uint64_t> memory_peak_bytes;
     std::uint64_t memory_deployment_id = kNoDeployment;
 
-    std::vector<CommandResult> command_results;
     std::chrono::steady_clock::time_point last_seen{};
 };
 

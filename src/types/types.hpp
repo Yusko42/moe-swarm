@@ -76,8 +76,6 @@ enum class DeployPhase : std::uint8_t { Baseline, Measure, Plan, RpcStart, Loadi
 enum class NodeState : std::uint8_t { Joining, Measuring, Idle, Assigned, Leaving, Left, Lost, Rejected };
 enum class RpcState : std::uint8_t { Absent, Starting, Loading, Running, Stopping, Stopped, Failed };
 enum class Action : std::uint8_t { Noop, Measure, RpcRunning, RpcStopped, LeaveAllowed, Disband };
-// Commands requested by the initiator and executed by the agent.
-enum class AgentCommand : std::uint8_t { Measure, Prepare, Release, Message, LeaveDone, Disband };
 enum class QueueReason : std::uint8_t { Busy, Placing, Rebuild };
 enum class DoneReason : std::uint8_t { Eos, ContextLimit, Stopped };
 enum class NoticeCode : std::uint8_t { RebuildPending, Rebuilding, WeightsTransfer, NodeLost, SwarmRebuilt };
@@ -140,15 +138,6 @@ inline constexpr std::array<std::pair<Action, std::string_view>, 6> kActions{{
     {Action::Disband, "disband"},
 }};
 
-inline constexpr std::array<std::pair<AgentCommand, std::string_view>, 6> kAgentCommands{{
-    {AgentCommand::Measure, "measure"},
-    {AgentCommand::Prepare, "prepare"},
-    {AgentCommand::Release, "release"},
-    {AgentCommand::Message, "message"},
-    {AgentCommand::LeaveDone, "leave_done"},
-    {AgentCommand::Disband, "disband"},
-}};
-
 inline constexpr std::array<std::pair<QueueReason, std::string_view>, 3> kQueueReasons{{
     {QueueReason::Busy, "busy"},
     {QueueReason::Placing, "placing"},
@@ -187,9 +176,6 @@ inline constexpr std::array<std::pair<NoticeCode, std::string_view>, 5> kNoticeC
     return detail::enum_name(value, detail::kRpcStates);
 }
 [[nodiscard]] constexpr std::string_view to_string(Action value) { return detail::enum_name(value, detail::kActions); }
-[[nodiscard]] constexpr std::string_view to_string(AgentCommand value) {
-    return detail::enum_name(value, detail::kAgentCommands);
-}
 [[nodiscard]] constexpr std::string_view to_string(QueueReason value) {
     return detail::enum_name(value, detail::kQueueReasons);
 }
@@ -217,9 +203,6 @@ inline constexpr std::array<std::pair<NoticeCode, std::string_view>, 5> kNoticeC
 }
 [[nodiscard]] constexpr std::optional<Action> parse_action(std::string_view name) {
     return detail::enum_value(name, detail::kActions);
-}
-[[nodiscard]] constexpr std::optional<AgentCommand> parse_agent_command(std::string_view name) {
-    return detail::enum_value(name, detail::kAgentCommands);
 }
 [[nodiscard]] constexpr std::optional<QueueReason> parse_queue_reason(std::string_view name) {
     return detail::enum_value(name, detail::kQueueReasons);

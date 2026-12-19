@@ -1,7 +1,7 @@
 #include <gtest/gtest.h>
 
-#include <cstdint>
 #include <chrono>
+#include <cstdint>
 #include <optional>
 #include <string>
 
@@ -42,10 +42,6 @@ namespace {
     request.memory_used_bytes = 5010112512ULL;
     request.memory_limit_bytes = 8589934592ULL;
     request.memory_peak_bytes = 5203034112ULL;
-    request.command_results = {
-        CommandResult{.command_id = 9, .status = CommandResultStatus::Succeeded, .error = std::nullopt},
-        CommandResult{.command_id = 10, .status = CommandResultStatus::Failed, .error = "rpc_failed"},
-    };
     return request;
 }
 
@@ -60,7 +56,7 @@ TEST(RegistryAgentBackend, JoinUsesExistingNodeRegistry) {
     EXPECT_FALSE(reply.node_id.empty());
     EXPECT_EQ(reply.heartbeat_ms, kDefaultHeartbeatMs);
     EXPECT_EQ(reply.loss_timeout_ms, kDefaultLossTimeoutMs);
-    EXPECT_EQ(reply.desired.action, "measure");
+    EXPECT_EQ(reply.desired.action, types::Action::Measure);
     EXPECT_EQ(reply.desired.deployment_id, 0);
 
     const auto nodes = registry.snapshot();
@@ -87,7 +83,7 @@ TEST(RegistryAgentBackend, HeartbeatObservesAndDropsStaleSequence) {
     const auto result = backend.heartbeat(make_heartbeat(join, 1));
     ASSERT_TRUE(result.has_value());
     EXPECT_EQ(result->node_state, "idle");
-    EXPECT_EQ(result->desired.action, "measure");
+    EXPECT_EQ(result->desired.action, types::Action::Measure);
     EXPECT_EQ(result->next_heartbeat_ms, kDefaultHeartbeatMs);
     EXPECT_GT(result->server_ts_mono_ns, 0U);
 
@@ -114,8 +110,6 @@ TEST(RegistryAgentBackend, HeartbeatObservesAndDropsStaleSequence) {
     EXPECT_EQ(nodes.front().observed.seq, 1U);
     EXPECT_EQ(nodes.front().observed.rpc_state, RpcState::Running);
     EXPECT_EQ(nodes.front().observed.memory_peak_bytes, 5203034112ULL);
-    ASSERT_EQ(nodes.front().observed.command_results.size(), 2U);
-    EXPECT_EQ(nodes.front().observed.command_results.front().command_id, 9U);
 
     auto unknown = make_heartbeat(join, 2);
     unknown.node_id = "00000000-0000-4000-8000-000000000999";
@@ -124,6 +118,31 @@ TEST(RegistryAgentBackend, HeartbeatObservesAndDropsStaleSequence) {
     auto wrong_swarm = make_heartbeat(join, 2);
     wrong_swarm.swarm_id = "00000000-0000-4000-8000-000000000999";
     EXPECT_FALSE(backend.heartbeat(wrong_swarm).has_value());
+}
+
+TEST(RegistryAgentBackend, PublishesRpcLaunchParametersFromDesiredState) {
+    NodeRegistry registry;
+    RegistryAgentBackend backend{registry};
+    const auto join = backend.join(make_join_request());
+    const auto internal_node_id = registry.snapshot().front().node_id;
+
+    DesiredState desired;
+    desired.deployment_id = 7;
+    desired.action = types::Action::RpcRunning;
+    desired.rpc = RpcLaunchParameters{
+        .mem_limit_bytes = 8589934592ULL,
+        .rpc_mem_mib = 4659,
+        .threads = 8,
+        .deadline = std::chrono::milliseconds{180000},
+    };
+    ASSERT_TRUE(registry.set_desired(internal_node_id, desired));
+
+    const auto reply = backend.heartbeat(make_heartbeat(join, 1));
+    ASSERT_TRUE(reply.has_value());
+    EXPECT_EQ(reply->desired.action, types::Action::RpcRunning);
+    EXPECT_EQ(reply->desired.deployment_id, 7U);
+    ASSERT_TRUE(reply->desired.rpc.has_value());
+    EXPECT_EQ(*reply->desired.rpc, *desired.rpc);
 }
 
 TEST(RegistryAgentBackend, StoresDeploymentTelemetryAndRejectsOlderDeployment) {
@@ -188,35 +207,6 @@ TEST(RegistryAgentBackend, StoresDeploymentTelemetryAndRejectsOlderDeployment) {
     EXPECT_FALSE(nodes.front().observed.memory_limit_bytes.has_value());
     EXPECT_FALSE(nodes.front().observed.memory_peak_bytes.has_value());
     EXPECT_EQ(nodes.front().observed.memory_deployment_id, 8U);
-}
-
-
-
-TEST(RegistryAgentBackend, PublishesRpcLaunchParametersFromDesiredState) {
-    NodeRegistry registry;
-    RegistryAgentBackend backend{registry};
-    const auto join = backend.join(make_join_request());
-    const auto internal_node_id = registry.snapshot().front().node_id;
-
-    DesiredState desired;
-    desired.deployment_id = 7;
-    desired.action = types::Action::RpcRunning;
-    desired.rpc = RpcLaunchParameters{
-        .mem_limit_bytes = 8589934592ULL,
-        .rpc_mem_mib = 4659,
-        .threads = 8,
-        .deadline = std::chrono::milliseconds{180000},
-    };
-    ASSERT_TRUE(registry.set_desired(internal_node_id, desired));
-
-    const auto reply = backend.heartbeat(make_heartbeat(join, 1));
-    ASSERT_TRUE(reply.has_value());
-    EXPECT_EQ(reply->desired.action, "rpc_running");
-    EXPECT_EQ(reply->desired.deployment_id, 7U);
-    EXPECT_EQ(reply->desired.mem_limit_bytes, 8589934592ULL);
-    EXPECT_EQ(reply->desired.rpc_mem_mib, 4659U);
-    EXPECT_EQ(reply->desired.threads, 8U);
-    EXPECT_EQ(reply->desired.deadline_ms, 180000U);
 }
 
 TEST(RegistryStateProvider, BuildsSnapshotFromRegistryAndAddress) {
@@ -334,7 +324,7 @@ TEST(RegistryAgentBackend, DisbandRequiresFreshStoppedRpcForTheRequestedDeployme
     pulse.rpc_state = RpcState::Stopped;
     const auto first = backend.heartbeat(pulse);
     ASSERT_TRUE(first);
-    EXPECT_EQ(first->desired.action, "disband");
+    EXPECT_EQ(first->desired.action, types::Action::Disband);
     ASSERT_TRUE(backend.heartbeat(pulse));
     EXPECT_NE(registry.find(id)->state, NodeState::Left);
     pulse.seq = 2;
@@ -357,21 +347,14 @@ TEST(RegistryAgentBackend, LeaveAllowsExitOnNextHeartbeat) {
     auto initial_heartbeat = make_heartbeat(join, 1);
     const auto before = backend.heartbeat(initial_heartbeat);
     ASSERT_TRUE(before.has_value());
-    EXPECT_EQ(before->desired.action, "measure");
-    EXPECT_EQ(before->confirmed_command_ids, std::vector<std::uint64_t>({9, 10}));
+    EXPECT_EQ(before->desired.action, types::Action::Measure);
 
     const auto stale = backend.heartbeat(initial_heartbeat);
     ASSERT_TRUE(stale.has_value());
-    EXPECT_TRUE(stale->confirmed_command_ids.empty());
 
     auto next_heartbeat = make_heartbeat(join, 2);
-    next_heartbeat.command_results.clear();
     const auto next = backend.heartbeat(next_heartbeat);
     ASSERT_TRUE(next.has_value());
-    EXPECT_TRUE(next->confirmed_command_ids.empty());
-    const auto retained = registry.snapshot().front().observed.command_results;
-    ASSERT_EQ(retained.size(), 2U);
-    EXPECT_EQ(retained.front().command_id, 9U);
 
     const auto leave = backend.leave(LeaveRequest{.swarm_id = join.swarm_id, .node_id = join.node_id});
     ASSERT_TRUE(leave.has_value());
@@ -379,7 +362,7 @@ TEST(RegistryAgentBackend, LeaveAllowsExitOnNextHeartbeat) {
 
     const auto after = backend.heartbeat(make_heartbeat(join, 2));
     ASSERT_TRUE(after.has_value());
-    EXPECT_EQ(after->desired.action, "leave_allowed");
+    EXPECT_EQ(after->desired.action, types::Action::LeaveAllowed);
     const auto internal_node_id = registry.snapshot().front().node_id;
     EXPECT_TRUE(backend.is_leave_allowed(internal_node_id));
 
@@ -388,17 +371,15 @@ TEST(RegistryAgentBackend, LeaveAllowsExitOnNextHeartbeat) {
     EXPECT_FALSE(backend.is_leave_allowed(internal_node_id));
     const auto after_rejoin = backend.heartbeat(make_heartbeat(rejoined, 3));
     ASSERT_TRUE(after_rejoin.has_value());
-    EXPECT_EQ(after_rejoin->desired.action, "measure");
+    EXPECT_EQ(after_rejoin->desired.action, types::Action::Measure);
 
     const auto node = registry.snapshot().front();
     auto desired = node.desired;
     desired.action = types::Action::Disband;
-    desired.command_id = 42;
     ASSERT_TRUE(registry.set_desired(node.node_id, desired));
     const auto disband = backend.heartbeat(make_heartbeat(rejoined, 4));
     ASSERT_TRUE(disband.has_value());
-    EXPECT_EQ(disband->desired.action, "disband");
-    EXPECT_EQ(disband->desired.command_id, 42U);
+    EXPECT_EQ(disband->desired.action, types::Action::Disband);
 
     const auto repeated = backend.leave(LeaveRequest{.swarm_id = join.swarm_id, .node_id = join.node_id});
     EXPECT_TRUE(repeated.has_value());
@@ -456,6 +437,7 @@ TEST(RegistryAgentBackend, DoesNotCarryRpcReadinessAcrossDeployments) {
     next_deployment.deployment_id = 8;
     next_deployment.action = types::Action::RpcRunning;
     next_deployment.layers = LayerRange{0, 4};
+    next_deployment.rpc = RpcLaunchParameters{8589934592ULL, 4096, 8, std::chrono::milliseconds{15000}};
     ASSERT_TRUE(registry.set_desired(node_id, next_deployment));
 
     auto starting = make_heartbeat(join, 2);
@@ -499,6 +481,7 @@ TEST(RegistryAgentBackend, DoesNotAcceptRpcReadinessWithoutDeploymentId) {
     next_deployment.deployment_id = 8;
     next_deployment.action = types::Action::RpcRunning;
     next_deployment.layers = LayerRange{0, 4};
+    next_deployment.rpc = RpcLaunchParameters{8589934592ULL, 4096, 8, std::chrono::milliseconds{15000}};
     ASSERT_TRUE(registry.set_desired(node_id, next_deployment));
 
     // The new deployment is observed, but RPC readiness is not confirmed yet.

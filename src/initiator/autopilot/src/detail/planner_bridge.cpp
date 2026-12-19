@@ -14,16 +14,6 @@ namespace {
 // not reported its RPC port yet.
 constexpr std::uint16_t kDefaultRpcPort = 50052;
 
-[[nodiscard]] bool may_hold_layers(const NodeRecord& record) {
-    switch (record.state) {
-        case types::NodeState::Idle:
-        case types::NodeState::Assigned:
-            return true;
-        default:
-            return false;
-    }
-}
-
 }  // namespace
 
 types::NodeId NodeIdMap::assign(const std::string& node_id) {
@@ -62,7 +52,7 @@ PlannerInput build_planner_input(const std::vector<NodeRecord>& records) {
             }
             continue;
         }
-        if (!may_hold_layers(record)) {
+        if (!planner::eligible_for_layers(record.state)) {
             continue;
         }
         planner::RpcNode node;

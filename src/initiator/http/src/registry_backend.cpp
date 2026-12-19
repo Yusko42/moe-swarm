@@ -29,20 +29,6 @@ namespace {
 
 [[nodiscard]] std::string node_state_name(NodeState state) { return std::string{types::to_string(state)}; }
 
-[[nodiscard]] DesiredAction make_desired_action(const DesiredState& desired, std::string action = {}) {
-    if (action.empty()) {
-        action = std::string{types::to_string(desired.action)};
-    }
-    DesiredAction result{std::move(action), desired.deployment_id, desired.command_id};
-    if (desired.action == types::Action::RpcRunning && desired.rpc.has_value()) {
-        result.mem_limit_bytes = desired.rpc->mem_limit_bytes;
-        result.rpc_mem_mib = desired.rpc->rpc_mem_mib;
-        result.threads = desired.rpc->threads;
-        result.deadline_ms = static_cast<std::uint64_t>(desired.rpc->deadline.count());
-    }
-    return result;
-}
-
 }  // namespace
 }  // namespace swarm::initiator::http
 
@@ -91,7 +77,9 @@ JoinReply RegistryAgentBackend::join(const JoinRequest& request) {
     reply.token = std::string{kStubToken};
     reply.heartbeat_ms = kDefaultHeartbeatMs;
     reply.loss_timeout_ms = kDefaultLossTimeoutMs;
-    reply.desired = make_desired_action(record.desired);
+    reply.desired.action = record.desired.action;
+    reply.desired.deployment_id = record.desired.deployment_id;
+    reply.desired.rpc = record.desired.rpc;
     return reply;
 }
 
@@ -190,18 +178,6 @@ std::optional<HeartbeatReply> RegistryAgentBackend::heartbeat(const HeartbeatReq
     if (request.cpu_score.has_value()) {
         observed.measurements.cpu_score = *request.cpu_score;
     }
-    // Command results belong to the control channel, not to a model deployment.
-    for (const auto& incoming : request.command_results) {
-        const auto existing_result =
-            std::find_if(observed.command_results.begin(), observed.command_results.end(),
-                         [&incoming](const CommandResult& item) { return item.command_id == incoming.command_id; });
-        if (existing_result == observed.command_results.end()) {
-            observed.command_results.push_back(incoming);
-        } else {
-            *existing_result = incoming;
-        }
-    }
-
     const auto result = registry_.observe(internal_node_id, observed);
     if (result == ObserveResult::UnknownNode) {
         return std::nullopt;
@@ -215,7 +191,8 @@ std::optional<HeartbeatReply> RegistryAgentBackend::heartbeat(const HeartbeatReq
     reply.node_state = std::string{types::to_string(updated->state)};
 
     if (updated->desired.action == types::Action::Disband) {
-        reply.desired = make_desired_action(updated->desired);
+        reply.desired.action = types::Action::Disband;
+        reply.desired.deployment_id = updated->desired.deployment_id;
         if (result == ObserveResult::Stale) {
             return reply;
         }
@@ -241,15 +218,11 @@ std::optional<HeartbeatReply> RegistryAgentBackend::heartbeat(const HeartbeatReq
             }
         }
 
-        reply.desired = make_desired_action(updated->desired, leaving ? "leave_allowed" : std::string{});
+        reply.desired.action = leaving ? types::Action::LeaveAllowed : updated->desired.action;
+        reply.desired.deployment_id = updated->desired.deployment_id;
+        reply.desired.rpc = updated->desired.rpc;
     }
 
-    if (result != ObserveResult::Stale) {
-        reply.confirmed_command_ids.reserve(request.command_results.size());
-        for (const auto& command_result : request.command_results) {
-            reply.confirmed_command_ids.push_back(command_result.command_id);
-        }
-    }
     reply.next_heartbeat_ms = kDefaultHeartbeatMs;
     reply.loss_timeout_ms = kDefaultLossTimeoutMs;
     return reply;

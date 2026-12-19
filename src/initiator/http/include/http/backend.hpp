@@ -65,7 +65,6 @@ struct HeartbeatRequest {
 
     std::optional<std::string> last_error;
     bool last_error_present = false;
-    std::vector<CommandResult> command_results;
 };
 
 struct LeaveRequest {
@@ -74,18 +73,9 @@ struct LeaveRequest {
 };
 
 struct DesiredAction {
-    std::string action = "noop";
-    types::DeploymentId deployment_id = 0;
-    std::uint64_t command_id = 0;
-    std::optional<types::Bytes> mem_limit_bytes;
-    std::optional<std::uint32_t> rpc_mem_mib;
-    std::optional<std::uint32_t> threads;
-    std::optional<std::uint64_t> deadline_ms;
-
-    DesiredAction() = default;
-    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
-    DesiredAction(std::string action_value, types::DeploymentId deployment, std::uint64_t command = 0)
-        : action(std::move(action_value)), deployment_id(deployment), command_id(command) {}
+    types::Action action = types::Action::Noop;
+    types::DeploymentId deployment_id = types::kNoDeployment;
+    std::optional<RpcLaunchParameters> rpc;
 };
 
 struct JoinReply {
@@ -94,14 +84,13 @@ struct JoinReply {
     std::string token{std::string{kStubToken}};
     std::uint32_t heartbeat_ms = kDefaultHeartbeatMs;
     std::uint32_t loss_timeout_ms = kDefaultLossTimeoutMs;
-    DesiredAction desired;
+    DesiredAction desired{.action = types::Action::Measure};
 };
 
 struct HeartbeatReply {
     std::uint64_t server_ts_mono_ns = 0;
     std::string node_state{"idle"};
     DesiredAction desired;
-    std::vector<std::uint64_t> confirmed_command_ids;
     std::uint32_t next_heartbeat_ms = kDefaultHeartbeatMs;
     std::uint32_t loss_timeout_ms = kDefaultLossTimeoutMs;
 };

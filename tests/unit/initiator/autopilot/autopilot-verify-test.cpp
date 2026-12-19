@@ -14,8 +14,8 @@
 namespace swarm::initiator::autopilot {
 namespace {
 
-// Verification contract (§4.6): the recorded placement is bound to the
-// deployment id, and a divergence above the threshold cancels the deployment.
+// Verification contract (§5): the recorded placement is bound to the
+// deployment id, and any divergence from the planned range cancels deployment.
 class AutopilotVerifyTest : public ::testing::Test {
    protected:
     void SetUp() override {
@@ -60,16 +60,16 @@ TEST_F(AutopilotVerifyTest, MatchingPlacementIsAccepted) {
     }
 }
 
-TEST_F(AutopilotVerifyTest, DivergenceAboveThresholdIsRejected) {
+TEST_F(AutopilotVerifyTest, DivergenceIsRejected) {
     const auto& node_id = neighbours_.front();
     ASSERT_TRUE(registry_.mark_verified(node_id, kDeployment, LayerRange{0U, 12U}));
     EXPECT_TRUE(registry_.placement_mismatch(node_id));
 }
 
-TEST_F(AutopilotVerifyTest, DivergenceOfOneLayerIsTolerated) {
+TEST_F(AutopilotVerifyTest, DivergenceOfOneLayerIsRejected) {
     const auto& node_id = neighbours_.front();
     ASSERT_TRUE(registry_.mark_verified(node_id, kDeployment, LayerRange{0U, 14U}));
-    EXPECT_FALSE(registry_.placement_mismatch(node_id));
+    EXPECT_TRUE(registry_.placement_mismatch(node_id));
 }
 
 TEST(PlacementProbeResultTest, RejectsResultFromAnotherDeployment) {

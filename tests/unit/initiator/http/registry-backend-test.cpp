@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <chrono>
 #include <optional>
 #include <string>
 
@@ -187,6 +188,35 @@ TEST(RegistryAgentBackend, StoresDeploymentTelemetryAndRejectsOlderDeployment) {
     EXPECT_FALSE(nodes.front().observed.memory_limit_bytes.has_value());
     EXPECT_FALSE(nodes.front().observed.memory_peak_bytes.has_value());
     EXPECT_EQ(nodes.front().observed.memory_deployment_id, 8U);
+}
+
+
+
+TEST(RegistryAgentBackend, PublishesRpcLaunchParametersFromDesiredState) {
+    NodeRegistry registry;
+    RegistryAgentBackend backend{registry};
+    const auto join = backend.join(make_join_request());
+    const auto internal_node_id = registry.snapshot().front().node_id;
+
+    DesiredState desired;
+    desired.deployment_id = 7;
+    desired.action = types::Action::RpcRunning;
+    desired.rpc = RpcLaunchParameters{
+        .mem_limit_bytes = 8589934592ULL,
+        .rpc_mem_mib = 4659,
+        .threads = 8,
+        .deadline = std::chrono::milliseconds{180000},
+    };
+    ASSERT_TRUE(registry.set_desired(internal_node_id, desired));
+
+    const auto reply = backend.heartbeat(make_heartbeat(join, 1));
+    ASSERT_TRUE(reply.has_value());
+    EXPECT_EQ(reply->desired.action, "rpc_running");
+    EXPECT_EQ(reply->desired.deployment_id, 7U);
+    EXPECT_EQ(reply->desired.mem_limit_bytes, 8589934592ULL);
+    EXPECT_EQ(reply->desired.rpc_mem_mib, 4659U);
+    EXPECT_EQ(reply->desired.threads, 8U);
+    EXPECT_EQ(reply->desired.deadline_ms, 180000U);
 }
 
 TEST(RegistryStateProvider, BuildsSnapshotFromRegistryAndAddress) {

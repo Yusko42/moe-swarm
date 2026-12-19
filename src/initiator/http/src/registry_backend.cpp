@@ -29,6 +29,20 @@ namespace {
 
 [[nodiscard]] std::string node_state_name(NodeState state) { return std::string{types::to_string(state)}; }
 
+[[nodiscard]] DesiredAction make_desired_action(const DesiredState& desired, std::string action = {}) {
+    if (action.empty()) {
+        action = std::string{types::to_string(desired.action)};
+    }
+    DesiredAction result{std::move(action), desired.deployment_id, desired.command_id};
+    if (desired.action == types::Action::RpcRunning && desired.rpc.has_value()) {
+        result.mem_limit_bytes = desired.rpc->mem_limit_bytes;
+        result.rpc_mem_mib = desired.rpc->rpc_mem_mib;
+        result.threads = desired.rpc->threads;
+        result.deadline_ms = static_cast<std::uint64_t>(desired.rpc->deadline.count());
+    }
+    return result;
+}
+
 }  // namespace
 }  // namespace swarm::initiator::http
 
@@ -77,8 +91,7 @@ JoinReply RegistryAgentBackend::join(const JoinRequest& request) {
     reply.token = std::string{kStubToken};
     reply.heartbeat_ms = kDefaultHeartbeatMs;
     reply.loss_timeout_ms = kDefaultLossTimeoutMs;
-    reply.desired = DesiredAction{std::string{types::to_string(record.desired.action)}, record.desired.deployment_id,
-                                  record.desired.command_id};
+    reply.desired = make_desired_action(record.desired);
     return reply;
 }
 
@@ -202,7 +215,7 @@ std::optional<HeartbeatReply> RegistryAgentBackend::heartbeat(const HeartbeatReq
     reply.node_state = std::string{types::to_string(updated->state)};
 
     if (updated->desired.action == types::Action::Disband) {
-        reply.desired = DesiredAction{"disband", updated->desired.deployment_id, updated->desired.command_id};
+        reply.desired = make_desired_action(updated->desired);
         if (result == ObserveResult::Stale) {
             return reply;
         }
@@ -228,9 +241,7 @@ std::optional<HeartbeatReply> RegistryAgentBackend::heartbeat(const HeartbeatReq
             }
         }
 
-        reply.desired =
-            DesiredAction{leaving ? "leave_allowed" : std::string{types::to_string(updated->desired.action)},
-                          updated->desired.deployment_id, updated->desired.command_id};
+        reply.desired = make_desired_action(updated->desired, leaving ? "leave_allowed" : std::string{});
     }
 
     if (result != ObserveResult::Stale) {

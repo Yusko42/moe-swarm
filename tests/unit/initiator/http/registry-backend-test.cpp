@@ -456,6 +456,73 @@ TEST(RegistryAgentBackend, DoesNotCarryRpcReadinessAcrossDeployments) {
     EXPECT_EQ(node->observed.rpc_port, 50053U);
 }
 
+TEST(RegistryAgentBackend, DoesNotAcceptRpcReadinessWithoutDeploymentId) {
+    NodeRegistry registry;
+    RegistryAgentBackend backend{registry};
+    const auto join = backend.join(make_join_request());
+
+    ASSERT_TRUE(backend.heartbeat(make_heartbeat(join, 1)));
+
+    const auto node_id = registry.snapshot().front().node_id;
+
+    DesiredState next_deployment;
+    next_deployment.deployment_id = 8;
+    next_deployment.action = types::AgentCommand::Prepare;
+    next_deployment.layers = LayerRange{0, 4};
+    ASSERT_TRUE(registry.set_desired(node_id, next_deployment));
+
+    // The new deployment is observed, but RPC readiness is not confirmed yet.
+    auto starting = make_heartbeat(join, 2);
+    starting.deployment_id = 8;
+    starting.rpc_state.reset();
+    starting.rpc_port.reset();
+    starting.memory_used_bytes.reset();
+    starting.memory_limit_bytes.reset();
+    starting.memory_peak_bytes.reset();
+
+    ASSERT_TRUE(backend.heartbeat(starting));
+
+    auto node = registry.find(node_id);
+    ASSERT_TRUE(node.has_value());
+    EXPECT_EQ(node->observed.deployment_id, 8U);
+    EXPECT_EQ(node->observed.rpc_state, RpcState::Absent);
+    EXPECT_EQ(node->observed.rpc_port, 0U);
+
+    // An unscoped heartbeat must not confirm RPC readiness for deployment 8.
+    auto unscoped = make_heartbeat(join, 3);
+    unscoped.deployment_id.reset();
+    unscoped.rpc_state = RpcState::Running;
+    unscoped.rpc_port = 50053;
+    unscoped.memory_used_bytes.reset();
+    unscoped.memory_limit_bytes.reset();
+    unscoped.memory_peak_bytes.reset();
+
+    ASSERT_TRUE(backend.heartbeat(unscoped));
+
+    node = registry.find(node_id);
+    ASSERT_TRUE(node.has_value());
+    EXPECT_EQ(node->observed.deployment_id, 8U);
+    EXPECT_EQ(node->observed.rpc_state, RpcState::Absent);
+    EXPECT_EQ(node->observed.rpc_port, 0U);
+
+    // Readiness is accepted only when explicitly reported for deployment 8.
+    auto ready = make_heartbeat(join, 4);
+    ready.deployment_id = 8;
+    ready.rpc_state = RpcState::Running;
+    ready.rpc_port = 50053;
+    ready.memory_used_bytes.reset();
+    ready.memory_limit_bytes.reset();
+    ready.memory_peak_bytes.reset();
+
+    ASSERT_TRUE(backend.heartbeat(ready));
+
+    node = registry.find(node_id);
+    ASSERT_TRUE(node.has_value());
+    EXPECT_EQ(node->observed.deployment_id, 8U);
+    EXPECT_EQ(node->observed.rpc_state, RpcState::Running);
+    EXPECT_EQ(node->observed.rpc_port, 50053U);
+}
+
 TEST(RegistryAgentBackend, RejectsMemoryMetricsWithoutDeploymentId) {
     NodeRegistry registry;
     RegistryAgentBackend backend{registry};

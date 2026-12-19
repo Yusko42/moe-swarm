@@ -133,7 +133,9 @@ std::optional<HeartbeatReply> RegistryAgentBackend::heartbeat(const HeartbeatReq
         observed.memory_peak_bytes.reset();
     }
 
-    if (!request.deployment_id.has_value() || deployment_is_current) {
+    // RPC state and endpoint belong to a specific deployment.
+    // Heartbeats without deployment_id must not change RPC readiness.
+    if (deployment_is_current) {
         if (request.rpc_state.has_value()) {
             observed.rpc_state = *request.rpc_state;
         }

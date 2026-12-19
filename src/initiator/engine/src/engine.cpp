@@ -183,7 +183,7 @@ struct GenerationContext {
 
 [[nodiscard]] boost::asio::awaitable<tl::expected<PreparedPrompt, EngineError>> prepare_prompt(
     net::HttpClient& client, const net::Endpoint& endpoint, const nlohmann::json& input_json,
-    boost::asio::cancellation_slot cancel_slot) {
+    boost::asio::cancellation_slot cancel_slot, const std::atomic<bool>* cancelled = nullptr) {
     // If input_json is an object with a "messages" field, extract it. Otherwise, assume it is the array itself.
     nlohmann::json messages_to_send;
     if (input_json.is_object() && input_json.contains("messages")) {
@@ -191,10 +191,8 @@ struct GenerationContext {
     } else {
         messages_to_send = input_json;
     }
-
     net::RequestOptions opts;
     opts.cancel = cancel_slot;
-
     const auto tmpl_req = make_json_post("/apply-template", {{"messages", messages_to_send}});
     const auto tmpl_resp = co_await client.request(endpoint, tmpl_req, opts);
     if (tmpl_resp.status != 200) {
@@ -208,7 +206,12 @@ struct GenerationContext {
     if (!prompt_opt) {
         co_return tl::unexpected{prompt_opt.error()};
     }
-
+    // cancellation_signal is not retroactive: if cancel() arrived after the
+    // template request completed but before we assigned the slot to tokenize,
+    // the tokenize request would still fire. Check the flag explicitly.
+    if (cancelled != nullptr && cancelled->load()) {
+        co_return tl::unexpected{EngineError::Cancelled};
+    }
     const auto tok_req = make_json_post("/tokenize", {{"content", *prompt_opt}, {"add_special", false}});
     const auto tok_resp = co_await client.request(endpoint, tok_req, opts);
     if (tok_resp.status != 200) {
@@ -222,7 +225,11 @@ struct GenerationContext {
     if (!tokens_opt) {
         co_return tl::unexpected{tokens_opt.error()};
     }
-
+    // Same short-circuit before returning to the caller — the caller also
+    // checks cancelled, but doing it here avoids one extra round-trip.
+    if (cancelled != nullptr && cancelled->load()) {
+        co_return tl::unexpected{EngineError::Cancelled};
+    }
     co_return PreparedPrompt{.prompt = *prompt_opt, .input_tokens = *tokens_opt};
 }
 
@@ -334,6 +341,7 @@ struct Engine::Impl {
         : loop(event_loop), http_client(event_loop.ioc(), make_engine_client_config()), executable(std::move(exe)) {}
 
     EventLoop& loop;
+    net::ClientConfig http_client_config;
     net::HttpClient http_client;
     std::filesystem::path executable;
     boost::asio::cancellation_signal monitor_cancel;
@@ -493,7 +501,8 @@ tl::expected<void, EngineError> Engine::start(const LaunchConfig& config) {
     return {};
 }
 
-boost::asio::awaitable<tl::expected<void, EngineError>> Engine::wait_ready(milliseconds timeout) {
+boost::asio::awaitable<tl::expected<void, EngineError>>
+Engine::wait_ready(milliseconds timeout) {
     const auto deadline = std::chrono::steady_clock::now() + timeout;
 
     while (true) {
@@ -504,34 +513,45 @@ boost::asio::awaitable<tl::expected<void, EngineError>> Engine::wait_ready(milli
         }
 
         if (impl_->state.load() == types::RpcState::Failed) {
-            co_return tl::unexpected{impl_->last_error.value_or(EngineError::ProcessCrashed)};
+            co_return tl::unexpected{
+                impl_->last_error.value_or(EngineError::ProcessCrashed)
+            };
         }
 
-        const auto remaining = std::chrono::duration_cast<milliseconds>(deadline - now);
+        const auto remaining =
+            std::chrono::duration_cast<milliseconds>(deadline - now);
 
         if (remaining <= milliseconds{0}) {
             break;
         }
 
-        net::Request request;
-        request.method = net::HttpMethod::Get;
-        request.path = "/health";
+        net::Request req;
+        req.method = net::HttpMethod::Get;
+        req.path = "/health";
 
-        // Каждый HTTP-запрос ограничен остатком общего deadline.
-        net::RequestOptions options;
-        options.response_timeout = remaining;
+        net::RequestOptions opts;
+        opts.connect_timeout =
+            std::min(remaining, milliseconds{1000});
+        opts.response_timeout =
+            std::min(remaining, milliseconds{2000});
 
         try {
-            const auto response = co_await impl_->http_client.request(impl_->endpoint(), request, options);
+            const auto resp =
+                co_await impl_->http_client.request(
+                    impl_->endpoint(), req, opts
+                );
 
-            if (response.status == 200) {
+            if (resp.status == 200) {
                 impl_->state.store(types::RpcState::Running);
-
                 co_return tl::expected<void, EngineError>{};
             }
+
+            // 503 — still loading; continue polling.
         } catch (const std::system_error&) {
             if (impl_->state.load() == types::RpcState::Failed) {
-                co_return tl::unexpected{impl_->last_error.value_or(EngineError::ProcessCrashed)};
+                co_return tl::unexpected{
+                    impl_->last_error.value_or(EngineError::ProcessCrashed)
+                };
             }
 
             // Ошибка подключения или таймаут отдельного запроса
@@ -545,21 +565,27 @@ boost::asio::awaitable<tl::expected<void, EngineError>> Engine::wait_ready(milli
             break;
         }
 
-        const auto next_remaining = std::chrono::duration_cast<milliseconds>(deadline - after_request);
+        const auto next_remaining =
+            std::chrono::duration_cast<milliseconds>(
+                deadline - after_request
+            );
 
         if (next_remaining <= milliseconds{0}) {
             break;
         }
 
         boost::asio::steady_timer timer{impl_->loop.ioc()};
+        timer.expires_after(
+            std::min(kHealthPollInterval, next_remaining)
+        );
 
-        timer.expires_after(std::min(kHealthPollInterval, next_remaining));
+        boost::system::error_code ec;
 
-        boost::system::error_code error;
+        co_await timer.async_wait(
+            boost::asio::redirect_error(boost::asio::use_awaitable, ec)
+        );
 
-        co_await timer.async_wait(boost::asio::redirect_error(boost::asio::use_awaitable, error));
-
-        if (error) {
+        if (ec) {
             break;
         }
     }
@@ -731,6 +757,11 @@ std::unique_ptr<dispatcher::GenerationHandle> Engine::start_generation(const dis
     if (impl_->state.load() != types::RpcState::Running) {
         return nullptr;
     }
+    // Contract: dispatcher always passes a non-null payload. Guard against
+    // misuse - dereferencing a null shared_ptr would be UB.
+    if (!request.payload) {
+        return nullptr;
+    }
 
     auto state = std::make_shared<GenerationState>();
     auto impl = impl_;
@@ -750,8 +781,8 @@ std::unique_ptr<dispatcher::GenerationHandle> Engine::start_generation(const dis
             };
 
             try {
-                const auto prepared =
-                    co_await prepare_prompt(impl->http_client, endpoint, *messages, state->signal.slot());
+                const auto prepared = co_await prepare_prompt(impl->http_client, endpoint, *messages,
+                                                              state->signal.slot(), &state->cancelled);
                 if (state->cancelled.load()) {
                     ctx.emit_done_stopped();
                     co_return;

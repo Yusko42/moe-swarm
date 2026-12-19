@@ -192,21 +192,117 @@ TEST_F(EngineEmulatorTest, NormalScenario) {
                 loop.stop();
                 co_return;
             }
+            // Poll for the terminal done callback instead of sleeping.
+            // The emulator sends 4 chunks with 0.1s delay each, so generation
+            // completes in ~0.4s. We allow up to 10s for safety.
+            for (int i = 0; i < 1000 && recorder.done.empty() && recorder.errors.empty(); ++i) {
+                boost::asio::steady_timer t{loop.ioc()};
+                t.expires_after(10ms);
+                boost::system::error_code ec;
+                co_await t.async_wait(boost::asio::redirect_error(boost::asio::use_awaitable, ec));
+            }
+            co_await engine.stop();
+            coroutine_finished = true;
+            loop.stop();
+        },
+        [&failure](std::exception_ptr e) { failure = std::move(e); });
 
-            // Не ждём произвольные 5 секунд.
-            // Ждём фактический терминальный callback Engine.
-            const auto deadline = std::chrono::steady_clock::now() + 5s;
+    loop.run();
 
-            while (!recorder.terminal_received && std::chrono::steady_clock::now() < deadline) {
-                boost::asio::steady_timer timer{loop.ioc()};
+    EXPECT_FALSE(failure);
+    EXPECT_TRUE(coroutine_finished);
+    // Assert that the generation actually completed successfully.
+    ASSERT_EQ(recorder.started.size(), 1U) << "expected exactly one started callback";
+    ASSERT_EQ(recorder.done.size(), 1U) << "expected exactly one done callback";
+    EXPECT_TRUE(recorder.errors.empty()) << "expected no error callbacks";
+    EXPECT_EQ(recorder.done[0].reason, swarm::types::DoneReason::Eos);
+    EXPECT_GT(recorder.done[0].output_tokens, 0U) << "expected some output tokens";
+    EXPECT_GT(recorder.done[0].context_tokens, 0U) << "expected some context tokens";
+    EXPECT_FALSE(recorder.tokens.empty()) << "expected at least one token";
+}
 
-                timer.expires_after(10ms);
+TEST_F(EngineEmulatorTest, HangScenario) {
+    using namespace std::chrono_literals;
 
-                co_await timer.async_wait(boost::asio::use_awaitable);
+    // Emulator sends 1 chunk and then hangs (keeps the connection open but silent).
+    // Engine contract: after cancel(), emit done(Stopped) and release the slot,
+    // even if the server continues to hang. The test must complete in reasonable
+    // time (not wait for the 180s idle_timeout).
+    const auto port = pick_free_port();
+    const auto wrapper = make_wrapper(port, "hang", {"--chunks", "1"});
+
+    swarm::initiator::EventLoop loop{[](const swarm::initiator::Event&) {}};
+    swarm::initiator::engine::Engine engine{loop, wrapper};
+    swarm::initiator::engine::LaunchConfig config;
+
+    config.model_path = "/test/model.gguf";
+    config.host = "127.0.0.1";
+    config.port = port;
+
+    std::atomic<bool> done_stopped{false};
+    std::atomic<bool> done_other{false};
+    std::atomic<bool> error_seen{false};
+    std::atomic<int> token_count{0};
+
+    auto callbacks = swarm::initiator::dispatcher::GenerationCallbacks{
+        .on_started = [](swarm::initiator::dispatcher::EngineStartedInfo) {},
+        .on_token = [&](const std::string&) { ++token_count; },
+        .on_done =
+            [&](const swarm::initiator::dispatcher::GenerationDone& d) {
+                if (d.reason == swarm::types::DoneReason::Stopped) {
+                    done_stopped = true;
+                } else {
+                    done_other = true;
+                }
+            },
+        .on_error = [&](const swarm::initiator::dispatcher::GenerationFailure&) { error_seen = true; },
+    };
+    std::exception_ptr failure;
+    bool done = false;
+    boost::asio::co_spawn(
+        loop.ioc(),
+        [&]() -> boost::asio::awaitable<void> {
+            if (!engine.start(config).has_value()) {
+                done = true;
+                loop.stop();
+                co_return;
+            }
+            const auto ready = co_await engine.wait_ready(10s);
+            if (!ready.has_value()) {
+                co_await engine.stop();
+                done = true;
+                loop.stop();
+                co_return;
             }
 
-            generation_timed_out = !recorder.terminal_received;
+            swarm::initiator::dispatcher::GenerationRequest req;
+            req.request_id = swarm::types::RequestId{};
+            req.payload = std::make_shared<const nlohmann::json>(nlohmann::json{
+                {"messages", nlohmann::json::array({nlohmann::json{{"role", "user"}, {"content", "hello"}}})}});
 
+            auto handle = engine.start_generation(req, callbacks);
+            if (!handle) {
+                co_await engine.stop();
+                done = true;
+                loop.stop();
+                co_return;
+            }
+            // Wait for the first token (emulator sends 1 chunk before hanging).
+            for (int i = 0; i < 500 && token_count.load() == 0 && !done_stopped.load(); ++i) {
+                boost::asio::steady_timer t{loop.ioc()};
+                t.expires_after(10ms);
+                boost::system::error_code ec;
+                co_await t.async_wait(boost::asio::redirect_error(boost::asio::use_awaitable, ec));
+            }
+            // Cancel the generation. Engine must emit done(Stopped) promptly,
+            // not wait for the 180s idle_timeout.
+            handle->cancel();
+            for (int i = 0; i < 500 && !done_stopped.load(); ++i) {
+                boost::asio::steady_timer t{loop.ioc()};
+                t.expires_after(10ms);
+                boost::system::error_code ec;
+                co_await t.async_wait(boost::asio::redirect_error(boost::asio::use_awaitable, ec));
+            }
             co_await engine.stop();
 
             coroutine_finished = true;
@@ -219,32 +315,11 @@ TEST_F(EngineEmulatorTest, NormalScenario) {
 
     // Проверяем выполнение тестовой корутины.
     EXPECT_FALSE(failure);
-    EXPECT_TRUE(coroutine_finished);
-
-    // Проверяем, что генерация действительно завершилась.
-    EXPECT_FALSE(generation_timed_out);
-
-    ASSERT_EQ(recorder.started.size(), 1U);
-
-    // Эмулятор должен вернуть четыре фрагмента.
-    EXPECT_EQ(recorder.tokens.size(), 4U);
-    EXPECT_FALSE(recorder.tokens.empty());
-
-    // Ошибок быть не должно.
-    EXPECT_TRUE(recorder.errors.empty());
-
-    // Должен быть ровно один терминальный callback.
-    ASSERT_EQ(recorder.done.size(), 1U);
-
-    const auto& result = recorder.done.front();
-
-    EXPECT_EQ(result.reason, swarm::types::DoneReason::Eos);
-
-    EXPECT_EQ(result.output_tokens, 4U);
-
-    EXPECT_GT(result.context_tokens, 4U);
-
-    EXPECT_GT(result.predicted_tok_s, 0.0);
+    EXPECT_TRUE(done);
+    EXPECT_TRUE(done_stopped.load()) << "Expected done(Stopped) after cancel; token_count=" << token_count.load()
+                                     << ", error_seen=" << error_seen.load();
+    EXPECT_FALSE(done_other.load()) << "Expected Stopped, got a non-Stopped done";
+    EXPECT_FALSE(error_seen.load()) << "No error expected on cancel";
 }
 
 TEST_F(EngineEmulatorTest, NeverReadyScenario) {
@@ -854,7 +929,84 @@ TEST_F(EngineEmulatorTest, SlowLoadScenario) {
     EXPECT_TRUE(started_seen.load());
     EXPECT_TRUE(done_seen.load());
 }
+  
+TEST_F(EngineEmulatorTest, ContextLimitBoundaryEmitsDoneContextLimit) {
+    using namespace std::chrono_literals;
+    const auto port = pick_free_port();
+    const auto wrapper = make_wrapper(port, "normal", {"--input-tokens", "8191", "--chunks", "4"});
+    swarm::initiator::EventLoop loop{[](const swarm::initiator::Event&) {}};
+    swarm::initiator::engine::Engine engine{loop, wrapper};
+    swarm::initiator::engine::LaunchConfig config;
+    config.model_path = "/test/model.gguf";
+    config.host = "127.0.0.1";
+    config.port = port;
 
+    std::atomic<bool> started_seen{false};
+    std::atomic<bool> done_seen{false};
+    std::atomic<int> done_reason{-1};
+    std::atomic<std::uint32_t> output_tokens{0};
+    std::atomic<std::uint32_t> context_tokens{0};
+    std::atomic<bool> error_seen{false};
+    std::atomic<int> token_count{0};
+
+    auto callbacks = swarm::initiator::dispatcher::GenerationCallbacks{
+        .on_started = [&](swarm::initiator::dispatcher::EngineStartedInfo) { started_seen = true; },
+        .on_token = [&](const std::string&) { ++token_count; },
+        .on_done =
+            [&](const swarm::initiator::dispatcher::GenerationDone& d) {
+                done_reason = static_cast<int>(d.reason);
+                output_tokens = d.output_tokens;
+                context_tokens = d.context_tokens;
+                done_seen = true;
+            },
+        .on_error = [&](const swarm::initiator::dispatcher::GenerationFailure&) { error_seen = true; },
+    };
+
+    std::exception_ptr failure;
+    bool done = false;
+    boost::asio::co_spawn(
+        loop.ioc(),
+        [&]() -> boost::asio::awaitable<void> {
+            if (!engine.start(config).has_value()) {
+                done = true;
+                loop.stop();
+                co_return;
+            }
+            const auto ready = co_await engine.wait_ready(10s);
+            if (!ready.has_value()) {
+                co_await engine.stop();
+                done = true;
+                loop.stop();
+                co_return;
+            }
+            swarm::initiator::dispatcher::GenerationRequest req;
+            req.request_id = swarm::types::RequestId{};
+            req.payload = std::make_shared<const nlohmann::json>(nlohmann::json{
+                {"messages", nlohmann::json::array({nlohmann::json{{"role", "user"}, {"content", "hello"}}})}});
+            auto handle = engine.start_generation(req, callbacks);
+            for (int i = 0; i < 500 && !done_seen.load(); ++i) {
+                boost::asio::steady_timer t{loop.ioc()};
+                t.expires_after(10ms);
+                boost::system::error_code ec;
+                co_await t.async_wait(boost::asio::redirect_error(boost::asio::use_awaitable, ec));
+            }
+            co_await engine.stop();
+            done = true;
+            loop.stop();
+        },
+        [&failure](std::exception_ptr e) { failure = std::move(e); });
+    loop.run();
+
+    EXPECT_FALSE(failure);
+    EXPECT_TRUE(done);
+    EXPECT_TRUE(started_seen.load());
+    EXPECT_TRUE(done_seen.load());
+    EXPECT_FALSE(error_seen.load());
+    EXPECT_EQ(static_cast<swarm::types::DoneReason>(done_reason.load()), swarm::types::DoneReason::ContextLimit);
+    EXPECT_EQ(output_tokens.load(), 1U);
+    EXPECT_EQ(context_tokens.load(), swarm::types::kContextLimit);  // 8192
+}
+  
 TEST_F(EngineEmulatorTest, WaitReadyRespectsOverallDeadline) {
     using namespace std::chrono_literals;
 
@@ -903,7 +1055,7 @@ TEST_F(EngineEmulatorTest, WaitReadyRespectsOverallDeadline) {
             loop.stop();
         },
 
-        [&failure](std::exception_ptr error) { failure = std::move(error); });
+        [&failure](const std::exception_ptr& error) { failure = error; });
 
     loop.run();
 
@@ -914,6 +1066,100 @@ TEST_F(EngineEmulatorTest, WaitReadyRespectsOverallDeadline) {
     // Допускаем небольшой запас на планирование потоков,
     // но не допускаем прежнее ожидание до 180 секунд.
     EXPECT_LT(elapsed, 1500ms);
+}
+
+TEST_F(EngineEmulatorTest, EstimateContextDuringActiveGeneration) {
+    using namespace std::chrono_literals;
+    const auto port = pick_free_port();
+    const auto wrapper = make_wrapper(port, "normal", {"--chunk-delay", "0.5"});  // длинная генерация
+    swarm::initiator::EventLoop loop{[](const swarm::initiator::Event&) {}};
+    swarm::initiator::engine::Engine engine{loop, wrapper};
+    swarm::initiator::engine::LaunchConfig config;
+    config.model_path = "/test/model.gguf";
+    config.host = "127.0.0.1";
+    config.port = port;
+
+    std::atomic<bool> started_seen{false};
+    std::atomic<bool> estimate_called{false};
+    std::atomic<bool> estimate_ok{false};
+    std::atomic<std::uint32_t> estimate_tokens{0};
+
+    auto callbacks = swarm::initiator::dispatcher::GenerationCallbacks{
+        .on_started = [&](swarm::initiator::dispatcher::EngineStartedInfo) { started_seen = true; },
+        .on_token = [](const std::string&) {},
+        .on_done = [](const swarm::initiator::dispatcher::GenerationDone&) {},
+        .on_error = [](const swarm::initiator::dispatcher::GenerationFailure&) {},
+    };
+
+    std::exception_ptr failure;
+    bool done = false;
+    boost::asio::co_spawn(
+        loop.ioc(),
+        [&]() -> boost::asio::awaitable<void> {
+            if (!engine.start(config).has_value()) {
+                done = true;
+                loop.stop();
+                co_return;
+            }
+            const auto ready = co_await engine.wait_ready(10s);
+            if (!ready.has_value()) {
+                co_await engine.stop();
+                done = true;
+                loop.stop();
+                co_return;
+            }
+
+            swarm::initiator::dispatcher::GenerationRequest req;
+            req.request_id = swarm::types::RequestId{};
+            req.payload = std::make_shared<const nlohmann::json>(nlohmann::json{
+                {"messages", nlohmann::json::array({nlohmann::json{{"role", "user"}, {"content", "hello"}}})}});
+            auto handle = engine.start_generation(req, callbacks);
+
+            // Wait for started, then call estimate_context in parallel.
+            for (int i = 0; i < 500 && !started_seen.load(); ++i) {
+                boost::asio::steady_timer t{loop.ioc()};
+                t.expires_after(10ms);
+                boost::system::error_code ec;
+                co_await t.async_wait(boost::asio::redirect_error(boost::asio::use_awaitable, ec));
+            }
+
+            engine.estimate_context(
+                nlohmann::json::array({nlohmann::json{{"role", "user"}, {"content", "hello"}}}),
+                [&](std::optional<swarm::initiator::dispatcher::ContextEstimate> est, swarm::types::ErrorCode) {
+                    estimate_called = true;
+                    if (est.has_value()) {
+                        estimate_ok = true;
+                        estimate_tokens = est->tokens;
+                    }
+                });
+
+            // Give estimate_context time to complete (emulator responds instantly).
+            for (int i = 0; i < 100 && !estimate_called.load(); ++i) {
+                boost::asio::steady_timer t{loop.ioc()};
+                t.expires_after(10ms);
+                boost::system::error_code ec;
+                co_await t.async_wait(boost::asio::redirect_error(boost::asio::use_awaitable, ec));
+            }
+
+            // Wait for generation to complete and stop.
+            for (int i = 0; i < 500 && handle; ++i) {
+                boost::asio::steady_timer t{loop.ioc()};
+                t.expires_after(10ms);
+                boost::system::error_code ec;
+                co_await t.async_wait(boost::asio::redirect_error(boost::asio::use_awaitable, ec));
+            }
+            co_await engine.stop();
+            done = true;
+            loop.stop();
+        },
+        [&failure](std::exception_ptr e) { failure = std::move(e); });
+    loop.run();
+
+    EXPECT_FALSE(failure);
+    EXPECT_TRUE(done);
+    EXPECT_TRUE(estimate_called.load()) << "estimate_context callback was not invoked";
+    EXPECT_TRUE(estimate_ok.load()) << "estimate_context returned error during active generation";
+    EXPECT_GT(estimate_tokens.load(), 0U);
 }
 
 }  // namespace

@@ -68,6 +68,36 @@ TEST(PlannerBridgeTest, InitiatorAndEligibleNeighboursArePassed) {
     EXPECT_EQ(input.nodes.rpc.front().rtt_us, 400U);
 }
 
+TEST(PlannerBridgeTest, UsesMeasuredCpuAndCapsMemoryByAvailableBytes) {
+    auto node = make_record("n2", NodeRole::Neighbor, types::NodeState::Idle, 8ULL * types::kGib);
+    node.observed.measurements.available_bytes = 3 * types::kGib;
+    node.observed.measurements.cpu_score = 1.75;
+    node.observed.measurements.mem_bw_Bps = 31000000000ULL;
+    const auto input = build_planner_input({node});
+    ASSERT_EQ(input.nodes.rpc.size(), 1U);
+    EXPECT_EQ(input.nodes.rpc.front().memory_limit_bytes, 3 * types::kGib);
+    EXPECT_DOUBLE_EQ(input.nodes.rpc.front().cpu_score, 1.75);
+    EXPECT_EQ(input.nodes.rpc.front().mem_bw_Bps, 31000000000ULL);
+    EXPECT_EQ(input.nodes.rpc.front().bandwidth_Bps, 110000000ULL);
+}
+
+TEST(PlannerBridgeTest, FreshMemoryBandwidthChangesPredictionWithSameRegistration) {
+    const auto local = make_record("local", NodeRole::Initiator, types::NodeState::Idle, 8 * types::kGib);
+    auto remote = make_record("remote", NodeRole::Neighbor, types::NodeState::Idle, 8 * types::kGib);
+    ModelProfile model;
+    model.layers.resize(4, LayerMemory{100000000, 0});
+    planner::Settings settings;
+    settings.prediction = planner::PredictionProfile{{100000000, 100000000, 100000000, 100000000}, 4096};
+    const auto before = planner::plan(model, build_planner_input({local, remote}).nodes, settings);
+    ASSERT_TRUE(before);
+    ASSERT_GT(before->predicted_tok_s, 0);
+    ASSERT_FALSE(before->rpc.empty());
+    remote.observed.measurements.mem_bw_Bps = 40000000000ULL;
+    const auto after = planner::plan(model, build_planner_input({local, remote}).nodes, settings);
+    ASSERT_TRUE(after);
+    EXPECT_GT(after->predicted_tok_s, before->predicted_tok_s);
+}
+
 TEST(PlannerBridgeTest, PlannedRangesCoverPrefixAndSuffix) {
     NodeIdMap ids;
     const auto a = ids.assign("n2");

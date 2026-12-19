@@ -22,7 +22,6 @@
 #include <string>
 #include <string_view>
 #include <system_error>
-#include <tuple>
 
 #include "types/types.hpp"
 
@@ -38,7 +37,7 @@ class NeighborConsole::Session final : public std::enable_shared_from_this<Sessi
         }
         // Определение доступно через публичный заголовок Boost.System.
         boost::system::error_code error;  // NOLINT(misc-include-cleaner)
-        std::ignore = input_.assign(descriptor, error);
+        static_cast<void>(input_.assign(descriptor, error));
         if (error) {
             ::close(descriptor);
             throw boost::system::system_error(error);
@@ -55,7 +54,7 @@ class NeighborConsole::Session final : public std::enable_shared_from_this<Sessi
     void stop() {
         stopped_ = true;
         boost::system::error_code ignored;
-        std::ignore = input_.close(ignored);
+        static_cast<void>(input_.close(ignored));
     }
 
    private:

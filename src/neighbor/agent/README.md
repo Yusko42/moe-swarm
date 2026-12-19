@@ -11,7 +11,7 @@ CMake и namespace: `swarm::agent`, заголовок `agent/agent.hpp`.
 Причина отказа регистрации из `error.code` сохраняется в `Observed.last_error`.
 
 Все методы вызываются в одном потоке `io_context`. До запуска потоков владелец применяет лимит общей cgroup через `process`.
-Данные регистрации передаются в `AgentConfig`; асинхронный CPU-замер — через callback `measure`.
+Данные регистрации передаются в `AgentConfig`. Для каждой новой пары `(deployment_id, measure)` callback выполняет свежий CPU-тест вне цикла событий и читает доступную память. До завершения замера `cpu_score = 0` означает отсутствие результата. После завершения heartbeat передаёт `measurements.cpu_score`, `measurements.mem_bw_Bps` и `memory.available_bytes`. Доступная память ограничена меньшим из двух значений — MemAvailable хоста и остатком memory.max − memory.current в cgroup. `bandwidth_Bps` относится к передаче весов. При смене развёртывания старый замер отменяется, его результат отбрасывается.
 До запуска агент сверяет SHA-256 файла RPC через `auth` с `registration.binary_sha256`.
 `cpu_backend_directory` и `cpu_backend_sha256` задают каталог и эталонные хэши CPU-библиотек сборки.
 Изменённые, отсутствующие и лишние `libggml-cpu-*.so` отклоняются до регистрации.

@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <string>
 
@@ -73,6 +74,73 @@ TEST(RegistryAgentBackend, JoinUsesExistingNodeRegistry) {
     const auto duplicate = backend.join(request);
     EXPECT_EQ(duplicate.node_id, reply.node_id);
     EXPECT_EQ(registry.snapshot().size(), 1U);
+}
+
+TEST(RegistryAgentBackend, MeasuringSurvivesHeartbeatsUntilCompleteOrFailed) {
+    NodeRegistry registry;
+    RegistryAgentBackend backend{registry};
+    const auto join = backend.join(make_join_request());
+    const auto id = registry.snapshot().front().node_id;
+    DesiredState desired;
+    desired.action = types::Action::Measure;
+    desired.deployment_id = 7;
+    ASSERT_TRUE(registry.set_desired(id, desired));
+    auto pulse = make_heartbeat(join, 1);
+    pulse.rpc_state = RpcState::Stopped;
+    pulse.memory_available_bytes = 1234;
+    for (int i = 0; i < 2; ++i) {
+        const auto reply = backend.heartbeat(pulse);
+        ASSERT_TRUE(reply);
+        EXPECT_EQ(reply->node_state, "measuring");
+        EXPECT_EQ(registry.find(id)->state, NodeState::Measuring);
+        ++pulse.seq;
+    }
+    pulse.mem_bw_Bps = 31000000000ULL;
+    ASSERT_TRUE(backend.heartbeat(pulse));
+    EXPECT_EQ(registry.find(id)->state, NodeState::Idle);
+    ++pulse.seq;
+    pulse.mem_bw_Bps.reset();
+    ASSERT_TRUE(backend.heartbeat(pulse));
+    EXPECT_EQ(registry.find(id)->observed.measurements.mem_bw_Bps, 31000000000ULL);
+    desired.deployment_id = 8;
+    ASSERT_TRUE(registry.set_desired(id, desired));
+    ++pulse.seq;
+    pulse.deployment_id = 8;
+    pulse.last_error_present = true;
+    pulse.last_error = "protocol_error";
+    ASSERT_TRUE(backend.heartbeat(pulse));
+    EXPECT_EQ(registry.find(id)->state, NodeState::Idle);
+    EXPECT_EQ(registry.find(id)->observed.measurements.mem_bw_Bps, 0U);
+}
+
+TEST(RegistryAgentBackend, SamplesAreSparseValidatedAndFencedByDeployment) {
+    NodeRegistry registry;
+    RegistryAgentBackend backend{registry};
+    const auto join = backend.join(make_join_request());
+    auto pulse = make_heartbeat(join, 1);
+    pulse.memory_available_bytes = 123456;
+    ASSERT_TRUE(backend.heartbeat(pulse));
+    pulse.seq++;
+    pulse.cpu_score.reset();
+    pulse.memory_available_bytes.reset();
+    pulse.bandwidth_bps = 0;
+    ASSERT_TRUE(backend.heartbeat(pulse));
+    auto sample = registry.snapshot().front().observed.measurements;
+    EXPECT_EQ(sample.available_bytes, 123456U);
+    EXPECT_EQ(sample.bandwidth_bps, 112000000U);
+    EXPECT_DOUBLE_EQ(sample.cpu_score, 1.0);
+    pulse.seq++;
+    pulse.cpu_score = std::numeric_limits<double>::quiet_NaN();
+    EXPECT_FALSE(backend.heartbeat(pulse));
+    EXPECT_EQ(registry.snapshot().front().observed.seq, 2U);
+    pulse.cpu_score.reset();
+    pulse.deployment_id = 8;
+    ASSERT_TRUE(backend.heartbeat(pulse));
+    ASSERT_TRUE(backend.heartbeat(make_heartbeat(join, 4)));
+    sample = registry.snapshot().front().observed.measurements;
+    EXPECT_EQ(sample.available_bytes, 0U);
+    EXPECT_EQ(sample.bandwidth_bps, 0U);
+    EXPECT_EQ(sample.cpu_score, 0);
 }
 
 TEST(RegistryAgentBackend, HeartbeatObservesAndDropsStaleSequence) {

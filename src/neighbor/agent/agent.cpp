@@ -171,6 +171,10 @@ class Agent::Session : public std::enable_shared_from_this<Session> {
             value.progress_pct = observed_.measurements.progress_pct;
         else if (value.progress_pct)
             external_progress_ = true;
+        // Passive transfer updates do not replace the completed CPU/memory sample.
+        value.mem_bw_Bps = observed_.measurements.mem_bw_Bps;
+        value.available_bytes = observed_.measurements.available_bytes;
+        if (observed_.measurements.cpu_score > 0) value.cpu_score = observed_.measurements.cpu_score;
         observed_.measurements = value;
         if (value.progress_pct && rpc_.active() && !rpc_.stopping()) apply_progress(*value.progress_pct);
     }
@@ -399,8 +403,7 @@ class Agent::Session : public std::enable_shared_from_this<Session> {
             }
         } else {
             attempted_.clear();
-            observed_.measurements.progress_pct.reset();
-            observed_.measurements.bandwidth_Bps = 0;
+            observed_.measurements = {};
         }
         // noop не отменяет выполняющийся замер и не останавливает RPC того же развёртывания.
         const bool noop = same_deployment && next.action == types::Action::Noop;
@@ -414,7 +417,14 @@ class Agent::Session : public std::enable_shared_from_this<Session> {
             desired_ = next;
         else
             attempted_.insert_or_assign(next.action, next);
-        if (!leave_requested_) observed_.node_state = reply.node_state;
+        if (!leave_requested_) {
+            // A reply may describe the state before the local benchmark completed.
+            if (desired_ && desired_->action == types::Action::Measure && attempted_.contains(types::Action::Measure)) {
+                observed_.node_state = action_deadline_ ? types::NodeState::Measuring : types::NodeState::Idle;
+            } else {
+                observed_.node_state = reply.node_state;
+            }
+        }
         if (next.action == types::Action::Disband) begin_exit(ExitReason::Disbanded, false);
         if (next.action == types::Action::LeaveAllowed) begin_exit(ExitReason::Left, false);
         if (!rpc_.active() || (!observed_.measurements.progress_pct && reply.node_state == types::NodeState::Assigned))
@@ -514,13 +524,20 @@ class Agent::Session : public std::enable_shared_from_this<Session> {
                     !same_key(desired, *self->desired_))
                     return;
                 self->action_deadline_.reset();
+                if (!self->leave_requested_) self->observed_.node_state = types::NodeState::Idle;
                 if (failure)
                     self->observed_.last_error = types::ErrorCode::NodeIncompatible;
                 else {
                     try {
                         check_measurements(value);
-                        self->observed_.measurements = value;
-                        self->observed_.node_state = types::NodeState::Idle;
+                        if (value.cpu_score <= 0 || !value.available_bytes || !value.mem_bw_Bps ||
+                            value.mem_bw_Bps > INT64_MAX) {
+                            throw std::invalid_argument("Неполный замер CPU или памяти");
+                        }
+                        auto& measured = self->observed_.measurements;
+                        measured.cpu_score = value.cpu_score;
+                        measured.available_bytes = value.available_bytes;
+                        measured.mem_bw_Bps = value.mem_bw_Bps;
                     } catch (const std::exception&) {
                         self->observed_.last_error = types::ErrorCode::ProtocolError;
                     }
@@ -679,7 +696,7 @@ class Agent::Session : public std::enable_shared_from_this<Session> {
             if (action_deadline_ && now >= *action_deadline_) {
                 observed_.last_error = types::ErrorCode::DeployTimeout;
                 measure_stop_.request_stop();
-                if (desired_ && desired_->action == types::Action::Measure)
+                if (!leave_requested_ && desired_ && desired_->action == types::Action::Measure)
                     observed_.node_state = types::NodeState::Idle;
                 rpc_.stop(true);
                 action_deadline_.reset();

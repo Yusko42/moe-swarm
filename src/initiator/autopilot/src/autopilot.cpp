@@ -13,6 +13,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <system_error>
 #include <tuple>
@@ -210,7 +211,9 @@ struct Autopilot::Impl : std::enable_shared_from_this<Autopilot::Impl> {
     void run_baseline_phase();
     void finish_baseline(types::DeploymentId deployment_id, std::optional<double> generation_tok_s);
     void cache_unavailable_baseline();
+    std::set<std::string> measure_nodes;
     void run_measure_phase();
+    void poll_measure();
     void run_plan_phase();
     void run_rpc_start_phase();
     void run_loading_phase();
@@ -500,6 +503,10 @@ void Autopilot::Impl::handle_timer(std::uint64_t timer_id, types::DeploymentId d
         return;
     }
 
+    if (current.phase == types::DeployPhase::Measure) {
+        poll_measure();
+        return;
+    }
     // A verify deadline means the probe never answered (ФТ-1 п.6.3).
     const auto code =
         current.phase == types::DeployPhase::Verify ? types::ErrorCode::ProbeTimeout : types::ErrorCode::DeployTimeout;
@@ -526,7 +533,7 @@ void Autopilot::Impl::start_phase(types::DeployPhase phase) {
         }
     }
 
-    if (deps.timers != nullptr) {
+    if (deps.timers != nullptr && phase != types::DeployPhase::Measure) {
         Event event = TimerExpired{0, current.deployment_id};
         current.timer_id = deps.timers->schedule(current.phase_timeout, std::move(event));
     }
@@ -699,29 +706,69 @@ void Autopilot::Impl::finish_baseline(types::DeploymentId deployment_id, std::op
     });
 }
 
+namespace {
+bool available_for_measure(types::NodeState state) {
+    return state == types::NodeState::Measuring || planner::eligible_for_layers(state);
+}
+}  // namespace
+
 void Autopilot::Impl::run_measure_phase() {
     if (deps.registry == nullptr) {
         advance_phase();
         return;
     }
 
-    const auto records = deps.registry->snapshot();
-    std::size_t measured_memory = 0;
-    std::size_t measured_rtt = 0;
-    std::size_t measured_bandwidth = 0;
-    for (const auto& record : records) {
-        if (record.role == NodeRole::Initiator) {
+    measure_nodes.clear();
+    DesiredState desired;
+    desired.action = types::Action::Measure;
+    desired.deployment_id = current.deployment_id;
+    for (const auto& node : deps.registry->snapshot()) {
+        if (node.role != NodeRole::Neighbor || !available_for_measure(node.state) ||
+            node.observed.deployment_id >= current.deployment_id || node.desired.deployment_id > current.deployment_id)
+            continue;
+        if (deps.registry->set_desired(node.node_id, desired)) measure_nodes.insert(node.node_id);
+    }
+    poll_measure();
+}
+
+void Autopilot::Impl::poll_measure() {
+    const auto deadline = current.phase_started_at + current.phase_timeout;
+    const auto now = std::chrono::steady_clock::now();
+    bool waiting = false;
+    for (auto it = measure_nodes.begin(); it != measure_nodes.end();) {
+        const auto node = deps.registry->find(*it);
+        if (!node || !available_for_measure(node->state) || node->desired.action != types::Action::Measure ||
+            node->desired.deployment_id != current.deployment_id) {
+            it = measure_nodes.erase(it);
             continue;
         }
-        measured_memory += record.memory_available_bytes > 0 ? 1U : 0U;
-        measured_rtt += record.observed.measurements.rtt_us > 0 ? 1U : 0U;
-        measured_bandwidth += record.observed.measurements.bandwidth_bps > 0 ? 1U : 0U;
+        const auto& observed = node->observed;
+        const auto& sample = observed.measurements;
+        const bool ready = observed.deployment_id == current.deployment_id && !observed.last_error &&
+                           sample.complete() && sample.completed_at >= current.phase_started_at &&
+                           sample.completed_at <= deadline;
+        if (!ready && now >= deadline) {
+            DesiredState stop;
+            stop.action = types::Action::RpcStopped;
+            stop.deployment_id = current.deployment_id;
+            deps.registry->set_desired(*it, stop);
+            it = measure_nodes.erase(it);
+            continue;
+        }
+        waiting |= !ready;
+        ++it;
     }
-
-    // Agent-reported values are authoritative; bandwidth remains a passive estimate in MVP.
-    notify("Доступные замеры узлов: память " + std::to_string(measured_memory) + ", RTT " +
-           std::to_string(measured_rtt) + ", полоса " + std::to_string(measured_bandwidth) + "\n");
-    advance_phase();
+    if (!waiting) {
+        notify("Измерения получены от соседей: " + std::to_string(measure_nodes.size()) + "\n");
+        advance_phase();
+        return;
+    }
+    if (!deps.timers) {
+        abort_deployment(types::ErrorCode::ProtocolError, "Таймер измерений недоступен");
+        return;
+    }
+    const auto next = std::min(deadline, now + std::chrono::milliseconds{100});
+    current.timer_id = deps.timers->schedule(next - now, TimerExpired{0, current.deployment_id});
 }
 
 void Autopilot::Impl::run_plan_phase() {
@@ -742,7 +789,14 @@ void Autopilot::Impl::run_plan_phase() {
         }
     }
 
-    const auto records = deps.registry->snapshot();
+    auto records = deps.registry->snapshot();
+    std::erase_if(records, [&](const NodeRecord& node) {
+        return node.role == NodeRole::Neighbor &&
+               (!measure_nodes.contains(node.node_id) || node.observed.deployment_id != current.deployment_id ||
+                node.observed.last_error ||
+                deps.registry->is_stale(node.node_id, std::chrono::steady_clock::now(),
+                                        AvailabilityContext::Deploying));
+    });
     planner_input = detail::build_planner_input(records);
 
     planner::Settings settings;
@@ -840,7 +894,8 @@ void Autopilot::Impl::run_rpc_start_phase() {
 
         DesiredState desired;
         const bool prepare_pending =
-            node.desired.action == types::Action::RpcRunning && node.desired.deployment_id != kNoDeployment;
+            (node.desired.action == types::Action::RpcRunning || node.desired.action == types::Action::RpcStopped) &&
+            node.desired.deployment_id != kNoDeployment;
         const bool observed_deployment_available = node.observed.deployment_id != kNoDeployment;
 
         desired.deployment_id = prepare_pending || !observed_deployment_available ? node.desired.deployment_id
@@ -1581,6 +1636,17 @@ void Autopilot::Impl::handle_node_event(NodeEventKind kind, std::string_view nod
 
 void Autopilot::Impl::handle_node_event_during_deploying(NodeEventKind kind, std::string_view node_id) {
     if (kind == NodeEventKind::Lost) {
+        // Stop the old assignment immediately: planning now waits for other nodes.
+        if (deps.registry) {
+            const auto lost = deps.registry->find(std::string{node_id});
+            if (lost && lost->desired.deployment_id != kNoDeployment &&
+                (lost->desired.action == types::Action::RpcRunning || lost->desired.action == types::Action::Measure)) {
+                DesiredState stop;
+                stop.action = types::Action::RpcStopped;
+                stop.deployment_id = lost->desired.deployment_id;
+                deps.registry->set_desired(lost->node_id, stop);
+            }
+        }
         // FT-1 p.6.2: exclude the node, restart from measure.
         // The lost node is already marked Lost in the registry, so
         // build_planner_input will filter it out on the next attempt.

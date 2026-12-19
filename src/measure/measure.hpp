@@ -22,6 +22,8 @@ struct HostMemory {
 struct MemoryMeasurement {
     HostMemory host;
     swarm::process::CgroupMetrics cgroup;
+
+    [[nodiscard]] swarm::types::Bytes available_bytes() const;
 };
 
 /** @brief Показатели общей cgroup узла и память компьютера. Ограничения не изменяет. */
@@ -56,6 +58,9 @@ struct CpuMeasureOptions {
     std::uint32_t threads = 0;
     std::chrono::milliseconds duration_per_run{250};
 };
+
+inline constexpr CpuMeasureOptions kNodeCpuOptions{.working_set_bytes = 128U << 20U,
+                                                   .reference_bandwidth_Bps = 10'000'000'000ULL};
 
 struct CpuMeasurement {
     CpuInfo cpu;

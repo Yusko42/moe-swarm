@@ -1,6 +1,7 @@
 #include "heartbeat_parser.hpp"
 
 #include <charconv>
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <optional>
@@ -88,7 +89,7 @@ using nlohmann::json;
             return fail("invalid_rtt_us");
         }
         const auto value = rtt->get<std::uint64_t>();
-        if (value > std::numeric_limits<std::uint32_t>::max()) {
+        if (value > INT32_MAX) {
             return fail("invalid_rtt_us");
         }
         out.rtt_us = static_cast<std::uint32_t>(value);
@@ -98,12 +99,20 @@ using nlohmann::json;
             return fail("invalid_bandwidth_Bps");
         }
         out.bandwidth_bps = bandwidth->get<std::uint64_t>();
+        if (out.bandwidth_bps > INT64_MAX) return fail("invalid_bandwidth_Bps");
+    }
+    if (const auto bw = m.find("mem_bw_Bps"); bw != m.end()) {
+        if (!bw->is_number_unsigned() || !bw->get<std::uint64_t>() || bw->get<std::uint64_t>() > INT64_MAX) {
+            return fail("invalid_mem_bw_Bps");
+        }
+        out.mem_bw_Bps = bw->get<std::uint64_t>();
     }
     if (const auto cpu = m.find("cpu_score"); cpu != m.end()) {
         if (!cpu->is_number()) {
             return fail("invalid_cpu_score");
         }
         out.cpu_score = cpu->get<double>();
+        if (!std::isfinite(out.cpu_score) || out.cpu_score < 0) return fail("invalid_cpu_score");
     }
     return {};
 }
@@ -142,6 +151,7 @@ tl::expected<ObservedState, HeartbeatParseError> parse_heartbeat(const nlohmann:
             if (!id) {
                 return fail(id.error().code);
             }
+            if (observed.deployment_id != *id) observed.measurements = {};
             observed.deployment_id = *id;
         }
         if (rpc.contains("port")) {
@@ -162,8 +172,8 @@ tl::expected<ObservedState, HeartbeatParseError> parse_heartbeat(const nlohmann:
             return fail("invalid_memory");
         }
         const auto& memory = *memory_it;
-        const bool has_memory_observation =
-            memory.contains("used_bytes") || memory.contains("limit_bytes") || memory.contains("peak_bytes");
+        const bool has_memory_observation = memory.contains("available_bytes") || memory.contains("used_bytes") ||
+                                            memory.contains("limit_bytes") || memory.contains("peak_bytes");
         if (has_memory_observation) {
             if (!body.contains("rpc") || !body.at("rpc").is_object() || !body.at("rpc").contains("deployment_id")) {
                 return fail("missing_memory_deployment_id");
@@ -188,6 +198,12 @@ tl::expected<ObservedState, HeartbeatParseError> parse_heartbeat(const nlohmann:
             target = value_it->get<std::uint64_t>();
             return {};
         };
+        if (const auto available = memory.find("available_bytes"); available != memory.end()) {
+            if (!available->is_number_unsigned() || !available->get<std::uint64_t>() ||
+                available->get<std::uint64_t>() > INT64_MAX)
+                return fail("invalid_memory_available_bytes");
+            observed.measurements.available_bytes = available->get<std::uint64_t>();
+        }
         if (const auto result = apply_memory_value("used_bytes", observed.memory_current_bytes); !result) {
             return fail(result.error().code);
         }

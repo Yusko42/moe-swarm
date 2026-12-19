@@ -39,7 +39,11 @@ class AutopilotRebuildTest : public ::testing::Test {
         config.engine_executable = "llama-server";
         config.engine_port = 8081;
 
-        loop_ = std::make_unique<EventLoop>([](const Event&) {});
+        loop_ = std::make_unique<EventLoop>([this](const Event& event) {
+            if (const auto* timer = std::get_if<TimerExpired>(&event)) {
+                autopilot_->on_timer(timer->timer_id, timer->deployment_id);
+            }
+        });
         registry_ = std::make_unique<NodeRegistry>();
         timer_service_ = std::make_unique<TimerService>(*loop_);
         engine_gateway_ = std::make_unique<NullEngineGateway>();
@@ -76,6 +80,19 @@ class AutopilotRebuildTest : public ::testing::Test {
         autopilot_->on_start();
     }
 
+    void report(const std::string& id) {
+        auto observed = registry_->find(id)->observed;
+        observed.seq++;
+        observed.deployment_id = autopilot_->deployment_id();
+        observed.rpc_state = types::RpcState::Stopped;
+        observed.measurements.cpu_score = 1.5;
+        observed.measurements.mem_bw_Bps = 30000000000ULL;
+        observed.measurements.available_bytes = 8 * types::kGib;
+        ASSERT_EQ(registry_->observe(id, observed), ObserveResult::Ok);
+    }
+
+    void poll() { loop_->ioc().run_for(std::chrono::milliseconds{150}); }
+
     AutopilotConfig config;
     Autopilot::Dependencies deps;
     std::unique_ptr<EventLoop> loop_;
@@ -92,6 +109,18 @@ class AutopilotRebuildTest : public ::testing::Test {
 // Node lost during deploying (FT-1 p.6.2)
 TEST_F(AutopilotRebuildTest, NodeLostDuringDeployingRestartsFromMeasure) {
     start_deployment_with_neighbours();
+    ASSERT_EQ(autopilot_->phase(), types::DeployPhase::Measure);
+    for (const auto& id : neighbours_) {
+        EXPECT_EQ(registry_->find(id)->desired.action, types::Action::Measure);
+        EXPECT_EQ(registry_->find(id)->desired.deployment_id, autopilot_->deployment_id());
+    }
+    report(neighbours_.front());
+    EXPECT_EQ(registry_->find(neighbours_.back())->state, types::NodeState::Measuring);
+    poll();
+    EXPECT_EQ(autopilot_->phase(), types::DeployPhase::Measure);
+    report(neighbours_.back());
+    poll();
+    ASSERT_EQ(autopilot_->phase(), types::DeployPhase::RpcStart);
     const auto first_deployment_id = autopilot_->deployment_id();
     EXPECT_EQ(autopilot_->state(), types::SwarmState::Deploying);
     for (const auto& node_id : neighbours_) {
@@ -124,8 +153,8 @@ TEST_F(AutopilotRebuildTest, NodeLostDuringDeployingRestartsFromMeasure) {
 
     // A returning node still receives the stop action that cancels its old start.
     ObservedState returned_heartbeat;
-    returned_heartbeat.seq = 1;
-    returned_heartbeat.deployment_id = previous_desired->observed.deployment_id;
+    returned_heartbeat.seq = 2;
+    returned_heartbeat.deployment_id = 0;
     returned_heartbeat.rpc_state = types::RpcState::Running;
     returned_heartbeat.rpc_port = 50052;
     EXPECT_EQ(registry_->observe(lost_node_id, returned_heartbeat), ObserveResult::VersionMismatch);
@@ -137,9 +166,40 @@ TEST_F(AutopilotRebuildTest, NodeLostDuringDeployingRestartsFromMeasure) {
     // A new deployment attempt must have started.
     EXPECT_GT(autopilot_->deployment_id(), first_deployment_id);
     EXPECT_EQ(autopilot_->state(), types::SwarmState::Deploying);
-    // Measure and Plan complete synchronously, so the observable phase is RpcStart.
+    poll();
+    EXPECT_EQ(autopilot_->phase(), types::DeployPhase::Measure);
+    report(neighbours_.back());
+    poll();
     EXPECT_EQ(autopilot_->phase(), types::DeployPhase::RpcStart);
     EXPECT_TRUE(console_messages_.find("недоступен") != std::string::npos);
+}
+
+TEST_F(AutopilotRebuildTest, LostDuringMeasureRequiresFreshSurvivorResult) {
+    start_deployment_with_neighbours();
+    const auto first = autopilot_->deployment_id();
+    report(neighbours_.back());
+    ASSERT_TRUE(registry_->mark_lost(neighbours_.front()));
+    autopilot_->on_node_lost(neighbours_.front());
+    ASSERT_GT(autopilot_->deployment_id(), first);
+    poll();
+    ASSERT_EQ(autopilot_->phase(), types::DeployPhase::Measure);
+    report(neighbours_.back());
+    poll();
+    EXPECT_EQ(autopilot_->phase(), types::DeployPhase::RpcStart);
+    EXPECT_EQ(registry_->find(neighbours_.back())->desired.action, types::Action::RpcRunning);
+    EXPECT_NE(registry_->find(neighbours_.front())->desired.action, types::Action::RpcRunning);
+}
+
+TEST_F(AutopilotRebuildTest, DeadlinePlansOnlyWithRespondingNeighbours) {
+    config.timeouts.measure = std::chrono::milliseconds{80};
+    autopilot_ = std::make_unique<Autopilot>(config, deps);
+    start_deployment_with_neighbours();
+    report(neighbours_.front());
+    ASSERT_EQ(autopilot_->phase(), types::DeployPhase::Measure);
+    poll();
+    EXPECT_EQ(autopilot_->phase(), types::DeployPhase::RpcStart);
+    EXPECT_EQ(registry_->find(neighbours_.front())->desired.action, types::Action::RpcRunning);
+    EXPECT_EQ(registry_->find(neighbours_.back())->desired.action, types::Action::RpcStopped);
 }
 
 // Node joined during ready triggers rebuild with DrainActive
@@ -204,6 +264,10 @@ TEST_F(AutopilotRebuildTest, ExcludedPreviouslyAssignedNodeReceivesStopAction) {
 
     autopilot_->on_start();
 
+    for (const auto& node : registry_->snapshot()) {
+        if (node.name == "n2" || node.name == "n3") report(node.node_id);
+    }
+    poll();
     const auto desired = registry_->find(excluded.node_id);
     ASSERT_TRUE(desired.has_value());
     EXPECT_EQ(desired->desired.deployment_id, previous_observed.deployment_id);

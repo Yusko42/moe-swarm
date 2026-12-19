@@ -96,8 +96,9 @@ std::optional<HeartbeatReply> RegistryAgentBackend::heartbeat(const HeartbeatReq
     if (!existing.has_value() || existing->state == NodeState::Left) {
         return std::nullopt;
     }
-    if ((request.memory_used_bytes.has_value() || request.memory_limit_bytes.has_value() ||
-         request.memory_peak_bytes.has_value()) &&
+    if (request.memory_available_bytes == 0 || request.mem_bw_Bps == 0) return std::nullopt;
+    if ((request.memory_available_bytes.has_value() || request.memory_used_bytes.has_value() ||
+         request.memory_limit_bytes.has_value() || request.memory_peak_bytes.has_value()) &&
         !request.deployment_id.has_value()) {
         return std::nullopt;
     }
@@ -124,6 +125,7 @@ std::optional<HeartbeatReply> RegistryAgentBackend::heartbeat(const HeartbeatReq
     if (deployment_changed) {
         // All values below describe one deployment. Never carry them across a
         // deployment boundary, even when the first new heartbeat is sparse.
+        observed.measurements = {};
         observed.rpc_state = RpcState::Absent;
         observed.rpc_port = 0;
         observed.progress_pct.reset();
@@ -169,17 +171,16 @@ std::optional<HeartbeatReply> RegistryAgentBackend::heartbeat(const HeartbeatReq
             observed.memory_peak_bytes = *request.memory_peak_bytes;
         }
     }
-    if (request.rtt_us.has_value()) {
-        observed.measurements.rtt_us = *request.rtt_us;
-    }
-    if (request.bandwidth_bps.has_value()) {
-        observed.measurements.bandwidth_bps = *request.bandwidth_bps;
-    }
-    if (request.cpu_score.has_value()) {
-        observed.measurements.cpu_score = *request.cpu_score;
+    if (deployment_is_current) {
+        auto& sample = observed.measurements;
+        if (request.rtt_us.value_or(0)) sample.rtt_us = *request.rtt_us;
+        if (request.bandwidth_bps.value_or(0)) sample.bandwidth_bps = *request.bandwidth_bps;
+        if (request.cpu_score.value_or(0) != 0) sample.cpu_score = *request.cpu_score;
+        if (request.mem_bw_Bps) sample.mem_bw_Bps = *request.mem_bw_Bps;
+        if (request.memory_available_bytes) sample.available_bytes = *request.memory_available_bytes;
     }
     const auto result = registry_.observe(internal_node_id, observed);
-    if (result == ObserveResult::UnknownNode) {
+    if (result == ObserveResult::UnknownNode || result == ObserveResult::Invalid) {
         return std::nullopt;
     }
     const auto updated = registry_.find(internal_node_id);

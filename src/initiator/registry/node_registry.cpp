@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <utility>
 
 namespace swarm::initiator {
@@ -88,7 +89,16 @@ bool NodeRegistry::set_desired(const std::string& node_id, DesiredState desired)
     if (it == by_node_id_.end()) {
         return false;
     }
-    it->second.desired = desired;
+    auto& node = it->second;
+    if (node.role == NodeRole::Neighbor && node.state != NodeState::Lost && node.state != NodeState::Left &&
+        node.state != NodeState::Leaving && node.state != NodeState::Rejected) {
+        if (desired.action == types::Action::Measure && desired.deployment_id != node.desired.deployment_id) {
+            node.state = NodeState::Measuring;
+        } else if (desired.action != types::Action::Measure && node.state == NodeState::Measuring) {
+            node.state = NodeState::Idle;
+        }
+    }
+    node.desired = desired;
     return true;
 }
 
@@ -109,15 +119,40 @@ ObserveResult NodeRegistry::observe(const std::string& node_id, const ObservedSt
         return ObserveResult::Stale;
     }
 
+    const auto& sample = observed.measurements;
+    if (!std::isfinite(sample.cpu_score) || sample.cpu_score < 0 || sample.available_bytes > INT64_MAX ||
+        sample.mem_bw_Bps > INT64_MAX || sample.bandwidth_bps > INT64_MAX || sample.rtt_us > INT32_MAX) {
+        return ObserveResult::Invalid;
+    }
+    const auto previous = node.observed.measurements;
+    const bool same_deployment = node.observed.deployment_id == observed.deployment_id;
     node.observed = observed;
     node.observed.last_seen = clock_();
+    auto& measured = node.observed.measurements;
+    measured.completed_at = {};
+    if (same_deployment) {
+        if (measured.cpu_score == 0.0) measured.cpu_score = previous.cpu_score;
+        if (!measured.mem_bw_Bps) measured.mem_bw_Bps = previous.mem_bw_Bps;
+        if (!measured.available_bytes) measured.available_bytes = previous.available_bytes;
+        if (!measured.rtt_us) measured.rtt_us = previous.rtt_us;
+        if (!measured.bandwidth_bps) measured.bandwidth_bps = previous.bandwidth_bps;
+        measured.completed_at = previous.completed_at;
+    }
+    if (measured.complete() && measured.completed_at == std::chrono::steady_clock::time_point{}) {
+        measured.completed_at = node.observed.last_seen;
+    }
 
     // Left is terminal; Lost is not (a subsequent observe() recovers it).
     if (node.state != types::NodeState::Left) {
         const bool serving = node.observed.rpc_state == RpcState::Running && node.verified_layers.has_value() &&
                              node.verified_layers->deployment_id == node.observed.deployment_id &&
                              node.verified_layers->range.count() > 0;
-        node.state = serving ? types::NodeState::Assigned : types::NodeState::Idle;
+        const bool current = node.observed.deployment_id == node.desired.deployment_id;
+        const bool measuring = node.role == NodeRole::Neighbor && node.desired.action == types::Action::Measure &&
+                               (current ? (!measured.complete() && !node.observed.last_error &&
+                                           (node.desired.deployment_id != kNoDeployment || observed.seq > 0))
+                                        : node.state == NodeState::Measuring);
+        node.state = measuring ? NodeState::Measuring : (serving ? NodeState::Assigned : NodeState::Idle);
     }
 
     const bool version_mismatch =

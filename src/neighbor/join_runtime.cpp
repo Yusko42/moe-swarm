@@ -1,6 +1,9 @@
+#include <boost/asio/co_spawn.hpp>
 #include <boost/asio/ip/host_name.hpp>
 #include <boost/asio/ip/udp.hpp>
 #include <boost/asio/signal_set.hpp>
+#include <boost/asio/thread_pool.hpp>
+#include <boost/asio/use_awaitable.hpp>
 #include <csignal>
 #include <cstdlib>
 #include <filesystem>
@@ -25,7 +28,7 @@ std::string digest(const fs::path& path) { return auth::sha256_hex(auth::sha256_
 agent::AgentConfig make_config(asio::io_context& io, const JoinOptions& options) {
     agent::AgentConfig config;
     config.initiator = {options.ip, options.port};
-    // UDP connect выбирает локальный адрес маршрута без отправки пакета.
+    // UDP connect selects the local address for the route without sending a packet.
     asio::ip::udp::socket route{io, asio::ip::udp::v4()};
     route.connect({asio::ip::make_address_v4(options.ip), options.port});
     config.rpc_listen = {route.local_endpoint().address().to_string(), 50052};
@@ -39,7 +42,7 @@ agent::AgentConfig make_config(asio::io_context& io, const JoinOptions& options)
     config.log_file = fs::absolute("neighbor.jsonl");
     config.rpc_output = fs::absolute("neighbor-rpc.log");
 
-    // Временный снимок локальной сборки до появления эталонного манифеста.
+    // Temporary snapshot of the local build until a reference manifest is available.
     auto& registration = config.registration;
     registration.binary_sha256 = digest(config.rpc_executable);
     for (const auto& entry : fs::directory_iterator(dir)) {
@@ -54,7 +57,7 @@ agent::AgentConfig make_config(asio::io_context& io, const JoinOptions& options)
     }
     registration.node_hw_id = digest(fs::exists("/etc/machine-id") ? "/etc/machine-id" : "/etc/hostname");
     registration.hostname = asio::ip::host_name();
-    // Версия закреплённого подмодуля external/llama и RPC_PROTO_MAJOR_VERSION.
+    // Pinned external/llama submodule revision and RPC_PROTO_MAJOR_VERSION.
     registration.engine_commit = "cd959bae99ff4bed22bef2604f45241c09bbb8c8";
     registration.ggml_rpc_version = 8;
     registration.ram_bytes = options.memory_gib * types::kGib;
@@ -92,16 +95,26 @@ class Actions final : public NeighborConsoleActions {
    private:
     const JoinOptions& options_;
 };
-int run_session(asio::io_context& io, const JoinOptions& options, agent::AgentConfig config, types::CpuScore score) {
+
+asio::awaitable<agent::Measurements> measure_node(std::stop_token stop) {
+    const auto cpu = measure::CpuMeasure::run(measure::kNodeCpuOptions, stop);
+    if (!cpu) throw std::runtime_error("Замер CPU отменён");
+    agent::Measurements result;
+    result.cpu_score = cpu->cpu_score;
+    result.mem_bw_Bps = cpu->mem_bw_Bps;
+    result.available_bytes = measure::MemoryMeasure{}.read().available_bytes();
+    co_return result;
+}
+
+int run_session(asio::io_context& io, const JoinOptions& options, agent::AgentConfig config) {
     bool connected = false;
     auto exit_reason = agent::ExitReason::Stopped;
     Actions actions{options};
     NeighborConsole console{io, actions, std::cout};
     agent::AgentCallbacks callbacks;
-    callbacks.measure = [score](std::stop_token) -> asio::awaitable<agent::Measurements> {
-        agent::Measurements value;
-        value.cpu_score = score;
-        co_return value;
+    asio::thread_pool worker{1};
+    callbacks.measure = [&worker](std::stop_token stop) -> asio::awaitable<agent::Measurements> {
+        co_return co_await asio::co_spawn(worker, measure_node(stop), asio::use_awaitable);
     };
     callbacks.on_observed = [&](const agent::Observed& state) {
         if (!connected && state.session && state.node_state != types::NodeState::Left) {
@@ -142,14 +155,12 @@ int run_session(asio::io_context& io, const JoinOptions& options, agent::AgentCo
 int run_join_runtime(const JoinOptions& options) {
     asio::io_context io;
     auto config = make_config(io, options);
-    // Замер нужен уже для регистрации. Повторно используем его без блокировки heartbeat.
-    const auto cpu =
-        measure::CpuMeasure::run({.working_set_bytes = 128U << 20U, .reference_bandwidth_Bps = 10'000'000'000ULL});
+    const auto cpu = measure::CpuMeasure::run(measure::kNodeCpuOptions);
     if (!cpu) throw std::runtime_error("Замер CPU отменён");
     config.registration.cores = cpu->cpu.logical_cpus;
     config.registration.flags = cpu->cpu.flags;
     config.registration.mem_bw_Bps = cpu->mem_bw_Bps;
 
-    return run_session(io, options, std::move(config), cpu->cpu_score);
+    return run_session(io, options, std::move(config));
 }
 }  // namespace swarm::neighbor

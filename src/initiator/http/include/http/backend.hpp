@@ -55,6 +55,7 @@ struct HeartbeatRequest {
     std::optional<int> progress_pct;
     std::optional<std::uint64_t> rpc_memory_current_bytes;
 
+    std::optional<std::uint64_t> memory_available_bytes;
     std::optional<std::uint64_t> memory_used_bytes;
     std::optional<std::uint64_t> memory_limit_bytes;
     std::optional<std::uint64_t> memory_peak_bytes;
@@ -62,6 +63,7 @@ struct HeartbeatRequest {
     std::optional<std::uint32_t> rtt_us;
     std::optional<std::uint64_t> bandwidth_bps;
     std::optional<double> cpu_score;
+    std::optional<std::uint64_t> mem_bw_Bps;
 
     std::optional<std::string> last_error;
     bool last_error_present = false;

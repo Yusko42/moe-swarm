@@ -47,7 +47,7 @@ target_link_libraries(initiator
 )
 
 if(TARGET swarm::process)
-    target_link_libraries(initiator PRIVATE swarm::process)
+    target_link_libraries(initiator PRIVATE swarm::process swarm::measure)
 endif()
 
 add_subdirectory(http)

@@ -57,12 +57,15 @@ PlannerInput build_planner_input(const std::vector<NodeRecord>& records) {
         }
         planner::RpcNode node;
         node.node_id = input.ids.assign(record.node_id);
-        node.memory_limit_bytes = record.memory_limit_bytes;
+        const auto& sample = record.observed.measurements;
+        node.memory_limit_bytes = sample.available_bytes ? std::min(record.memory_limit_bytes, sample.available_bytes)
+                                                         : record.memory_limit_bytes;
+        node.cpu_score = sample.cpu_score;
         node.state = record.state;
         node.bandwidth_Bps = record.observed.measurements.bandwidth_bps;
         node.rtt_us = record.observed.measurements.rtt_us;
         node.cpu_cores = static_cast<std::uint32_t>(record.caps.cores);
-        node.mem_bw_Bps = record.caps.memory_bandwidth_bps;
+        node.mem_bw_Bps = sample.mem_bw_Bps ? sample.mem_bw_Bps : record.caps.memory_bandwidth_bps;
         input.nodes.rpc.push_back(node);
     }
     return input;

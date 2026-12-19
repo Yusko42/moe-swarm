@@ -251,7 +251,11 @@ class AgentTest : public ::testing::Test {
             measure_callback_ ? measure_callback_ : [this](std::stop_token token) -> asio::awaitable<Measurements> {
             EXPECT_FALSE(token.stop_requested());
             ++measures_;
-            co_return Measurements{.cpu_score = 1.0, .bandwidth_Bps = 0, .progress_pct = std::nullopt};
+            co_return Measurements{.cpu_score = 1.0,
+                                   .bandwidth_Bps = 0,
+                                   .progress_pct = std::nullopt,
+                                   .available_bytes = 123456,
+                                   .mem_bw_Bps = 987654321};
         };
         callbacks.on_observed = [this](const Observed& observed) {
             if (observed_hook_) observed_hook_(observed);
@@ -372,6 +376,61 @@ class AgentTest : public ::testing::Test {
     bool final_snapshot_seen_ = false;
     std::optional<std::chrono::steady_clock::time_point> disband_requested_;
 };
+
+TEST_F(AgentTest, MeasureReturnsFreshMemoryAndCpuOncePerDeployment) {
+    heartbeat_hook_ = [this](const Json& body) {
+        if (pulses_.size() == 2 || pulses_.size() == 3) {
+            EXPECT_EQ(body.at("measurements").at("cpu_score"), 1.0);
+            EXPECT_EQ(body.at("memory").at("available_bytes"), 123456);
+            EXPECT_EQ(body.at("measurements").at("mem_bw_Bps"), 987654321);
+            EXPECT_EQ(body.at("measurements").at("bandwidth_Bps"), 0);
+            EXPECT_EQ(measures_, 1U);
+            if (pulses_.size() == 3) assignment_ = desired("measure", 2);
+        }
+        if (pulses_.size() >= 4) {
+            EXPECT_EQ(body.at("rpc").at("deployment_id"), 2);
+            EXPECT_EQ(body.at("measurements").at("cpu_score"), 1.0);
+            EXPECT_EQ(measures_, 2U);
+            agent_->stop();
+        }
+    };
+    launch();
+    run();
+    EXPECT_GE(pulses_.size(), 4U);
+}
+
+TEST_F(AgentTest, FailedMeasureEndsInIdleWithError) {
+    measure_callback_ = [](std::stop_token) -> asio::awaitable<Measurements> {
+        throw std::runtime_error("benchmark failed");
+        co_return Measurements{};
+    };
+    heartbeat_hook_ = [this](const Json& body) {
+        if (body.at("last_error").is_null()) return;
+        EXPECT_EQ(agent_->observed().node_state, types::NodeState::Idle);
+        EXPECT_EQ(agent_->observed().last_error, types::ErrorCode::NodeIncompatible);
+        agent_->stop();
+    };
+    launch();
+    run();
+}
+
+TEST_F(AgentTest, InvalidMeasureEndsInIdleWithoutPublishingPartialResult) {
+    measure_callback_ = [](std::stop_token) -> asio::awaitable<Measurements> {
+        Measurements value;
+        value.cpu_score = 1;
+        value.available_bytes = 1234;
+        co_return value;
+    };
+    heartbeat_hook_ = [this](const Json& body) {
+        if (body.at("last_error").is_null()) return;
+        EXPECT_EQ(agent_->observed().node_state, types::NodeState::Idle);
+        EXPECT_EQ(agent_->observed().last_error, types::ErrorCode::ProtocolError);
+        EXPECT_FALSE(body.at("memory").contains("available_bytes"));
+        agent_->stop();
+    };
+    launch();
+    run();
+}
 
 TEST_F(AgentTest, RepeatedMeasureIsIdempotentAndHeartbeatsContinue) {
     launch();
@@ -750,6 +809,21 @@ TEST_F(AgentTest, ChangedDeploymentCancelsMeasureAndDiscardsItsResult) {
     EXPECT_EQ(measures_, 1U);
     EXPECT_EQ(agent_->observed().deployment_id, 2U);
     EXPECT_EQ(agent_->observed().measurements.cpu_score, 0.0);
+}
+
+TEST_F(AgentTest, PendingMeasureSurvivesIdleHeartbeatReply) {
+    auto state = std::make_shared<PendingMeasure>();
+    measure_callback_ = [this, state](std::stop_token token) { return pending_measure(state, std::move(token)); };
+    reply_state_ = "idle";
+    heartbeat_hook_ = [this](const Json&) {
+        if (pulses_.size() == 2) {
+            EXPECT_EQ(agent_->observed().node_state, types::NodeState::Measuring);
+            agent_->stop();
+        }
+    };
+    launch();
+    run();
+    EXPECT_EQ(measures_, 1U);
 }
 
 TEST_F(AgentTest, StopRequestsCancellationOfPendingMeasure) {

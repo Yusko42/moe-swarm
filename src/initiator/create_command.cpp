@@ -14,6 +14,7 @@
 #include "http/stubs.hpp"
 #include "loop/event_loop.hpp"
 #include "loop/timer_service.hpp"
+#include "measure/measure.hpp"
 #include "model_profile/model_profile.hpp"
 #include "registry/node_registry.hpp"
 
@@ -104,8 +105,14 @@ int run_create(const CreateCliArguments& args) {
     EventLoop::Dispatcher dispatch;
     EventLoop loop{[&dispatch](const Event& event) { dispatch(event); }};
     NodeRegistry registry;
+    NodeCaps local_caps;
+    if (const auto cpu = measure::CpuMeasure::run(measure::kNodeCpuOptions)) {
+        local_caps.cores = cpu->cpu.logical_cpus;
+        local_caps.memory_bandwidth_bps = cpu->mem_bw_Bps;
+    }
     registry.register_initiator("initiator", boost::asio::ip::host_name(),
-                                {.limit_bytes = options.memory_gib * types::kGib, .available_bytes = available}, {});
+                                {.limit_bytes = options.memory_gib * types::kGib, .available_bytes = available},
+                                local_caps);
     TimerService timers{loop};
     autopilot::AutopilotConfig config;
     config.model_path = options.model_path;

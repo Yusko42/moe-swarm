@@ -105,6 +105,24 @@ TEST(AgentProtocol, JoinRejectsInvalidFields) {
     EXPECT_FALSE(parse_join_request(bad.dump(), "1", "application/json").has_value());
 }
 
+TEST(AgentProtocol, ValidatesAvailableMemoryAndMeasurementLimits) {
+    auto body = valid_heartbeat_object();
+    body["memory"]["available_bytes"] = 1024;
+    body["measurements"]["mem_bw_Bps"] = 31000000000ULL;
+    const auto parsed = parse_heartbeat_request(body.dump(), "1", "application/json");
+    ASSERT_TRUE(parsed);
+    EXPECT_EQ(parsed->memory_available_bytes, 1024U);
+    EXPECT_EQ(parsed->mem_bw_Bps, 31000000000ULL);
+    body["measurements"]["mem_bw_Bps"] = 0;
+    EXPECT_FALSE(parse_heartbeat_request(body.dump(), "1", "application/json"));
+    body["measurements"].erase("mem_bw_Bps");
+    body["memory"]["available_bytes"] = -1;
+    EXPECT_FALSE(parse_heartbeat_request(body.dump(), "1", "application/json"));
+    body["memory"]["available_bytes"] = 1024;
+    body["measurements"]["rtt_us"] = 2147483648ULL;
+    EXPECT_FALSE(parse_heartbeat_request(body.dump(), "1", "application/json"));
+}
+
 TEST(AgentProtocol, ParsesValidHeartbeat) {
     const auto parsed = parse_heartbeat_request(valid_heartbeat_object().dump(), "1", "application/json");
     ASSERT_TRUE(parsed.has_value());

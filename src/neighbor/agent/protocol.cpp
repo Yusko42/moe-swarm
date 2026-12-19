@@ -143,20 +143,25 @@ Json heartbeat_body(const Observed& observed, const AgentConfig& config, const s
              {"port", config.rpc_listen.port},
              {"memory_current_bytes", counter(observed.memory_current)}};
     if (observed.measurements.progress_pct) rpc["progress_pct"] = *observed.measurements.progress_pct;
-    return {{"swarm_id", swarm_id},
-            {"node_id", node_id},
-            {"seq", observed.seq},
-            {"ts_mono_ns", counter(static_cast<std::uint64_t>(timestamp))},
-            {"rpc", std::move(rpc)},
-            {"memory",
-             {{"used_bytes", counter(observed.memory_current)},
-              {"limit_bytes", counter(config.registration.ram_bytes)},
-              {"peak_bytes", counter(observed.memory_peak)}}},
-            {"measurements",
-             {{"rtt_us", observed.rtt_us},
-              {"bandwidth_Bps", counter(observed.measurements.bandwidth_Bps)},
-              {"cpu_score", observed.measurements.cpu_score}}},
-            {"last_error", observed.last_error ? Json(types::to_string(*observed.last_error)) : Json(nullptr)}};
+    Json body{{"swarm_id", swarm_id},
+              {"node_id", node_id},
+              {"seq", observed.seq},
+              {"ts_mono_ns", counter(static_cast<std::uint64_t>(timestamp))},
+              {"rpc", std::move(rpc)},
+              {"memory",
+               {{"used_bytes", counter(observed.memory_current)},
+                {"limit_bytes", counter(config.registration.ram_bytes)},
+                {"peak_bytes", counter(observed.memory_peak)}}},
+              {"measurements",
+               {{"rtt_us", observed.rtt_us},
+                {"bandwidth_Bps", counter(observed.measurements.bandwidth_Bps)},
+                {"cpu_score", observed.measurements.cpu_score}}},
+              {"last_error", observed.last_error ? Json(types::to_string(*observed.last_error)) : Json(nullptr)}};
+    if (observed.measurements.available_bytes) {
+        body["measurements"]["mem_bw_Bps"] = counter(observed.measurements.mem_bw_Bps);
+        body["memory"]["available_bytes"] = counter(observed.measurements.available_bytes);
+    }
+    return body;
 }
 
 }  // namespace swarm::agent::detail

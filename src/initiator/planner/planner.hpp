@@ -54,6 +54,7 @@ struct RpcNode {
     types::RttUs rtt_us = 0;
     std::uint32_t cpu_cores = 0;
     types::BandwidthBps mem_bw_Bps = 0;
+    types::CpuScore cpu_score = 0;
 };
 
 struct NodeSet {

@@ -127,7 +127,11 @@ TEST(Console, StatusShowsQueueSpeedsAndPublishedProgress) {
     snapshot.progress.push_back({.node_id = "n1", .name = "pc1", .progress_pct = 37});
     snapshot.eta_ms = 0;
     snapshot.queue = {.active = 1, .waiting = 3};
-    snapshot.speeds = {1.5, "ram_and_ssd", 3.2, 3.1, 2.9};
+    snapshot.speeds = {.s1_single_pc = 1.5,
+                       .baseline_mode = "ram_and_ssd",
+                       .predicted_tok_s = 3.2,
+                       .actual_tok_s = 3.1,
+                       .last_answer_tok_s = 2.9};
     http::StubStateProvider state{snapshot};
     autopilot::Autopilot pilot{{}, {}};
     std::ostringstream out;
@@ -136,6 +140,18 @@ TEST(Console, StatusShowsQueueSpeedsAndPublishedProgress) {
     EXPECT_THAT(out.str(), HasSubstr("Один ПК: 1.5 т/с\nРежим одного ПК: RAM + SSD (mmap)"));
     EXPECT_THAT(out.str(), HasSubstr("Прогноз: 3.2 т/с\nФакт: 3.1 т/с\nПоследний ответ: 2.9 т/с"));
     EXPECT_THAT(out.str(), HasSubstr("Активных запросов: 1. В очереди: 3"));
+}
+
+TEST(Console, HelpListsAvailableCommands) {
+    std::ostringstream out;
+    http::StubStateProvider state;
+    autopilot::Autopilot pilot{{}, {}};
+    handle_command({"/help"}, pilot, state, out);
+    EXPECT_EQ(out.str(), std::string{messages::kHelp} + "\n");
+    EXPECT_THAT(out.str(), HasSubstr("/start"));
+    EXPECT_THAT(out.str(), HasSubstr("/status"));
+    EXPECT_THAT(out.str(), HasSubstr("/disband"));
+    EXPECT_THAT(out.str(), HasSubstr("/help"));
 }
 
 TEST(Console, FormatsInitiatorNotifications) {

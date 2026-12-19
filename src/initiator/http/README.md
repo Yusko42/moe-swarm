@@ -279,13 +279,12 @@ started → token… → done`, `too_long`/`queue_full`/`model_not_started`, о�
 
 ## Известные ограничения
 
-- `ChatDispatcher::on_tick` (TTL/grace-период отмены) не привязан к таймеру
-  `HttpServer`; wiring должен вызывать его отдельно.
-- `create_command.cpp` пока не создаёт `ChatDispatcher`/`EngineGateway` и
-  передаёт заглушки `StubChatBackend`/`StubContextEstimator`; адаптеры
-  `DispatcherChatBackend`/`EngineContextEstimator` готовы для wiring.
-  `RegistryStateProvider` уже подключён (адрес, узлы registry, model state,
-  base measurement, queue snapshot).
+- `create_command.cpp` собирает рабочий инициатор с реальными адаптерами:
+  `RegistryAgentBackend` поверх `NodeRegistry`, `DispatcherChatBackend` поверх
+  `ChatDispatcher`, `EngineContextEstimator` поверх `Engine` и
+  `RegistryStateProvider`. `ChatDispatcher::on_tick` вызывается периодическим
+  таймером на `io_context` (100 мс). Заглушки `Stub*` остаются для автономных
+  тестов и `make_default_dependencies()`.
 - Доступность запроса в `DispatcherChatBackend` полностью определяется
   `ChatDispatcher::attach_status()`, поэтому после истечения TTL терминальной
   записи её очистка требует вызова `ChatDispatcher::on_tick()`.

@@ -227,6 +227,7 @@ struct Autopilot::Impl : std::enable_shared_from_this<Autopilot::Impl> {
 
     void handle_engine_ready(types::DeploymentId deployment_id);
     void handle_engine_failed(types::DeploymentId deployment_id, engine::EngineError error);
+    void handle_engine_exited(types::DeploymentId deployment_id, types::ErrorCode code);
 
     void cancel_phase_timer();
     void cancel_generations();
@@ -257,6 +258,10 @@ void Autopilot::on_node_joined(std::string_view node_id) { impl_->handle_node_ev
 void Autopilot::on_node_left(std::string_view node_id) { impl_->handle_node_event(NodeEventKind::Left, node_id); }
 
 void Autopilot::on_node_lost(std::string_view node_id) { impl_->handle_node_event(NodeEventKind::Lost, node_id); }
+
+void Autopilot::on_engine_exited(types::DeploymentId deployment_id, types::ErrorCode code) {
+    impl_->handle_engine_exited(deployment_id, code);
+}
 
 void Autopilot::on_timer(std::uint64_t timer_id, types::DeploymentId deployment_id) {
     impl_->handle_timer(timer_id, deployment_id);
@@ -1555,6 +1560,34 @@ void Autopilot::Impl::handle_engine_failed(types::DeploymentId deployment_id, en
     }
     abort_deployment(engine::to_error_code(error),
                      std::string("Движок не готов: ") + std::string(engine::to_string(error)));
+}
+
+void Autopilot::Impl::handle_engine_exited(types::DeploymentId deployment_id, types::ErrorCode code) {
+    if (shutting_down || state == types::SwarmState::Disbanding || state == types::SwarmState::Failed) {
+        return;
+    }
+    if (deployment_id != 0 && deployment_id != current.deployment_id) {
+        return;
+    }
+    if (state == types::SwarmState::Idle) {
+        return;
+    }
+    if (state == types::SwarmState::Deploying) {
+        // Baseline failures are handled by wait_ready/finish_baseline: they
+        // must not abort the deployment. Other phases with a running engine
+        // (LoadingWeights/Warmup/Verify) can fail fast; their own callbacks
+        // ignore late completions after the state returns to Idle.
+        if (current.phase != types::DeployPhase::LoadingWeights && current.phase != types::DeployPhase::Warmup &&
+            current.phase != types::DeployPhase::Verify) {
+            return;
+        }
+    } else if (state != types::SwarmState::Ready) {
+        return;
+    }
+
+    const auto reason = code == types::ErrorCode::EngineOom ? "Движок остановлен из-за нехватки памяти"
+                                                            : "Движок неожиданно завершился";
+    abort_deployment(code, reason);
 }
 
 // -----------------------------------------------------------------------------

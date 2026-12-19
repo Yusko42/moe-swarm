@@ -405,6 +405,15 @@ struct Engine::Impl {
             last_error = EngineError::ProcessCrashed;
         }
         state.store(types::RpcState::Failed);
+
+        const auto exit_code = status.kind == process::ExitStatus::Kind::Exited ? status.value : -status.value;
+        const auto pid = child.has_value() ? static_cast<std::int64_t>(child->pid()) : std::int64_t{0};
+        loop.post(ProcessExited{
+            .pid = pid,
+            .exit_code = exit_code,
+            .deployment_id = config.deployment_id,
+            .error_code = to_error_code(*last_error),
+        });
     }
 
     boost::asio::awaitable<void> monitor_process() {

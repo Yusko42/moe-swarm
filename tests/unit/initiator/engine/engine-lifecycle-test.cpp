@@ -3,11 +3,15 @@
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/detached.hpp>
 #include <boost/asio/io_context.hpp>
+#include <boost/asio/redirect_error.hpp>
+#include <boost/asio/steady_timer.hpp>
 #include <boost/asio/use_awaitable.hpp>
 #include <chrono>
+#include <csignal>
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <random>
 #include <string>
 #include <thread>
@@ -246,6 +250,51 @@ TEST(EngineLifecycle, WaitReadyReportsProcessCrash) {
     loop.run();
     ASSERT_FALSE(failure);
     ASSERT_TRUE(done);
+}
+
+TEST(EngineLifecycle, UnexpectedExitPostsProcessExitedEvent) {
+    std::optional<ProcessExited> observed;
+    bool timed_out = false;
+    EventLoop loop{[&](const Event& event) {
+        if (const auto* exited = std::get_if<ProcessExited>(&event); exited != nullptr) {
+            observed = *exited;
+            loop.stop();
+        }
+    }};
+    Engine engine{loop, create_fake_script("kill -9 $$")};
+
+    LaunchConfig config;
+    config.model_path = "/m.gguf";
+    config.port = 59997;
+    config.deployment_id = 42;
+    ASSERT_TRUE(engine.start(config).has_value());
+
+    boost::asio::co_spawn(
+        loop.ioc(),
+        [&]() -> boost::asio::awaitable<void> {
+            boost::asio::steady_timer timer{loop.ioc()};
+            timer.expires_after(seconds{2});
+            boost::system::error_code error;
+            co_await timer.async_wait(boost::asio::redirect_error(boost::asio::use_awaitable, error));
+            if (!error && !observed.has_value()) {
+                timed_out = true;
+                loop.stop();
+            }
+        },
+        boost::asio::detached);
+
+    loop.run();
+
+    EXPECT_FALSE(timed_out);
+    if (!observed.has_value()) {
+        ADD_FAILURE() << "ProcessExited event was not delivered";
+        return;
+    }
+    const auto& event = *observed;
+    EXPECT_GT(event.pid, 0);
+    EXPECT_EQ(event.exit_code, -SIGKILL);
+    EXPECT_EQ(event.deployment_id, 42U);
+    EXPECT_EQ(event.error_code, types::ErrorCode::EngineOom);
 }
 
 }  // namespace

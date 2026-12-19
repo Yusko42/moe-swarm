@@ -17,7 +17,7 @@
 | `HttpResponse` | `{int status; std::string content_type{"application/json"}; std::vector<std::pair<std::string, std::string>> headers; std::string body;}`. |
 | HTTP-события | `HttpAgentJoinRequest`, `HttpAgentHeartbeatRequest`, `HttpAgentLeaveRequest`, `HttpGetStateRequest`, `HttpChatSubmitRequest`, `HttpChatCancelRequest`, `HttpContextEstimateRequest`, `HttpChatEventsPrecheckRequest`, `HttpChatAttachRequest`, `HttpChatStreamDisconnected`. Поле `reply` — continuation, диспетчер вызывает её на io-потоке; она не должна блокировать. `HttpChatStreamDisconnected` ответа не имеет. |
 | `TimerExpired` | `{std::uint64_t timer_id;}`. |
-| `ProcessExited` | `{std::int64_t pid; int exit_code;}`. Заполняется watcher'ом процессов (вне модуля). |
+| `ProcessExited` | `{std::int64_t pid; int exit_code; types::DeploymentId deployment_id; types::ErrorCode error_code;}`. Публикуется `Engine` при неожиданном завершении процесса (не при штатном `stop()`); `deployment_id`/`error_code` отсекают устаревшие события и передают классификацию `EngineOom`/`EngineCrashed`. |
 | `ConsoleCommand` | `{std::string line;}`. |
 | `ShutdownRequested` | EOF консоли завершает цикл после обработки последних команд и начатого роспуска. |
 | `LeaveTimeout` | Проверка времени последнего пульса узла после разрешения выхода. |

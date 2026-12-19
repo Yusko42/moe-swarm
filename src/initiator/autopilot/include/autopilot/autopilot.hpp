@@ -121,6 +121,10 @@ class Autopilot {
     void on_node_left(std::string_view node_id);
     void on_node_lost(std::string_view node_id);
 
+    // Unexpected engine process termination (ProcessExited event).
+    // deployment_id fences stale events from a previous attempt.
+    void on_engine_exited(types::DeploymentId deployment_id, types::ErrorCode code);
+
     // TimerService callback.
     void on_timer(std::uint64_t timer_id, types::DeploymentId deployment_id);
 

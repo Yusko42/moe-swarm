@@ -201,7 +201,7 @@ std::optional<HeartbeatReply> RegistryAgentBackend::heartbeat(const HeartbeatReq
     reply.server_ts_mono_ns = steady_now_ns();
     reply.node_state = std::string{types::to_string(updated->state)};
 
-    if (updated->desired.action == types::AgentCommand::Disband) {
+    if (updated->desired.action == types::Action::Disband) {
         reply.desired = DesiredAction{"disband", updated->desired.deployment_id, updated->desired.command_id};
         if (result == ObserveResult::Stale) {
             return reply;
@@ -267,7 +267,7 @@ std::optional<std::string> RegistryAgentBackend::complete_leave(const std::strin
         return std::nullopt;
     }
     const auto node = registry_.find(node_id);
-    if (!node || node->state == NodeState::Left || node->desired.action == types::AgentCommand::Disband ||
+    if (!node || node->state == NodeState::Left || node->desired.action == types::Action::Disband ||
         now - node->observed.last_seen < std::chrono::milliseconds{kDefaultLossTimeoutMs}) {
         return std::nullopt;
     }

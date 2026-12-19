@@ -2,7 +2,7 @@
 
 #include <gtest/gtest.h>
 
-#include <array>
+#include <array>\n#include <chrono>
 #include <string_view>
 
 namespace swarm::initiator {
@@ -112,7 +112,22 @@ TEST(DesiredState, DefaultIsMeasureWithNoDeploymentAndNoLayers) {
     const DesiredState state;
     EXPECT_EQ(state.deployment_id, kNoDeployment);
     EXPECT_FALSE(state.layers.has_value());
-    EXPECT_EQ(state.action, types::AgentCommand::Measure);
+    EXPECT_EQ(state.action, types::Action::Measure);
+    EXPECT_FALSE(state.rpc.has_value());
+}
+
+TEST(RpcLaunchParameters, StoresTheWireLaunchValues) {
+    const RpcLaunchParameters parameters{
+        .mem_limit_bytes = 8ULL * 1024ULL * 1024ULL * 1024ULL,
+        .rpc_mem_mib = 4659,
+        .threads = 8,
+        .deadline = std::chrono::milliseconds{180000},
+    };
+
+    EXPECT_EQ(parameters.mem_limit_bytes, 8ULL * 1024ULL * 1024ULL * 1024ULL);
+    EXPECT_EQ(parameters.rpc_mem_mib, 4659U);
+    EXPECT_EQ(parameters.threads, 8U);
+    EXPECT_EQ(parameters.deadline, std::chrono::milliseconds{180000});
 }
 
 TEST(CommandResultStatus, ParsesAndSerializesAllStates) {

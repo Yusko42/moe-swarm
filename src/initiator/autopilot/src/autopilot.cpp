@@ -332,7 +332,7 @@ void Autopilot::Impl::publish_disband() {
 
             DesiredState desired;
             desired.deployment_id = current.deployment_id;
-            desired.action = types::AgentCommand::Disband;
+            desired.action = types::Action::Disband;
             desired.command_id = disband_command_id;
             if (deps.registry->set_desired(node.node_id, desired)) {
                 disband_pending_nodes.push_back(node.node_id);
@@ -726,7 +726,7 @@ void Autopilot::Impl::run_rpc_start_phase() {
         DesiredState desired;
         desired.deployment_id = current.deployment_id;
         desired.layers = item.range;
-        desired.action = types::AgentCommand::Prepare;
+        desired.action = types::Action::RpcRunning;
         desired.command_id = ++next_command_id;
         if (!deps.registry->set_desired(item.node_id, desired)) {
             abort_deployment(types::ErrorCode::ProtocolError, "Не удалось назначить слои узлу " + item.node_id);
@@ -754,7 +754,7 @@ void Autopilot::Impl::run_rpc_start_phase() {
 
         DesiredState desired;
         const bool prepare_pending =
-            node.desired.action == types::AgentCommand::Prepare && node.desired.deployment_id != kNoDeployment;
+            node.desired.action == types::Action::RpcRunning && node.desired.deployment_id != kNoDeployment;
         const bool observed_deployment_available = node.observed.deployment_id != kNoDeployment;
 
         desired.deployment_id = prepare_pending || !observed_deployment_available ? node.desired.deployment_id
@@ -764,7 +764,7 @@ void Autopilot::Impl::run_rpc_start_phase() {
                              "Неизвестен deployment_id старого RPC узла " + node.node_id);
             return;
         }
-        desired.action = types::AgentCommand::Release;
+        desired.action = types::Action::RpcStopped;
         desired.command_id = ++next_command_id;
         if (!deps.registry->set_desired(node.node_id, desired)) {
             abort_deployment(types::ErrorCode::ProtocolError, "Не удалось освободить RPC узла " + node.node_id);
@@ -1136,7 +1136,7 @@ void Autopilot::Impl::release_remote_rpcs() {
             continue;
         }
 
-        const bool prepare_pending = node.desired.action == types::AgentCommand::Prepare;
+        const bool prepare_pending = node.desired.action == types::Action::RpcRunning;
         const bool rpc_may_be_active =
             node.observed.rpc_state != types::RpcState::Absent && node.observed.rpc_state != types::RpcState::Stopped;
         const bool has_allocation = node.desired.layers.has_value() && node.desired.layers->count() > 0U;
@@ -1164,7 +1164,7 @@ void Autopilot::Impl::release_remote_rpcs() {
 
         DesiredState desired;
         desired.deployment_id = deployment_id;
-        desired.action = types::AgentCommand::Release;
+        desired.action = types::Action::RpcStopped;
         desired.command_id = ++next_command_id;
         if (!deps.registry->set_desired(node.node_id, desired)) {
             notify("Не удалось отправить Release узлу " + node.node_id + "\n");

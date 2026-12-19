@@ -148,10 +148,21 @@ struct NodeCaps {
     std::uint64_t memory_bandwidth_bps = 0;
 };
 
+struct RpcLaunchParameters {
+    types::Bytes mem_limit_bytes = 0;
+    std::uint32_t rpc_mem_mib = 0;
+    std::uint32_t threads = 0;
+    std::chrono::milliseconds deadline{15000};
+
+    friend bool operator==(const RpcLaunchParameters&, const RpcLaunchParameters&) = default;
+};
+
 struct DesiredState {
     std::uint64_t deployment_id = kNoDeployment;
     std::optional<LayerRange> layers;
-    types::AgentCommand action = types::AgentCommand::Measure;
+    types::Action action = types::Action::Measure;
+    std::optional<RpcLaunchParameters> rpc;
+    // Transitional until the command-result handshake is removed in the next patch.
     std::uint64_t command_id = 0;
 };
 

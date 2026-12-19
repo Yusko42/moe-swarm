@@ -298,7 +298,7 @@ TEST(RegistryAgentBackend, DisbandRequiresFreshStoppedRpcForTheRequestedDeployme
     const auto id = registry.snapshot().front().node_id;
     DesiredState desired;
     desired.deployment_id = 7;
-    desired.action = types::AgentCommand::Disband;
+    desired.action = types::Action::Disband;
     ASSERT_TRUE(registry.set_desired(id, desired));
     auto pulse = make_heartbeat(join, 1);
     pulse.rpc_state = RpcState::Stopped;
@@ -362,7 +362,7 @@ TEST(RegistryAgentBackend, LeaveAllowsExitOnNextHeartbeat) {
 
     const auto node = registry.snapshot().front();
     auto desired = node.desired;
-    desired.action = types::AgentCommand::Disband;
+    desired.action = types::Action::Disband;
     desired.command_id = 42;
     ASSERT_TRUE(registry.set_desired(node.node_id, desired));
     const auto disband = backend.heartbeat(make_heartbeat(rejoined, 4));
@@ -424,7 +424,7 @@ TEST(RegistryAgentBackend, DoesNotCarryRpcReadinessAcrossDeployments) {
 
     DesiredState next_deployment;
     next_deployment.deployment_id = 8;
-    next_deployment.action = types::AgentCommand::Prepare;
+    next_deployment.action = types::Action::RpcRunning;
     next_deployment.layers = LayerRange{0, 4};
     ASSERT_TRUE(registry.set_desired(node_id, next_deployment));
 
@@ -467,7 +467,7 @@ TEST(RegistryAgentBackend, DoesNotAcceptRpcReadinessWithoutDeploymentId) {
 
     DesiredState next_deployment;
     next_deployment.deployment_id = 8;
-    next_deployment.action = types::AgentCommand::Prepare;
+    next_deployment.action = types::Action::RpcRunning;
     next_deployment.layers = LayerRange{0, 4};
     ASSERT_TRUE(registry.set_desired(node_id, next_deployment));
 

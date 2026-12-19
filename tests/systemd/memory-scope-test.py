@@ -1,3 +1,4 @@
+import json
 import os
 import shutil
 import socket
@@ -6,7 +7,9 @@ import sys
 import tempfile
 import unittest
 from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from threading import Thread
 
 
 PROBE, SWARM = sys.argv[1:]
@@ -108,10 +111,36 @@ class MemoryScopeTests(unittest.TestCase):
 
     def test_join_uses_its_requested_limit(self):
         self.require_available_memory(1)
-        join = [SWARM, "join", "127.0.0.1:1042", "--memory", "1"]
-        result = scope(join, memory=GIB)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assert_unavailable(scope(join, memory=MEMORY))
+        registrations = []
+
+        class Initiator(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                registrations.append((self.path, body["caps"]["ram_bytes"]))
+                # End the session after registration, before starting an RPC process.
+                self.send_response(409)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"error":{"code":"node_incompatible"}}')
+
+        with tempfile.TemporaryDirectory() as directory, HTTPServer(("127.0.0.1", 0), Initiator) as server:
+            (Path(directory) / "ggml-rpc-server").symlink_to(PROBE)
+            (Path(directory) / "libggml-cpu-test.so").write_bytes(b"test CPU backend")
+            join = ["env", f"SWARM_RPC_DIR={directory}", SWARM, "join",
+                    f"127.0.0.1:{server.server_port}", "--memory", "1"]
+            thread = Thread(target=server.serve_forever)
+            thread.start()
+            try:
+                self.assert_unavailable(scope(join, memory=MEMORY))
+                self.assertEqual(registrations, [])
+                result = scope(join, memory=GIB)
+            finally:
+                server.shutdown()
+                thread.join()
+            self.assertEqual(registrations, [("/agent/v1/join", GIB)])
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("node_incompatible", result.stderr)
+            self.assertNotIn("Проверьте адрес и сеть", result.stdout + result.stderr)
 
     def test_create_checks_limit_before_binding(self):
         self.require_available_memory(2)

@@ -65,7 +65,7 @@
 | `NodeState` | `joining`, `measuring`, `idle`, `assigned`, `leaving`, `left`, `lost`, `rejected` |
 | `RpcState` | `absent`, `starting`, `loading`, `running`, `stopping`, `stopped`, `failed` |
 | `Action` | `noop`, `measure`, `rpc_running`, `rpc_stopped`, `leave_allowed`, `disband` |
-| `AgentCommand` | `measure`, `prepare`, `release`, `message`, `leave_done`, `disband` |
+
 | `QueueReason` | `busy`, `placing`, `rebuild` |
 | `DoneReason` | `eos`, `context_limit`, `stopped` |
 | `NoticeCode` | `rebuild_pending`, `rebuilding`, `weights_transfer`, `node_lost`, `swarm_rebuilt` |

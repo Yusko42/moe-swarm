@@ -26,7 +26,7 @@ cgroup на прогон либо проверенный сброс `memory.peak
 ### Заголовки
 
 - `registry/node_registry.hpp` — `NodeRegistry`, `NodeRecord`,
-  `MemoryBudget`, `timeouts::*`, `kPlacementMismatchLayerThreshold`.
+  `MemoryBudget`, `timeouts::*`.
 - `registry/states.hpp` — доменные типы: `NodeRole`, `OperationPhase`,
   `AvailabilityContext`, `BaseMeasurementMode`, `ObserveResult`,
   `LayerRange`, `Measurements`, `NodeCaps`, `DesiredState`,
@@ -56,8 +56,8 @@ using types::RpcState;
 | `LayerRange` | `initiator` | `[first, end)`, `empty()` при `first >= end` |
 | `Measurements` | `initiator` | `rtt_us` (0 = не измерено), `bandwidth_bps` (0 = не измерено), `cpu_score` — §7.4. Реестр хранит, не измеряет |
 | `NodeCaps` | `initiator` | `cores`, `memory_bandwidth_bps` — §6.1 caps; для `planner` |
-| `DesiredState` | `initiator` | `deployment_id` + `layers` + `action` + `command_id` — желаемая раскладка и команда агенту |
-| `ObservedState` | `initiator` | `deployment_id` + `rpc_state` + `rpc_port` + `seq` + `measurements` + `memory_current_bytes` / `memory_limit_bytes` / `memory_peak_bytes` + `memory_deployment_id` + `command_results` + `last_seen` — что узел репортит в heartbeat (§6.1). Метрики памяти привязаны к deployment, для которого они сняты. **Не содержит `layers`**: раскладка приходит отдельным `mark_verified()` от autopilot |
+| `DesiredState` | `initiator` | `deployment_id` + `layers` + `action` (`types::Action`) + optional `rpc` (`mem_limit_bytes`, `rpc_mem_mib`, `threads`, `deadline`) — желаемое состояние агента; параметры `rpc` передаются только для `rpc_running` |
+| `ObservedState` | `initiator` | `deployment_id` + `rpc_state` + `rpc_port` + `seq` + `measurements` + `memory_current_bytes` / `memory_limit_bytes` / `memory_peak_bytes` + `memory_deployment_id` + `last_seen` — что узел репортит в heartbeat (§6.1). Метрики памяти привязаны к deployment, для которого они сняты. **Не содержит `layers`**: раскладка приходит отдельным `mark_verified()` от autopilot |
 | `VerifiedLayers` | `initiator` | `deployment_id` + `range` — результат сверки autopilot'ом. Недействителен для другого `deployment_id` |
 | `BaseMeasurement` | `initiator` | `mode` + `prompt_tps` + `gen_tps` + `captured_at` |
 | `MemoryBudget` | `initiator` | `limit_bytes` + `available_bytes` — лимит `--memory` и `MemAvailable` при подключении |
@@ -66,7 +66,7 @@ using types::RpcState;
 Константы:
 
 - `kNoDeployment = 0` — sentinel отсутствия развёртывания.
-- `kPlacementMismatchLayerThreshold = 1` — порог расхождения слоёв между `desired` и `verified` для `placement_mismatch()`.
+- `placement_mismatch()` сравнивает полный диапазон `desired.layers` с `verified_layers.range` без допуска.
 
 ### Функции
 

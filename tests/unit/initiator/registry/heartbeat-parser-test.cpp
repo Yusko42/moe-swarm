@@ -25,6 +25,16 @@ ObservedState make_previous() {
 
 json parse(const char* text) { return json::parse(text, nullptr, false); }
 
+TEST(HeartbeatParser, ResetsMeasurementsOnNewDeploymentAndRejectsInvalidCpu) {
+    const auto fresh =
+        parse_heartbeat(parse(R"({"rpc":{"deployment_id":2},"memory":{"available_bytes":123}})"), make_previous());
+    ASSERT_TRUE(fresh);
+    EXPECT_EQ(fresh->measurements.available_bytes, 123U);
+    EXPECT_EQ(fresh->measurements.cpu_score, 0);
+    EXPECT_EQ(fresh->measurements.bandwidth_bps, 0U);
+    EXPECT_FALSE(parse_heartbeat(parse(R"({"measurements":{"cpu_score":-1}})"), make_previous()));
+}
+
 TEST(HeartbeatParser, PreservesPreviousWhenBodyOmitsFields) {
     const auto previous = make_previous();
     const auto result = parse_heartbeat(parse(R"({})"), previous);

@@ -1,6 +1,9 @@
+#include <boost/asio/co_spawn.hpp>
 #include <boost/asio/ip/host_name.hpp>
 #include <boost/asio/ip/udp.hpp>
 #include <boost/asio/signal_set.hpp>
+#include <boost/asio/thread_pool.hpp>
+#include <boost/asio/use_awaitable.hpp>
 #include <csignal>
 #include <cstdlib>
 #include <filesystem>
@@ -92,16 +95,28 @@ class Actions final : public NeighborConsoleActions {
    private:
     const JoinOptions& options_;
 };
-int run_session(asio::io_context& io, const JoinOptions& options, agent::AgentConfig config, types::CpuScore score) {
+
+constexpr measure::CpuMeasureOptions kCpuOptions{.working_set_bytes = 128U << 20U,
+                                                 .reference_bandwidth_Bps = 10'000'000'000ULL};
+
+asio::awaitable<agent::Measurements> measure_node(std::stop_token stop) {
+    const auto cpu = measure::CpuMeasure::run(kCpuOptions, stop);
+    if (!cpu) throw std::runtime_error("Замер CPU отменён");
+    agent::Measurements result;
+    result.cpu_score = cpu->cpu_score;
+    result.available_bytes = measure::MemoryMeasure::host_memory().mem_available_bytes;
+    co_return result;
+}
+
+int run_session(asio::io_context& io, const JoinOptions& options, agent::AgentConfig config) {
     bool connected = false;
     auto exit_reason = agent::ExitReason::Stopped;
     Actions actions{options};
     NeighborConsole console{io, actions, std::cout};
     agent::AgentCallbacks callbacks;
-    callbacks.measure = [score](std::stop_token) -> asio::awaitable<agent::Measurements> {
-        agent::Measurements value;
-        value.cpu_score = score;
-        co_return value;
+    asio::thread_pool worker{1};
+    callbacks.measure = [&worker](std::stop_token stop) -> asio::awaitable<agent::Measurements> {
+        co_return co_await asio::co_spawn(worker, measure_node(stop), asio::use_awaitable);
     };
     callbacks.on_observed = [&](const agent::Observed& state) {
         if (!connected && state.session && state.node_state != types::NodeState::Left) {
@@ -138,14 +153,12 @@ int run_session(asio::io_context& io, const JoinOptions& options, agent::AgentCo
 int run_join_runtime(const JoinOptions& options) {
     asio::io_context io;
     auto config = make_config(io, options);
-    // Замер нужен уже для регистрации. Повторно используем его без блокировки heartbeat.
-    const auto cpu =
-        measure::CpuMeasure::run({.working_set_bytes = 128U << 20U, .reference_bandwidth_Bps = 10'000'000'000ULL});
+    const auto cpu = measure::CpuMeasure::run(kCpuOptions);
     if (!cpu) throw std::runtime_error("Замер CPU отменён");
     config.registration.cores = cpu->cpu.logical_cpus;
     config.registration.flags = cpu->cpu.flags;
     config.registration.mem_bw_Bps = cpu->mem_bw_Bps;
 
-    return run_session(io, options, std::move(config), cpu->cpu_score);
+    return run_session(io, options, std::move(config));
 }
 }  // namespace swarm::neighbor

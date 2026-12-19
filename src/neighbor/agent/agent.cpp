@@ -169,6 +169,9 @@ class Agent::Session : public std::enable_shared_from_this<Session> {
             value.progress_pct = observed_.measurements.progress_pct;
         else if (value.progress_pct)
             external_progress_ = true;
+        // Passive transfer updates do not replace the completed CPU/memory sample.
+        value.available_bytes = observed_.measurements.available_bytes;
+        if (observed_.measurements.cpu_score > 0) value.cpu_score = observed_.measurements.cpu_score;
         observed_.measurements = value;
         if (value.progress_pct && rpc_.active() && !rpc_.stopping()) apply_progress(*value.progress_pct);
     }
@@ -397,8 +400,7 @@ class Agent::Session : public std::enable_shared_from_this<Session> {
             }
         } else {
             attempted_.clear();
-            observed_.measurements.progress_pct.reset();
-            observed_.measurements.bandwidth_Bps = 0;
+            observed_.measurements = {};
         }
         // noop не отменяет выполняющийся замер и не останавливает RPC того же развёртывания.
         const bool noop = same_deployment && next.action == types::Action::Noop;
@@ -508,7 +510,12 @@ class Agent::Session : public std::enable_shared_from_this<Session> {
                 else {
                     try {
                         check_measurements(value);
-                        self->observed_.measurements = value;
+                        if (value.cpu_score <= 0 || !value.available_bytes) {
+                            throw std::invalid_argument("Неполный замер CPU или памяти");
+                        }
+                        auto& measured = self->observed_.measurements;
+                        measured.cpu_score = value.cpu_score;
+                        measured.available_bytes = value.available_bytes;
                         self->observed_.node_state = types::NodeState::Idle;
                     } catch (const std::exception&) {
                         self->observed_.last_error = types::ErrorCode::ProtocolError;

@@ -140,6 +140,8 @@ struct Measurements {
     std::uint32_t rtt_us = 0;
     std::uint64_t bandwidth_bps = 0;
     double cpu_score = 0.0;
+    std::uint64_t available_bytes = 0;
+    std::chrono::steady_clock::time_point completed_at{};
 };
 
 // Static capabilities reported in the caps field at registration.
@@ -202,6 +204,7 @@ enum class ObserveResult : std::uint8_t {
     Ok,
     VersionMismatch,
     UnknownNode,
+    Invalid,
     Stale,  // seq <= last known seq
 };
 

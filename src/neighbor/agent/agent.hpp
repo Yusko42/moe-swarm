@@ -34,6 +34,7 @@ struct Measurements {
     types::CpuScore cpu_score = 0;
     types::BandwidthBps bandwidth_Bps = 0;
     std::optional<unsigned int> progress_pct;
+    types::Bytes available_bytes = 0;
 };
 
 struct AgentConfig {
@@ -41,7 +42,7 @@ struct AgentConfig {
     net::Endpoint rpc_listen;
     std::filesystem::path rpc_executable;
     std::filesystem::path rpc_output;
-    std::filesystem::path log_file;  ///< JSON-журнал агента, отдельно от вывода RPC.
+    std::filesystem::path log_file;      ///< JSON-журнал агента, отдельно от вывода RPC.
     std::filesystem::path rpc_launcher;  ///< По умолчанию — swarm-agent-rpc-launcher рядом с приложением.
     std::filesystem::path cpu_backend_directory;
     std::map<std::string, std::string> cpu_backend_sha256;  ///< Имена libggml-cpu-*.so и эталонные SHA-256 сборки.

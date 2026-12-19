@@ -251,7 +251,8 @@ class AgentTest : public ::testing::Test {
             measure_callback_ ? measure_callback_ : [this](std::stop_token token) -> asio::awaitable<Measurements> {
             EXPECT_FALSE(token.stop_requested());
             ++measures_;
-            co_return Measurements{.cpu_score = 1.0, .bandwidth_Bps = 0, .progress_pct = std::nullopt};
+            co_return Measurements{
+                .cpu_score = 1.0, .bandwidth_Bps = 0, .progress_pct = std::nullopt, .available_bytes = 123456};
         };
         callbacks.on_observed = [this](const Observed& observed) {
             if (observed_hook_) observed_hook_(observed);
@@ -372,6 +373,26 @@ class AgentTest : public ::testing::Test {
     bool final_snapshot_seen_ = false;
     std::optional<std::chrono::steady_clock::time_point> disband_requested_;
 };
+
+TEST_F(AgentTest, MeasureReturnsFreshMemoryAndCpuOncePerDeployment) {
+    heartbeat_hook_ = [this](const Json& body) {
+        if (pulses_.size() == 2 || pulses_.size() == 3) {
+            EXPECT_EQ(body.at("measurements").at("cpu_score"), 1.0);
+            EXPECT_EQ(body.at("memory").at("available_bytes"), 123456);
+            EXPECT_EQ(measures_, 1U);
+            if (pulses_.size() == 3) assignment_ = desired("measure", 2);
+        }
+        if (pulses_.size() >= 4) {
+            EXPECT_EQ(body.at("rpc").at("deployment_id"), 2);
+            EXPECT_EQ(body.at("measurements").at("cpu_score"), 1.0);
+            EXPECT_EQ(measures_, 2U);
+            agent_->stop();
+        }
+    };
+    launch();
+    run();
+    EXPECT_GE(pulses_.size(), 4U);
+}
 
 TEST_F(AgentTest, RepeatedMeasureIsIdempotentAndHeartbeatsContinue) {
     launch();

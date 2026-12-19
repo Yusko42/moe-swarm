@@ -64,6 +64,16 @@ TEST(PlannerBridgeTest, InitiatorAndEligibleNeighboursArePassed) {
     EXPECT_EQ(input.nodes.rpc.front().rtt_us, 400U);
 }
 
+TEST(PlannerBridgeTest, UsesMeasuredCpuAndCapsMemoryByAvailableBytes) {
+    auto node = make_record("n2", NodeRole::Neighbor, types::NodeState::Idle, 8ULL * types::kGib);
+    node.observed.measurements.available_bytes = 3 * types::kGib;
+    node.observed.measurements.cpu_score = 1.75;
+    const auto input = build_planner_input({node});
+    ASSERT_EQ(input.nodes.rpc.size(), 1U);
+    EXPECT_EQ(input.nodes.rpc.front().memory_limit_bytes, 3 * types::kGib);
+    EXPECT_DOUBLE_EQ(input.nodes.rpc.front().cpu_score, 1.75);
+}
+
 TEST(PlannerBridgeTest, PlannedRangesCoverPrefixAndSuffix) {
     NodeIdMap ids;
     const auto a = ids.assign("n2");

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <utility>
 
 namespace swarm::initiator {
@@ -109,8 +110,28 @@ ObserveResult NodeRegistry::observe(const std::string& node_id, const ObservedSt
         return ObserveResult::Stale;
     }
 
+    const auto& sample = observed.measurements;
+    if (!std::isfinite(sample.cpu_score) || sample.cpu_score < 0 || sample.available_bytes > INT64_MAX ||
+        sample.bandwidth_bps > INT64_MAX || sample.rtt_us > INT32_MAX) {
+        return ObserveResult::Invalid;
+    }
+    const auto previous = node.observed.measurements;
+    const bool same_deployment = node.observed.deployment_id == observed.deployment_id;
     node.observed = observed;
     node.observed.last_seen = clock_();
+    auto& measured = node.observed.measurements;
+    measured.completed_at = {};
+    if (same_deployment) {
+        if (!measured.cpu_score) measured.cpu_score = previous.cpu_score;
+        if (!measured.available_bytes) measured.available_bytes = previous.available_bytes;
+        if (!measured.rtt_us) measured.rtt_us = previous.rtt_us;
+        if (!measured.bandwidth_bps) measured.bandwidth_bps = previous.bandwidth_bps;
+        measured.completed_at = previous.completed_at;
+    }
+    if (measured.available_bytes && measured.cpu_score > 0 &&
+        measured.completed_at == std::chrono::steady_clock::time_point{}) {
+        measured.completed_at = node.observed.last_seen;
+    }
 
     // Left is terminal; Lost is not (a subsequent observe() recovers it).
     if (node.state != types::NodeState::Left) {

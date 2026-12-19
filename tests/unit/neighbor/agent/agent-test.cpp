@@ -600,9 +600,20 @@ TEST_F(AgentTest, ForeignDeploymentFencesRpcEvenWithMalformedParameters) {
     EXPECT_EQ(rpc_starts(), 1U);
 }
 
+TEST_F(AgentTest, RejectsRpcBudgetAboveNodeLimitBeforeLaunch) {
+    assignment_ = desired("rpc_running");
+    assignment_["rpc_mem_mib"] = 1025;  // The node provides 1 GiB.
+    observed_hook_ = [this](const Observed& observed) {
+        if (observed.last_error == types::ErrorCode::InsufficientMemory) agent_->stop();
+    };
+    launch();
+    run(2s);
+    EXPECT_EQ(agent_->observed().last_error, types::ErrorCode::InsufficientMemory);
+    EXPECT_EQ(rpc_starts(), 0U);
+}
+
 TEST_F(AgentTest, ForkExecUsesDesiredArgumentsAndInheritsScope) {
     assignment_ = desired("rpc_running");
-    assignment_["rpc_mem_mib"] = 96;
     assignment_["threads"] = 2;
     registration_cores_ = 2;
     heartbeat_hook_ = [](const Json&) {};
@@ -613,20 +624,18 @@ TEST_F(AgentTest, ForkExecUsesDesiredArgumentsAndInheritsScope) {
         pid_t parent = 0;
         int death_signal = 0;
         std::string rdma;
-        unsigned int memory = 0;
         unsigned int threads = 0;
         std::string host;
         unsigned int port = 0;
         std::string child_group;
         std::ifstream metadata(directory_ / "rpc.log.meta");
-        EXPECT_TRUE(static_cast<bool>(metadata >> child >> parent >> death_signal >> rdma >> memory >> threads >>
-                                      host >> port >> child_group));
+        EXPECT_TRUE(static_cast<bool>(metadata >> child >> parent >> death_signal >> rdma >> threads >> host >> port >>
+                                      child_group));
         EXPECT_GT(child, 0);
         EXPECT_NE(child, ::getpid());
         EXPECT_EQ(parent, ::getpid());
         EXPECT_EQ(death_signal, SIGKILL);
         EXPECT_EQ(rdma, "1");
-        EXPECT_EQ(memory, 96U);
         EXPECT_EQ(threads, 2U);
         EXPECT_EQ(host, "127.0.0.1");
         EXPECT_EQ(port, rpc_port_);

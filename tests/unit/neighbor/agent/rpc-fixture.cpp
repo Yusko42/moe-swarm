@@ -12,12 +12,12 @@
 #include <string_view>
 
 int main(int argc, char** argv) {
-    if (argc != 9 || std::string_view(argv[1]) != "-H" || std::string_view(argv[3]) != "-p" ||
-        std::string_view(argv[5]) != "-m" || std::string_view(argv[7]) != "-t")
+    // Match the pinned ggml-rpc-server CLI. It rejects the legacy -m flag.
+    if (argc != 7 || std::string_view(argv[1]) != "-H" || std::string_view(argv[3]) != "-p" ||
+        std::string_view(argv[5]) != "-t")
         return 1;
-    const auto memory = std::stoul(argv[6]);
-    const auto threads = std::stoul(argv[8]);
-    if (memory == 0 || threads == 0) return 1;
+    const auto threads = std::stoul(argv[6]);
+    if (threads == 0) return 1;
     const auto* rdma = std::getenv("GGML_RPC_NO_RDMA");
     const auto* log = std::getenv("SWARM_AGENT_TEST_LOG");
     if (rdma == nullptr || std::string_view(rdma) != "1" || log == nullptr) return 2;
@@ -40,8 +40,8 @@ int main(int argc, char** argv) {
         std::string group;
         std::getline(membership, group);
         std::ofstream metadata(std::string(log) + ".meta", std::ios::app);
-        metadata << ::getpid() << ' ' << ::getppid() << ' ' << death_signal << ' ' << rdma << ' ' << memory << ' '
-                 << threads << ' ' << argv[2] << ' ' << argv[4] << ' ' << group << '\n';
+        metadata << ::getpid() << ' ' << ::getppid() << ' ' << death_signal << ' ' << rdma << ' ' << threads << ' '
+                 << argv[2] << ' ' << argv[4] << ' ' << group << '\n';
     }
     {
         std::ofstream output(log, std::ios::app);

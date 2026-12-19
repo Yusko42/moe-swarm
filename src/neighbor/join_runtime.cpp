@@ -28,7 +28,7 @@ std::string digest(const fs::path& path) { return auth::sha256_hex(auth::sha256_
 agent::AgentConfig make_config(asio::io_context& io, const JoinOptions& options) {
     agent::AgentConfig config;
     config.initiator = {options.ip, options.port};
-    // UDP connect выбирает локальный адрес маршрута без отправки пакета.
+    // UDP connect selects the local address for the route without sending a packet.
     asio::ip::udp::socket route{io, asio::ip::udp::v4()};
     route.connect({asio::ip::make_address_v4(options.ip), options.port});
     config.rpc_listen = {route.local_endpoint().address().to_string(), 50052};
@@ -42,7 +42,7 @@ agent::AgentConfig make_config(asio::io_context& io, const JoinOptions& options)
     config.log_file = fs::absolute("neighbor.jsonl");
     config.rpc_output = fs::absolute("neighbor-rpc.log");
 
-    // Временный снимок локальной сборки до появления эталонного манифеста.
+    // Temporary snapshot of the local build until a reference manifest is available.
     auto& registration = config.registration;
     registration.binary_sha256 = digest(config.rpc_executable);
     for (const auto& entry : fs::directory_iterator(dir)) {
@@ -57,7 +57,7 @@ agent::AgentConfig make_config(asio::io_context& io, const JoinOptions& options)
     }
     registration.node_hw_id = digest(fs::exists("/etc/machine-id") ? "/etc/machine-id" : "/etc/hostname");
     registration.hostname = asio::ip::host_name();
-    // Версия закреплённого подмодуля external/llama и RPC_PROTO_MAJOR_VERSION.
+    // Pinned external/llama submodule revision and RPC_PROTO_MAJOR_VERSION.
     registration.engine_commit = "cd959bae99ff4bed22bef2604f45241c09bbb8c8";
     registration.ggml_rpc_version = 8;
     registration.ram_bytes = options.memory_gib * types::kGib;

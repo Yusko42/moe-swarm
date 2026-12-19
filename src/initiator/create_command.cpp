@@ -160,8 +160,18 @@ int run_initiator(const CreateOptions& options, std::uint64_t available) {
             }
         } else if (const auto* timer = std::get_if<TimerExpired>(&event)) {
             pilot.on_timer(timer->timer_id, timer->deployment_id);
-        } else if (std::holds_alternative<ProcessExited>(event)) {
-            // Process exit notifications will be consumed by autopilot once it is implemented.
+        } else if (const auto* exited = std::get_if<ProcessExited>(&event)) {
+            // Ignore stale notifications from an older engine instance.
+            const auto status = engine.status();
+            const auto deployment_matches =
+                exited->deployment_id == 0 || status.deployment_id == exited->deployment_id;
+            if (deployment_matches && status.rpc_state == types::RpcState::Failed) {
+                const auto deployment_id =
+                    exited->deployment_id != 0 ? exited->deployment_id : status.deployment_id;
+                const auto code =
+                    status.last_error.has_value() ? engine::to_error_code(*status.last_error) : exited->error_code;
+                pilot.on_engine_exited(deployment_id, code);
+            }
         } else if (std::holds_alternative<NodeLivenessCheck>(event)) {
             const auto swarm_state = pilot.state();
             if (swarm_state != types::SwarmState::Disbanding && swarm_state != types::SwarmState::Failed) {

@@ -90,9 +90,14 @@ struct TimerExpired {
     types::DeploymentId deployment_id = 0;  // Added to allow autopilot to ignore stale timers after rebuild/cancel
 };
 
+// Unexpected termination of a managed child process (for example, the
+// engine). Expected stops do not produce this event. deployment_id and
+// error_code fence stale notifications and carry the classified failure.
 struct ProcessExited {
     std::int64_t pid = 0;
     int exit_code = 0;
+    types::DeploymentId deployment_id = 0;
+    types::ErrorCode error_code = types::ErrorCode::EngineCrashed;
 };
 
 struct ConsoleCommand {

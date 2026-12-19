@@ -120,12 +120,6 @@ std::uint64_t available_ram_bytes() {
 }
 
 #endif
-int run_join_runtime(const JoinOptions& options) {
-    // Placeholder until neighbor/agent implements the node lifecycle.
-    std::cout << "Адрес роя: " << options.ip << ':' << options.port << '\n';
-    std::cout << "Память: " << options.memory_gib << " ГБ\n";
-    return EXIT_SUCCESS;
-}
 
 }  // namespace
 

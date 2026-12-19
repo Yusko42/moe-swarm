@@ -49,9 +49,27 @@ struct RpcNode {
 
 struct NodeSet {
     types::Bytes initiator_memory_limit_bytes = 0;
-    std::vector<RpcNode> rpc;  // In engine device order. Only assigned neighbors are eligible.
+    std::vector<RpcNode> rpc;  // In engine device order. Idle and assigned neighbors are eligible.
     types::BandwidthBps initiator_mem_bw_Bps = 0;
 };
+
+// Which nodes may receive layers. FT-1 p.6.1 / FT-4 p.3.5 (v0.6): every
+// connected, available node takes part; reserve nodes are not used.
+// NodeState::Assigned means "already holds verified layers" and is only
+// reachable after a successful deployment, so it must not gate the first
+// placement or a rebuild.
+// Excluded: Joining / Measuring (not measured yet), Leaving / Left (FT-6),
+// Lost (FT-1 p.6.2, p.6.6), Rejected (incompatible).
+// Consumers (autopilot, tests) must use this predicate instead of copying it.
+[[nodiscard]] constexpr bool eligible_for_layers(types::NodeState state) {
+    switch (state) {
+        case types::NodeState::Idle:
+        case types::NodeState::Assigned:
+            return true;
+        default:
+            return false;
+    }
+}
 
 struct ComputeReserve {
     types::Bytes initiator_bytes;  // Includes the initiator's input buffer.

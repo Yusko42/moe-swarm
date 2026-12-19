@@ -130,12 +130,12 @@ std::optional<CapacityPlan> calculate_capacity(const ModelMemory& memory, const 
                         .devices = {{.budget = cpu_available, .capacity = cpu_available / layer_cost}}};
     const bool full_offload = result.devices.front().capacity == 0;
 
-    std::set<types::NodeId> assigned;
+    std::set<types::NodeId> seen;
     for (const auto& node : nodes.rpc) {
-        if (node.state != types::NodeState::Assigned) {
+        if (!eligible_for_layers(node.state)) {
             continue;
         }
-        if (!assigned.insert(node.node_id).second) {
+        if (!seen.insert(node.node_id).second) {
             return std::nullopt;
         }
         result.provided = capped_sum(result.provided, node.memory_limit_bytes);

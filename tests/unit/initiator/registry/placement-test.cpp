@@ -42,7 +42,7 @@ TEST(NodeRegistryPlacement, MarkVerified_RejectsExitedNode) {
     EXPECT_FALSE(registry.find(rec.node_id)->verified_layers.has_value());
 }
 
-TEST(NodeRegistryPlacement, PlacementMismatch_ComparesLayerCountsWithinThreshold) {
+TEST(NodeRegistryPlacement, PlacementMismatchRequiresExactRangeMatch) {
     struct Case {
         const char* name;
         std::optional<LayerRange> desired;
@@ -54,8 +54,9 @@ TEST(NodeRegistryPlacement, PlacementMismatch_ComparesLayerCountsWithinThreshold
         {"desired but not verified yet", LayerRange{0, 24}, std::nullopt, false},
         {"both absent", std::nullopt, std::nullopt, false},
         {"exact match", LayerRange{0, 24}, LayerRange{0, 24}, false},
-        {"verified off by one, threshold is >1", LayerRange{0, 24}, LayerRange{0, 25}, false},
-        {"verified empty, desired one", LayerRange{0, 1}, LayerRange{5, 5}, false},
+        {"verified off by one", LayerRange{0, 24}, LayerRange{0, 25}, true},
+        {"verified empty, desired one", LayerRange{0, 1}, LayerRange{5, 5}, true},
+        {"same count, different boundaries", LayerRange{0, 24}, LayerRange{1, 25}, true},
         {"diverges by two", LayerRange{0, 24}, LayerRange{0, 26}, true},
         {"verified shorter by ten", LayerRange{0, 24}, LayerRange{0, 14}, true},
         {"desired empty, verified one", LayerRange{5, 5}, LayerRange{0, 2}, true},

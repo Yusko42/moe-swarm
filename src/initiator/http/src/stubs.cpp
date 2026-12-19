@@ -34,7 +34,7 @@ JoinReply StubAgentBackend::join(const JoinRequest& request) {
         reply.token = std::string{kStubToken};
         reply.heartbeat_ms = kDefaultHeartbeatMs;
         reply.loss_timeout_ms = kDefaultLossTimeoutMs;
-        reply.desired = DesiredAction{"measure", 0};
+        reply.desired.action = types::Action::Measure;
         return reply;
     }
 
@@ -52,7 +52,7 @@ JoinReply StubAgentBackend::join(const JoinRequest& request) {
     reply.token = std::string{kStubToken};
     reply.heartbeat_ms = kDefaultHeartbeatMs;
     reply.loss_timeout_ms = kDefaultLossTimeoutMs;
-    reply.desired = DesiredAction{"measure", 0};
+    reply.desired.action = types::Action::Measure;
     return reply;
 }
 
@@ -72,7 +72,7 @@ std::optional<HeartbeatReply> StubAgentBackend::heartbeat(const HeartbeatRequest
     HeartbeatReply reply;
     reply.server_ts_mono_ns = steady_now_ns();
     reply.node_state = node.leave_pending ? "leaving" : "idle";
-    reply.desired = DesiredAction{node.leave_pending ? "leave_allowed" : "measure", 0};
+    reply.desired.action = node.leave_pending ? types::Action::LeaveAllowed : types::Action::Measure;
     reply.next_heartbeat_ms = kDefaultHeartbeatMs;
     reply.loss_timeout_ms = kDefaultLossTimeoutMs;
     return reply;

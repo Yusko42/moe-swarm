@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -38,6 +39,9 @@ namespace {
     request.rtt_us = 420;
     request.bandwidth_bps = 112000000ULL;
     request.cpu_score = 1.0;
+    request.memory_used_bytes = 5010112512ULL;
+    request.memory_limit_bytes = 8589934592ULL;
+    request.memory_peak_bytes = 5203034112ULL;
     return request;
 }
 
@@ -52,7 +56,7 @@ TEST(RegistryAgentBackend, JoinUsesExistingNodeRegistry) {
     EXPECT_FALSE(reply.node_id.empty());
     EXPECT_EQ(reply.heartbeat_ms, kDefaultHeartbeatMs);
     EXPECT_EQ(reply.loss_timeout_ms, kDefaultLossTimeoutMs);
-    EXPECT_EQ(reply.desired.action, "measure");
+    EXPECT_EQ(reply.desired.action, types::Action::Measure);
     EXPECT_EQ(reply.desired.deployment_id, 0);
 
     const auto nodes = registry.snapshot();
@@ -79,7 +83,7 @@ TEST(RegistryAgentBackend, HeartbeatObservesAndDropsStaleSequence) {
     const auto result = backend.heartbeat(make_heartbeat(join, 1));
     ASSERT_TRUE(result.has_value());
     EXPECT_EQ(result->node_state, "idle");
-    EXPECT_EQ(result->desired.action, "measure");
+    EXPECT_EQ(result->desired.action, types::Action::Measure);
     EXPECT_EQ(result->next_heartbeat_ms, kDefaultHeartbeatMs);
     EXPECT_GT(result->server_ts_mono_ns, 0U);
 
@@ -92,14 +96,20 @@ TEST(RegistryAgentBackend, HeartbeatObservesAndDropsStaleSequence) {
     EXPECT_EQ(nodes.front().observed.measurements.rtt_us, 420U);
     EXPECT_EQ(nodes.front().observed.measurements.bandwidth_bps, 112000000ULL);
     EXPECT_DOUBLE_EQ(nodes.front().observed.measurements.cpu_score, 1.0);
+    EXPECT_EQ(nodes.front().observed.memory_current_bytes, 5010112512ULL);
+    EXPECT_EQ(nodes.front().observed.memory_limit_bytes, 8589934592ULL);
+    EXPECT_EQ(nodes.front().observed.memory_peak_bytes, 5203034112ULL);
+    EXPECT_EQ(nodes.front().observed.memory_deployment_id, 7U);
 
     auto stale = make_heartbeat(join, 1);
     stale.rpc_state = RpcState::Failed;
+    stale.memory_peak_bytes = 1U;
     const auto stale_result = backend.heartbeat(stale);
     ASSERT_TRUE(stale_result.has_value());
     nodes = registry.snapshot();
     EXPECT_EQ(nodes.front().observed.seq, 1U);
     EXPECT_EQ(nodes.front().observed.rpc_state, RpcState::Running);
+    EXPECT_EQ(nodes.front().observed.memory_peak_bytes, 5203034112ULL);
 
     auto unknown = make_heartbeat(join, 2);
     unknown.node_id = "00000000-0000-4000-8000-000000000999";
@@ -108,6 +118,95 @@ TEST(RegistryAgentBackend, HeartbeatObservesAndDropsStaleSequence) {
     auto wrong_swarm = make_heartbeat(join, 2);
     wrong_swarm.swarm_id = "00000000-0000-4000-8000-000000000999";
     EXPECT_FALSE(backend.heartbeat(wrong_swarm).has_value());
+}
+
+TEST(RegistryAgentBackend, PublishesRpcLaunchParametersFromDesiredState) {
+    NodeRegistry registry;
+    RegistryAgentBackend backend{registry};
+    const auto join = backend.join(make_join_request());
+    const auto internal_node_id = registry.snapshot().front().node_id;
+
+    DesiredState desired;
+    desired.deployment_id = 7;
+    desired.action = types::Action::RpcRunning;
+    desired.rpc = RpcLaunchParameters{
+        .mem_limit_bytes = 8589934592ULL,
+        .rpc_mem_mib = 4659,
+        .threads = 8,
+        .deadline = std::chrono::milliseconds{180000},
+    };
+    ASSERT_TRUE(registry.set_desired(internal_node_id, desired));
+
+    const auto reply = backend.heartbeat(make_heartbeat(join, 1));
+    ASSERT_TRUE(reply.has_value());
+    EXPECT_EQ(reply->desired.action, types::Action::RpcRunning);
+    EXPECT_EQ(reply->desired.deployment_id, 7U);
+    ASSERT_TRUE(reply->desired.rpc.has_value());
+    EXPECT_EQ(*reply->desired.rpc, *desired.rpc);
+}
+
+TEST(RegistryAgentBackend, StoresDeploymentTelemetryAndRejectsOlderDeployment) {
+    NodeRegistry registry;
+    RegistryAgentBackend backend{registry};
+    const auto join = backend.join(make_join_request());
+
+    auto initial = make_heartbeat(join, 1);
+    initial.progress_pct = 75;
+    initial.rpc_memory_current_bytes = 4831838208ULL;
+    initial.last_error_present = true;
+    initial.last_error = "loading_failed";
+
+    ASSERT_TRUE(backend.heartbeat(initial).has_value());
+
+    auto nodes = registry.snapshot();
+    ASSERT_EQ(nodes.size(), 1U);
+    const auto internal_node_id = nodes.front().node_id;
+
+    EXPECT_EQ(nodes.front().observed.progress_pct, 75);
+    EXPECT_EQ(nodes.front().observed.rpc_memory_current_bytes, 4831838208ULL);
+    EXPECT_EQ(nodes.front().observed.last_error, "loading_failed");
+
+    DesiredState next_deployment;
+    next_deployment.deployment_id = 8;
+    ASSERT_TRUE(registry.set_desired(internal_node_id, next_deployment));
+
+    auto stale = make_heartbeat(join, 2);
+    stale.progress_pct = 10;
+    stale.rpc_memory_current_bytes = 100ULL;
+    stale.last_error_present = true;
+    stale.last_error = "stale_error";
+
+    ASSERT_TRUE(backend.heartbeat(stale).has_value());
+
+    nodes = registry.snapshot();
+    ASSERT_EQ(nodes.size(), 1U);
+    EXPECT_EQ(nodes.front().observed.deployment_id, 7U);
+    EXPECT_EQ(nodes.front().observed.progress_pct, 75);
+    EXPECT_EQ(nodes.front().observed.rpc_memory_current_bytes, 4831838208ULL);
+    EXPECT_EQ(nodes.front().observed.last_error, "loading_failed");
+
+    auto current = make_heartbeat(join, 3);
+    current.deployment_id = 8;
+    current.progress_pct = 0;
+    current.rpc_memory_current_bytes = 200ULL;
+    current.last_error_present = true;
+    current.last_error.reset();
+    current.memory_used_bytes.reset();
+    current.memory_limit_bytes.reset();
+    current.memory_peak_bytes.reset();
+
+    ASSERT_TRUE(backend.heartbeat(current).has_value());
+
+    nodes = registry.snapshot();
+    ASSERT_EQ(nodes.size(), 1U);
+    EXPECT_EQ(nodes.front().observed.deployment_id, 8U);
+    EXPECT_EQ(nodes.front().observed.progress_pct, 0);
+    EXPECT_EQ(nodes.front().observed.rpc_memory_current_bytes, 200ULL);
+    EXPECT_FALSE(nodes.front().observed.last_error.has_value());
+    EXPECT_FALSE(nodes.front().observed.memory_current_bytes.has_value());
+    EXPECT_FALSE(nodes.front().observed.memory_limit_bytes.has_value());
+    EXPECT_FALSE(nodes.front().observed.memory_peak_bytes.has_value());
+    EXPECT_EQ(nodes.front().observed.memory_deployment_id, 8U);
 }
 
 TEST(RegistryStateProvider, BuildsSnapshotFromRegistryAndAddress) {
@@ -143,6 +242,32 @@ TEST(RegistryStateProvider, BuildsSnapshotFromRegistryAndAddress) {
     const auto rebuilding = provider.snapshot();
     EXPECT_EQ(rebuilding.model_state, "rebuild_pending");
     EXPECT_TRUE(rebuilding.rebuild_pending);
+}
+
+TEST(RegistryStateProvider, IncludesAutopilotDeploymentState) {
+    NodeRegistry registry;
+    registry.set_model_state(ModelState::Placing);
+
+    DeploymentSnapshot deployment{
+        .state = "deploying",
+        .phase = "loading_weights",
+        .actual_tok_s = 12.5,
+    };
+    RegistryStateProvider provider{registry, {}, nullptr, 0, [&deployment] { return deployment; }};
+
+    auto snapshot = provider.snapshot();
+    EXPECT_EQ(snapshot.state, "deploying");
+    ASSERT_TRUE(snapshot.deploy_phase.has_value());
+    EXPECT_EQ(*snapshot.deploy_phase, "loading_weights");
+    EXPECT_DOUBLE_EQ(snapshot.speeds.actual_tok_s, 12.5);
+
+    deployment.state = "ready";
+    deployment.phase.reset();
+    deployment.actual_tok_s = 24.0;
+    snapshot = provider.snapshot();
+    EXPECT_EQ(snapshot.state, "ready");
+    EXPECT_FALSE(snapshot.deploy_phase.has_value());
+    EXPECT_DOUBLE_EQ(snapshot.speeds.actual_tok_s, 24.0);
 }
 
 TEST(RegistryAgentBackend, NotifiesOncePerMembershipAndFiltersDepartedNodesById) {
@@ -199,7 +324,7 @@ TEST(RegistryAgentBackend, DisbandRequiresFreshStoppedRpcForTheRequestedDeployme
     pulse.rpc_state = RpcState::Stopped;
     const auto first = backend.heartbeat(pulse);
     ASSERT_TRUE(first);
-    EXPECT_EQ(first->desired.action, "disband");
+    EXPECT_EQ(first->desired.action, types::Action::Disband);
     ASSERT_TRUE(backend.heartbeat(pulse));
     EXPECT_NE(registry.find(id)->state, NodeState::Left);
     pulse.seq = 2;
@@ -219,9 +344,17 @@ TEST(RegistryAgentBackend, LeaveAllowsExitOnNextHeartbeat) {
     RegistryAgentBackend backend{registry};
     const auto join = backend.join(make_join_request());
 
-    const auto before = backend.heartbeat(make_heartbeat(join, 1));
+    auto initial_heartbeat = make_heartbeat(join, 1);
+    const auto before = backend.heartbeat(initial_heartbeat);
     ASSERT_TRUE(before.has_value());
-    EXPECT_EQ(before->desired.action, "measure");
+    EXPECT_EQ(before->desired.action, types::Action::Measure);
+
+    const auto stale = backend.heartbeat(initial_heartbeat);
+    ASSERT_TRUE(stale.has_value());
+
+    auto next_heartbeat = make_heartbeat(join, 2);
+    const auto next = backend.heartbeat(next_heartbeat);
+    ASSERT_TRUE(next.has_value());
 
     const auto leave = backend.leave(LeaveRequest{.swarm_id = join.swarm_id, .node_id = join.node_id});
     ASSERT_TRUE(leave.has_value());
@@ -229,13 +362,24 @@ TEST(RegistryAgentBackend, LeaveAllowsExitOnNextHeartbeat) {
 
     const auto after = backend.heartbeat(make_heartbeat(join, 2));
     ASSERT_TRUE(after.has_value());
-    EXPECT_EQ(after->desired.action, "leave_allowed");
+    EXPECT_EQ(after->desired.action, types::Action::LeaveAllowed);
+    const auto internal_node_id = registry.snapshot().front().node_id;
+    EXPECT_TRUE(backend.is_leave_allowed(internal_node_id));
 
     const auto rejoined = backend.join(make_join_request());
     EXPECT_EQ(rejoined.node_id, join.node_id);
+    EXPECT_FALSE(backend.is_leave_allowed(internal_node_id));
     const auto after_rejoin = backend.heartbeat(make_heartbeat(rejoined, 3));
     ASSERT_TRUE(after_rejoin.has_value());
-    EXPECT_EQ(after_rejoin->desired.action, "measure");
+    EXPECT_EQ(after_rejoin->desired.action, types::Action::Measure);
+
+    const auto node = registry.snapshot().front();
+    auto desired = node.desired;
+    desired.action = types::Action::Disband;
+    ASSERT_TRUE(registry.set_desired(node.node_id, desired));
+    const auto disband = backend.heartbeat(make_heartbeat(rejoined, 4));
+    ASSERT_TRUE(disband.has_value());
+    EXPECT_EQ(disband->desired.action, types::Action::Disband);
 
     const auto repeated = backend.leave(LeaveRequest{.swarm_id = join.swarm_id, .node_id = join.node_id});
     EXPECT_TRUE(repeated.has_value());
@@ -243,6 +387,164 @@ TEST(RegistryAgentBackend, LeaveAllowsExitOnNextHeartbeat) {
     EXPECT_FALSE(
         backend.leave(LeaveRequest{.swarm_id = join.swarm_id, .node_id = "00000000-0000-4000-8000-000000000999"})
             .has_value());
+}
+
+TEST(RegistryAgentBackend, LeaveAllowedCallbackFiresOnlyOnce) {
+    NodeRegistry registry;
+    int callback_count = 0;
+    RegistryAgentBackend backend{registry, {}, [&callback_count](const NodeRecord&) { ++callback_count; }};
+    const auto join = backend.join(make_join_request());
+
+    ASSERT_TRUE(backend.leave(LeaveRequest{.swarm_id = join.swarm_id, .node_id = join.node_id}));
+    ASSERT_TRUE(backend.heartbeat(make_heartbeat(join, 1)));
+    ASSERT_TRUE(backend.heartbeat(make_heartbeat(join, 2)));
+
+    EXPECT_EQ(callback_count, 1);
+}
+
+TEST(RegistryAgentBackend, ClearsPreviousMemoryMetricsForNewDeployment) {
+    NodeRegistry registry;
+    RegistryAgentBackend backend{registry};
+    const auto join = backend.join(make_join_request());
+    ASSERT_TRUE(backend.heartbeat(make_heartbeat(join, 1)));
+
+    auto next_deployment = make_heartbeat(join, 2);
+    next_deployment.deployment_id = 8U;
+    next_deployment.memory_used_bytes = 5300000000ULL;
+    next_deployment.memory_limit_bytes.reset();
+    next_deployment.memory_peak_bytes.reset();
+    ASSERT_TRUE(backend.heartbeat(next_deployment));
+
+    const auto node = registry.snapshot().front();
+    EXPECT_EQ(node.observed.memory_deployment_id, 8U);
+    EXPECT_EQ(node.observed.memory_current_bytes, 5300000000ULL);
+    EXPECT_FALSE(node.observed.memory_limit_bytes.has_value());
+    EXPECT_FALSE(node.observed.memory_peak_bytes.has_value());
+}
+
+TEST(RegistryAgentBackend, DoesNotCarryRpcReadinessAcrossDeployments) {
+    NodeRegistry registry;
+    RegistryAgentBackend backend{registry};
+    const auto join = backend.join(make_join_request());
+
+    ASSERT_TRUE(backend.heartbeat(make_heartbeat(join, 1)));
+    const auto node_id = registry.snapshot().front().node_id;
+    ASSERT_EQ(registry.find(node_id)->observed.deployment_id, 7U);
+    ASSERT_EQ(registry.find(node_id)->observed.rpc_state, RpcState::Running);
+    ASSERT_EQ(registry.find(node_id)->observed.rpc_port, 50052U);
+
+    DesiredState next_deployment;
+    next_deployment.deployment_id = 8;
+    next_deployment.action = types::Action::RpcRunning;
+    next_deployment.layers = LayerRange{0, 4};
+    next_deployment.rpc = RpcLaunchParameters{8589934592ULL, 4096, 8, std::chrono::milliseconds{15000}};
+    ASSERT_TRUE(registry.set_desired(node_id, next_deployment));
+
+    auto starting = make_heartbeat(join, 2);
+    starting.deployment_id = 8;
+    starting.rpc_state.reset();
+    starting.rpc_port.reset();
+    starting.memory_used_bytes.reset();
+    starting.memory_limit_bytes.reset();
+    starting.memory_peak_bytes.reset();
+    ASSERT_TRUE(backend.heartbeat(starting));
+
+    auto node = registry.find(node_id);
+    ASSERT_TRUE(node.has_value());
+    EXPECT_EQ(node->observed.deployment_id, 8U);
+    EXPECT_EQ(node->observed.rpc_state, RpcState::Absent);
+    EXPECT_EQ(node->observed.rpc_port, 0U);
+
+    auto ready = make_heartbeat(join, 3);
+    ready.deployment_id = 8;
+    ready.rpc_state = RpcState::Running;
+    ready.rpc_port = 50053;
+    ASSERT_TRUE(backend.heartbeat(ready));
+
+    node = registry.find(node_id);
+    ASSERT_TRUE(node.has_value());
+    EXPECT_EQ(node->observed.deployment_id, 8U);
+    EXPECT_EQ(node->observed.rpc_state, RpcState::Running);
+    EXPECT_EQ(node->observed.rpc_port, 50053U);
+}
+
+TEST(RegistryAgentBackend, DoesNotAcceptRpcReadinessWithoutDeploymentId) {
+    NodeRegistry registry;
+    RegistryAgentBackend backend{registry};
+    const auto join = backend.join(make_join_request());
+
+    ASSERT_TRUE(backend.heartbeat(make_heartbeat(join, 1)));
+
+    const auto node_id = registry.snapshot().front().node_id;
+
+    DesiredState next_deployment;
+    next_deployment.deployment_id = 8;
+    next_deployment.action = types::Action::RpcRunning;
+    next_deployment.layers = LayerRange{0, 4};
+    next_deployment.rpc = RpcLaunchParameters{8589934592ULL, 4096, 8, std::chrono::milliseconds{15000}};
+    ASSERT_TRUE(registry.set_desired(node_id, next_deployment));
+
+    // The new deployment is observed, but RPC readiness is not confirmed yet.
+    auto starting = make_heartbeat(join, 2);
+    starting.deployment_id = 8;
+    starting.rpc_state.reset();
+    starting.rpc_port.reset();
+    starting.memory_used_bytes.reset();
+    starting.memory_limit_bytes.reset();
+    starting.memory_peak_bytes.reset();
+
+    ASSERT_TRUE(backend.heartbeat(starting));
+
+    auto node = registry.find(node_id);
+    ASSERT_TRUE(node.has_value());
+    EXPECT_EQ(node->observed.deployment_id, 8U);
+    EXPECT_EQ(node->observed.rpc_state, RpcState::Absent);
+    EXPECT_EQ(node->observed.rpc_port, 0U);
+
+    // An unscoped heartbeat must not confirm RPC readiness for deployment 8.
+    auto unscoped = make_heartbeat(join, 3);
+    unscoped.deployment_id.reset();
+    unscoped.rpc_state = RpcState::Running;
+    unscoped.rpc_port = 50053;
+    unscoped.memory_used_bytes.reset();
+    unscoped.memory_limit_bytes.reset();
+    unscoped.memory_peak_bytes.reset();
+
+    ASSERT_TRUE(backend.heartbeat(unscoped));
+
+    node = registry.find(node_id);
+    ASSERT_TRUE(node.has_value());
+    EXPECT_EQ(node->observed.deployment_id, 8U);
+    EXPECT_EQ(node->observed.rpc_state, RpcState::Absent);
+    EXPECT_EQ(node->observed.rpc_port, 0U);
+
+    // Readiness is accepted only when explicitly reported for deployment 8.
+    auto ready = make_heartbeat(join, 4);
+    ready.deployment_id = 8;
+    ready.rpc_state = RpcState::Running;
+    ready.rpc_port = 50053;
+    ready.memory_used_bytes.reset();
+    ready.memory_limit_bytes.reset();
+    ready.memory_peak_bytes.reset();
+
+    ASSERT_TRUE(backend.heartbeat(ready));
+
+    node = registry.find(node_id);
+    ASSERT_TRUE(node.has_value());
+    EXPECT_EQ(node->observed.deployment_id, 8U);
+    EXPECT_EQ(node->observed.rpc_state, RpcState::Running);
+    EXPECT_EQ(node->observed.rpc_port, 50053U);
+}
+
+TEST(RegistryAgentBackend, RejectsMemoryMetricsWithoutDeploymentId) {
+    NodeRegistry registry;
+    RegistryAgentBackend backend{registry};
+    const auto join = backend.join(make_join_request());
+
+    auto heartbeat = make_heartbeat(join, 1);
+    heartbeat.deployment_id.reset();
+    EXPECT_FALSE(backend.heartbeat(heartbeat).has_value());
+    EXPECT_FALSE(registry.snapshot().front().observed.memory_peak_bytes.has_value());
 }
 
 }  // namespace

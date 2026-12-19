@@ -496,37 +496,70 @@ tl::expected<void, EngineError> Engine::start(const LaunchConfig& config) {
 boost::asio::awaitable<tl::expected<void, EngineError>> Engine::wait_ready(milliseconds timeout) {
     const auto deadline = std::chrono::steady_clock::now() + timeout;
 
-    while (std::chrono::steady_clock::now() < deadline) {
+    while (true) {
+        const auto now = std::chrono::steady_clock::now();
+
+        if (now >= deadline) {
+            break;
+        }
+
         if (impl_->state.load() == types::RpcState::Failed) {
             co_return tl::unexpected{impl_->last_error.value_or(EngineError::ProcessCrashed)};
         }
 
-        net::Request req;
-        req.method = net::HttpMethod::Get;
-        req.path = "/health";
+        const auto remaining = std::chrono::duration_cast<milliseconds>(deadline - now);
+
+        if (remaining <= milliseconds{0}) {
+            break;
+        }
+
+        net::Request request;
+        request.method = net::HttpMethod::Get;
+        request.path = "/health";
+
+        // Каждый HTTP-запрос ограничен остатком общего deadline.
+        net::RequestOptions options;
+        options.response_timeout = remaining;
 
         try {
-            const auto resp = co_await impl_->http_client.request(impl_->endpoint(), req);
-            if (resp.status == 200) {
+            const auto response = co_await impl_->http_client.request(impl_->endpoint(), request, options);
+
+            if (response.status == 200) {
                 impl_->state.store(types::RpcState::Running);
+
                 co_return tl::expected<void, EngineError>{};
             }
         } catch (const std::system_error&) {
             if (impl_->state.load() == types::RpcState::Failed) {
                 co_return tl::unexpected{impl_->last_error.value_or(EngineError::ProcessCrashed)};
             }
+
+            // Ошибка подключения или таймаут отдельного запроса
+            // не обязательно означает смерть процесса.
+            // Продолжаем попытки до общего deadline.
         }
 
-        const auto remaining = std::chrono::duration_cast<milliseconds>(deadline - std::chrono::steady_clock::now());
-        if (remaining <= milliseconds{0}) {
+        const auto after_request = std::chrono::steady_clock::now();
+
+        if (after_request >= deadline) {
+            break;
+        }
+
+        const auto next_remaining = std::chrono::duration_cast<milliseconds>(deadline - after_request);
+
+        if (next_remaining <= milliseconds{0}) {
             break;
         }
 
         boost::asio::steady_timer timer{impl_->loop.ioc()};
-        timer.expires_after(std::min(kHealthPollInterval, remaining));
-        boost::system::error_code ec;
-        co_await timer.async_wait(boost::asio::redirect_error(boost::asio::use_awaitable, ec));
-        if (ec) {
+
+        timer.expires_after(std::min(kHealthPollInterval, next_remaining));
+
+        boost::system::error_code error;
+
+        co_await timer.async_wait(boost::asio::redirect_error(boost::asio::use_awaitable, error));
+
+        if (error) {
             break;
         }
     }
@@ -597,7 +630,7 @@ boost::asio::awaitable<void> Engine::stop() {
     }
 
     if (impl_->child->pidfd() >= 0) {
-        impl_->child->wait();
+        static_cast<void>(impl_->child->wait());
     }
 
     impl_->state.store(types::RpcState::Stopped);

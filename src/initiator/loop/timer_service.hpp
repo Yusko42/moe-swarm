@@ -27,6 +27,7 @@ class TimerService {
     TimerService(TimerService&&) = delete;
     TimerService& operator=(TimerService&&) = delete;
 
+    // For TimerExpired events, schedule() writes the assigned id into the event.
     std::uint64_t schedule(std::chrono::steady_clock::duration delay, Event event);
     bool cancel(std::uint64_t timer_id);
 

@@ -26,7 +26,7 @@
 
 #include <CLI/CLI.hpp>
 #include <boost/asio/ip/host_name.hpp>
-#include <boost/asio/steady_timer.hpp>
+#include <charconv>
 #include <chrono>
 #include <cstdlib>
 #include <functional>
@@ -43,6 +43,7 @@ namespace swarm::initiator {
 namespace {
 
 constexpr auto kDispatcherTickInterval = std::chrono::milliseconds{100};
+constexpr auto kNodeLivenessPollInterval = std::chrono::milliseconds{500};
 
 std::uint64_t available_ram_bytes() {
 #ifdef _WIN32
@@ -91,7 +92,8 @@ int run_initiator(const CreateOptions& options, std::uint64_t available) {
          .dispatcher = &chat,
          .engine = &engine,
          .timers = &timers,
-         .on_console_message = [](std::string_view message) { console::write_message(std::cout, message); }}};
+         .on_console_message = [](std::string_view message) { console::write_message(std::cout, message); },
+         .on_shutdown = [&loop] { loop.stop(); }}};
     http::HttpServer server{loop, options.port, http::default_ui_options()};
     if (!server.bind()) {
         std::cerr << "Порт " << options.port << " занят. Укажите другой параметром --port\n";
@@ -125,7 +127,16 @@ int run_initiator(const CreateOptions& options, std::uint64_t available) {
     dependencies.agent = agent;
 
     auto state = std::make_shared<http::RegistryStateProvider>(
-        registry, [&server] { return server.address(); }, chat_backend.get(), total_layers);
+        registry, [&server] { return server.address(); }, dependencies.chat.get(), total_layers,
+        [&pilot] {
+            http::DeploymentSnapshot snapshot;
+            snapshot.state = std::string{types::to_string(pilot.state())};
+            if (pilot.state() == types::SwarmState::Deploying) {
+                snapshot.phase = std::string{types::to_string(pilot.phase())};
+            }
+            snapshot.actual_tok_s = pilot.actual_tok_s();
+            return snapshot;
+        });
     dependencies.state = state;
 
     auto handle_http = http::make_event_dispatcher(std::move(dependencies));
@@ -144,11 +155,35 @@ int run_initiator(const CreateOptions& options, std::uint64_t available) {
                 pilot.on_node_left(timeout->node_id);
                 console::write_message(std::cout, console::messages::left(*name));
                 console::print_nodes(std::cout, state->snapshot());
+            } else if (pilot.state() != types::SwarmState::Disbanding && agent->is_leave_allowed(timeout->node_id)) {
+                timers.schedule(std::chrono::milliseconds{http::kDefaultHeartbeatMs}, LeaveTimeout{timeout->node_id});
             }
         } else if (const auto* timer = std::get_if<TimerExpired>(&event)) {
             pilot.on_timer(timer->timer_id, timer->deployment_id);
         } else if (std::holds_alternative<ProcessExited>(event)) {
             // Process exit notifications will be consumed by autopilot once it is implemented.
+        } else if (std::holds_alternative<NodeLivenessCheck>(event)) {
+            const auto swarm_state = pilot.state();
+            if (swarm_state != types::SwarmState::Disbanding && swarm_state != types::SwarmState::Failed) {
+                const auto context = swarm_state == types::SwarmState::Deploying ? AvailabilityContext::Deploying
+                                                                                 : AvailabilityContext::Ready;
+                const auto now = std::chrono::steady_clock::now();
+                std::string first_lost_node;
+                for (const auto& node : registry.snapshot()) {
+                    if (node.role != NodeRole::Neighbor || node.state == types::NodeState::Lost ||
+                        node.state == types::NodeState::Left || agent->is_leave_allowed(node.node_id) ||
+                        !registry.is_stale(node.node_id, now, context)) {
+                        continue;
+                    }
+                    if (registry.mark_lost(node.node_id) && first_lost_node.empty()) {
+                        first_lost_node = node.node_id;
+                    }
+                }
+                if (!first_lost_node.empty()) {
+                    pilot.on_node_lost(first_lost_node);
+                }
+                timers.schedule(kNodeLivenessPollInterval, NodeLivenessCheck{});
+            }
         } else {
             handle_http(event);
         }
@@ -176,6 +211,7 @@ int run_initiator(const CreateOptions& options, std::uint64_t available) {
     };
     schedule_tick();
 
+    timers.schedule(kNodeLivenessPollInterval, NodeLivenessCheck{});
     console::ConsoleReader reader{loop};
     reader.start();
     std::cout << "Рой создан. Адрес: " << server.address() << '\n' << std::flush;

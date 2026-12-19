@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <cstdint>
 #include <limits>
 #include <nlohmann/json.hpp>
@@ -117,6 +118,8 @@ TEST(AgentProtocol, ParsesValidHeartbeat) {
     EXPECT_EQ(*parsed->rpc_port, 50052U);
     EXPECT_EQ(*parsed->progress_pct, 100);
     EXPECT_EQ(*parsed->memory_used_bytes, 5010112512ULL);
+    EXPECT_EQ(*parsed->memory_limit_bytes, 8589934592ULL);
+    EXPECT_EQ(*parsed->memory_peak_bytes, 5203034112ULL);
     EXPECT_EQ(*parsed->rtt_us, 420U);
     EXPECT_DOUBLE_EQ(*parsed->cpu_score, 1.0);
 }
@@ -180,11 +183,15 @@ TEST(AgentProtocol, ParsesLeaveAndRejectsNoIdentity) {
 }
 
 TEST(AgentProtocol, SerializesDesiredAndReplies) {
-    DesiredAction desired{"rpc_running", 7};
-    desired.mem_limit_bytes = 8589934592ULL;
-    desired.rpc_mem_mib = 4608;
-    desired.threads = 8;
-    desired.deadline_ms = 180000;
+    DesiredAction desired;
+    desired.action = types::Action::RpcRunning;
+    desired.deployment_id = 7;
+    desired.rpc = RpcLaunchParameters{
+        .mem_limit_bytes = 8589934592ULL,
+        .rpc_mem_mib = 4608,
+        .threads = 8,
+        .deadline = std::chrono::milliseconds{180000},
+    };
 
     const auto desired_json = to_json(desired);
     EXPECT_EQ(desired_json.at("action"), "rpc_running");
@@ -194,13 +201,14 @@ TEST(AgentProtocol, SerializesDesiredAndReplies) {
     EXPECT_EQ(desired_json.at("threads"), 8);
     EXPECT_EQ(desired_json.at("deadline_ms"), 180000);
 
-    const auto minimal = to_json(DesiredAction{"measure", 0});
-    EXPECT_EQ(minimal, json({{"action", "measure"}, {"deployment_id", 0}}));
+    DesiredAction minimal;
+    minimal.action = types::Action::Measure;
+    const auto minimal_json = to_json(minimal);
+    EXPECT_EQ(minimal_json, json({{"action", "measure"}, {"deployment_id", 0}}));
 
     JoinReply join_reply;
     join_reply.swarm_id = "swarm";
     join_reply.node_id = "node";
-    join_reply.desired = DesiredAction{"measure", 0};
     const auto join_json = to_json(join_reply);
     EXPECT_EQ(join_json.at("token"), std::string{kStubToken});
     EXPECT_EQ(join_json.at("heartbeat_ms"), 1000);
@@ -210,13 +218,31 @@ TEST(AgentProtocol, SerializesDesiredAndReplies) {
     HeartbeatReply heartbeat_reply;
     heartbeat_reply.server_ts_mono_ns = 42;
     heartbeat_reply.node_state = "idle";
-    heartbeat_reply.desired = DesiredAction{"leave_allowed", 0};
+    heartbeat_reply.desired.action = types::Action::LeaveAllowed;
     const auto heartbeat_json = to_json(heartbeat_reply);
     EXPECT_EQ(heartbeat_json.at("server_ts_mono_ns"), 42);
     EXPECT_EQ(heartbeat_json.at("next_heartbeat_ms"), 1000);
     EXPECT_EQ(heartbeat_json.at("desired").at("action"), "leave_allowed");
 
     EXPECT_EQ(to_json(LeaveReply{}), json({{"requested", true}}));
+}
+
+TEST(AgentProtocol, MemoryObservationRequiresDeploymentId) {
+    auto body = valid_heartbeat_object();
+    body["rpc"].erase("deployment_id");
+
+    const auto parsed = parse_heartbeat_request(body.dump(), "1", "application/json");
+    EXPECT_FALSE(parsed.has_value());
+}
+
+TEST(AgentProtocol, RpcProgressAndMemoryRequireDeploymentId) {
+    auto body = valid_heartbeat_object();
+    body["rpc"].erase("deployment_id");
+    body["rpc"].erase("state");
+    body["rpc"].erase("port");
+    body.erase("memory");
+
+    EXPECT_FALSE(parse_heartbeat_request(body.dump(), "1", "application/json").has_value());
 }
 
 }  // namespace

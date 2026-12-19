@@ -9,17 +9,19 @@
 
 namespace swarm::initiator::autopilot {
 
-// Snapshot of a single deployment attempt.
-// A new DeployContext is constructed on every /start or rebuild trigger;
-// the deployment_id is taken from the monotonically increasing counter
-// owned by Autopilot. Old contexts are discarded on transition to Idle.
+// Snapshot of a single deployment attempt. A new context is built on every
+// /start or rebuild trigger; deployment_id comes from the monotonically
+// increasing counter owned by Autopilot.
 struct DeployContext {
     types::DeploymentId deployment_id = 0;
     types::DeployPhase phase = types::DeployPhase::Baseline;
     std::chrono::steady_clock::time_point phase_started_at{};
+    std::chrono::milliseconds phase_timeout{0};
     std::optional<planner::Placement> placement;
-    std::uint64_t timer_id = 0;  // TimerService id for the current phase deadline
-    bool baseline_done = false;  // S1 is one-shot per swarm lifetime (§5.1)
+    std::uint64_t timer_id = 0;
+    bool baseline_done = false;
+    // Measured by the verify probe; nullopt until the probe has completed.
+    std::optional<double> actual_tok_s;
 };
 
 }  // namespace swarm::initiator::autopilot

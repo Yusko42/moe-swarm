@@ -50,13 +50,19 @@ bool exited_before(int pidfd, Clock::time_point deadline) {
 }  // namespace
 
 ChildProcess::ChildProcess(ChildProcess&& other) noexcept
-    : pid_(std::exchange(other.pid_, -1)), pidfd_(std::exchange(other.pidfd_, -1)), status_(other.status_) {}
+    : pid_(std::exchange(other.pid_, -1)),
+      pidfd_(std::exchange(other.pidfd_, -1)),
+      output_fd_(std::exchange(other.output_fd_, -1)),
+      status_(other.status_) {}
 
 ChildProcess& ChildProcess::operator=(ChildProcess&& other) noexcept {
     ChildProcess previous(std::move(other));
+
     std::swap(pid_, previous.pid_);
     std::swap(pidfd_, previous.pidfd_);
+    std::swap(output_fd_, previous.output_fd_);
     std::swap(status_, previous.status_);
+
     return *this;
 }
 
@@ -64,12 +70,23 @@ ChildProcess::~ChildProcess() {
     try {
         stop();
     } catch (...) {
-        // Even when polling fails under memory pressure, collect the child if possible.
-        if (TEMP_FAILURE_RETRY(syscall(SYS_pidfd_send_signal, pidfd_, SIGKILL, nullptr, 0)) == 0 || errno == ESRCH) {
-            siginfo_t info{};
-            TEMP_FAILURE_RETRY(waitid(kPidfdIdType, static_cast<id_t>(pidfd_), &info, WEXITED));
+        // Best-effort child cleanup.
+        if (pidfd_ >= 0) {
+            if (TEMP_FAILURE_RETRY(syscall(SYS_pidfd_send_signal, pidfd_, SIGKILL, nullptr, 0)) == 0 ||
+                errno == ESRCH) {
+                siginfo_t info{};
+
+                TEMP_FAILURE_RETRY(waitid(kPidfdIdType, static_cast<id_t>(pidfd_), &info, WEXITED));
+            }
+
+            close(pidfd_);
+            pidfd_ = -1;
         }
-        close(pidfd_);
+    }
+
+    if (output_fd_ >= 0) {
+        close(output_fd_);
+        output_fd_ = -1;
     }
 }
 
@@ -96,7 +113,7 @@ void ChildProcess::stop() {
     if (!exited_before(pidfd_, Clock::now() + kStopGrace)) {
         send_signal(pidfd_, SIGKILL);
     }
-    wait();
+    static_cast<void>(wait());
 }
 
 }  // namespace swarm::process

@@ -1,114 +1,194 @@
 #include "autopilot/autopilot.hpp"
 
+#include <algorithm>
 #include <boost/asio/co_spawn.hpp>
-#include <boost/asio/steady_timer.hpp>
-#include <boost/asio/use_awaitable.hpp>
+#include <boost/asio/detached.hpp>
 #include <chrono>
 #include <exception>
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+#include <system_error>
+#include <tuple>
 #include <utility>
+#include <vector>
 
-#include "console/messages.hpp"
+#include "autopilot/detail/baseline_mode.hpp"
+#include "autopilot/detail/loading_timeout.hpp"
+#include "autopilot/detail/memory_verification.hpp"
+#include "autopilot/detail/placement_verification.hpp"
+#include "autopilot/detail/planner_bridge.hpp"
 #include "dispatcher/chat_dispatcher.hpp"
 #include "engine/engine.hpp"
+#include "engine/launch_config.hpp"
+#include "loop/event.hpp"
 #include "loop/event_loop.hpp"
 #include "loop/timer_service.hpp"
+#include "model_profile.hpp"
+#include "planner/planner.hpp"
+#include "planner/prediction.hpp"
+#include "process/cgroup.hpp"
 #include "registry/node_registry.hpp"
 
 namespace swarm::initiator::autopilot {
+
 namespace {
 
-bool needs_disband(const NodeRecord& node) { return node.role == NodeRole::Neighbor && node.state != NodeState::Left; }
-
-boost::asio::awaitable<void> disband(Autopilot::Dependencies deps) {
-    if (deps.engine) {
-        co_await deps.engine->stop();
+[[nodiscard]] std::chrono::milliseconds phase_timeout(const AutopilotConfig& config, types::DeployPhase phase) {
+    switch (phase) {
+        case types::DeployPhase::Baseline:
+            return config.timeouts.baseline;
+        case types::DeployPhase::Measure:
+            return config.timeouts.measure;
+        case types::DeployPhase::Plan:
+            return config.timeouts.plan;
+        case types::DeployPhase::RpcStart:
+            return config.timeouts.rpc_start;
+        case types::DeployPhase::LoadingWeights:
+            return config.timeouts.loading_weights;
+        case types::DeployPhase::Warmup:
+            return config.timeouts.warmup;
+        case types::DeployPhase::Verify:
+            return config.timeouts.verify;
     }
-    if (deps.dispatcher) {
-        deps.dispatcher->stop_all(
-            {.code = types::ErrorCode::Disbanded, .message = std::string{console::messages::kDisbanded}});
-    }
-    if (deps.registry) {
-        deps.registry->set_model_state(ModelState::NotStarted);
-        bool waiting = false;
-        for (const auto& node : deps.registry->snapshot()) {
-            if (needs_disband(node)) {
-                auto desired = node.desired;
-                desired.action = types::Action::Disband;
-                deps.registry->set_desired(node.node_id, desired);
-                waiting = true;
-            }
-        }
-        if (waiting) {
-            boost::asio::steady_timer deadline{deps.loop->ioc(), std::chrono::seconds{3}};
-            co_await deadline.async_wait(boost::asio::use_awaitable);
-            for (const auto& node : deps.registry->snapshot()) {
-                if (needs_disband(node) && deps.on_console_message) {
-                    deps.on_console_message(console::messages::not_notified(node.name));
-                }
-            }
-        }
-    }
-    if (deps.on_console_message) {
-        deps.on_console_message(console::messages::kDisbanded);
-    }
-    deps.loop->stop();
+    return config.timeouts.verify;
 }
+
+[[nodiscard]] std::optional<types::DeployPhase> next_phase(types::DeployPhase phase) {
+    switch (phase) {
+        case types::DeployPhase::Baseline:
+            return types::DeployPhase::Measure;
+        case types::DeployPhase::Measure:
+            return types::DeployPhase::Plan;
+        case types::DeployPhase::Plan:
+            return types::DeployPhase::RpcStart;
+        case types::DeployPhase::RpcStart:
+            return types::DeployPhase::LoadingWeights;
+        case types::DeployPhase::LoadingWeights:
+            return types::DeployPhase::Warmup;
+        case types::DeployPhase::Warmup:
+            return types::DeployPhase::Verify;
+        case types::DeployPhase::Verify:
+            return std::nullopt;
+    }
+    return std::nullopt;
+}
+
+enum class NodeEventKind : std::uint8_t { Joined, Left, Lost };
 
 }  // namespace
 
-struct Autopilot::Impl {
+// The state machine lives here; Autopilot is a thin facade. A detached
+// coroutine captures weak_from_this(), so the state may outlive the facade.
+struct Autopilot::Impl : std::enable_shared_from_this<Autopilot::Impl> {
     AutopilotConfig config;
     Dependencies deps;
     types::SwarmState state = types::SwarmState::Idle;
     DeployContext current;
-    types::DeploymentId next_deployment_id = 1;
+    types::DeploymentId next_deployment_id = 0;
+    std::optional<types::ErrorCode> last_error;
 
-    Impl(AutopilotConfig cfg, Dependencies d) : config(std::move(cfg)), deps(std::move(d)) {}
+    // Model metadata is read once per swarm lifetime; the GGUF header itself is
+    // not retained (it holds the whole tokenizer vocabulary).
+    std::optional<ModelProfile> model;
+    std::optional<planner::PredictionProfile> prediction;
+    // S1 is measured once per swarm lifetime.
+    bool baseline_cached = false;
+    engine::LoadMode baseline_load_mode = engine::LoadMode::None;
+    std::unique_ptr<dispatcher::GenerationHandle> baseline_generation;
+    std::unique_ptr<dispatcher::GenerationHandle> verify_generation;
+    detail::PlannerInput planner_input;
+    std::optional<process::Cgroup> deployment_cgroup;
+
+    bool engine_stop_in_progress = false;
+    bool start_pending = false;
+    bool rebuild_pending = false;
+    bool composition_changed_during_deploying = false;
+    std::vector<std::function<void()>> after_engine_stop;
+    struct PendingTransition {
+        std::string node_id;
+        types::DeploymentId deployment_id = kNoDeployment;
+        std::uint64_t after_seq = 0;
+    };
+    std::vector<PendingTransition> pending_stop_nodes;
+    std::vector<PendingTransition> disband_pending_nodes;
+    std::chrono::steady_clock::time_point disband_deadline{};
+
+    // Set by ~Autopilot. The injected dependencies are not owned by us and may
+    // already be destroyed while a coroutine still holds this state alive.
+    // Every resume point checks this flag.
+    bool shutting_down = false;
+
+    Impl(AutopilotConfig cfg, Dependencies value) : config(std::move(cfg)), deps(std::move(value)) {}
+
+    void start_deployment();
+    [[nodiscard]] bool advance_deployment_id();
+    void request_disband();
+    void publish_disband();
+    void poll_disband();
+    void finish_disband();
+    void schedule_disband_poll();
+    void handle_timer(std::uint64_t timer_id, types::DeploymentId deployment_id);
+
+    void handle_node_event(NodeEventKind kind, std::string_view node_id);
+    void handle_node_event_during_deploying(NodeEventKind kind, std::string_view node_id);
+    void handle_node_event_during_ready(NodeEventKind kind, std::string_view node_id);
+    void start_rebuild(bool force = false);
+    void stop_engine_then(std::function<void()> continuation);
+    [[nodiscard]] bool all_rpc_ready() const;
+
+    void start_phase(types::DeployPhase phase);
+    void advance_phase();
+    void run_baseline_phase();
+    void finish_baseline(types::DeploymentId deployment_id, std::optional<double> generation_tok_s);
+    void cache_unavailable_baseline();
+    void run_measure_phase();
+    void run_plan_phase();
+    void run_rpc_start_phase();
+    void run_loading_phase();
+    void run_warmup_phase();
+    void run_verify_phase();
+    void complete_deployment();
+    void release_remote_rpcs();
+    void abort_deployment(types::ErrorCode code, std::string_view reason);
+
+    void handle_engine_ready(types::DeploymentId deployment_id);
+    void handle_engine_failed(types::DeploymentId deployment_id, engine::EngineError error);
+
+    void cancel_phase_timer();
+    void cancel_generations();
+    void notify(std::string_view message) const;
 };
 
+// -----------------------------------------------------------------------------
+// Facade
+// -----------------------------------------------------------------------------
+
 Autopilot::Autopilot(AutopilotConfig config, Dependencies deps)
-    : impl_(std::make_unique<Impl>(std::move(config), std::move(deps))) {}
+    : impl_(std::make_shared<Impl>(std::move(config), std::move(deps))) {}
 
-Autopilot::~Autopilot() = default;
-
-void Autopilot::on_start() {
-    if (impl_->state == types::SwarmState::Disbanding) {
-        return;
-    }
-    // TODO: drive Idle -> Deploying, start baseline phase.
-    if (impl_->deps.on_console_message) {
-        impl_->deps.on_console_message(impl_->state == types::SwarmState::Ready ? console::messages::kAlreadyStarted
-                                                                                : console::messages::kBaseline);
-    }
+Autopilot::~Autopilot() {
+    // Order matters: flag first, so a coroutine resuming after this point bails
+    // out instead of touching dependencies it does not own.
+    impl_->shutting_down = true;
+    impl_->cancel_phase_timer();
+    impl_->cancel_generations();
 }
 
-void Autopilot::on_disband() {
-    if (impl_->state == types::SwarmState::Disbanding || !impl_->deps.loop) {
-        return;
-    }
-    impl_->state = types::SwarmState::Disbanding;
-    boost::asio::co_spawn(impl_->deps.loop->ioc(), disband(impl_->deps), [](const std::exception_ptr& failure) {
-        if (failure) {
-            std::rethrow_exception(failure);
-        }
-    });
-}
+void Autopilot::on_start() { impl_->start_deployment(); }
 
-void Autopilot::on_node_joined(std::string_view /*node_id*/) {
-    // TODO: schedule rebuild if state == Ready.
-}
+void Autopilot::on_disband() { impl_->request_disband(); }
 
-void Autopilot::on_node_left(std::string_view /*node_id*/) {
-    // TODO: schedule rebuild if state == Ready.
-}
+void Autopilot::on_node_joined(std::string_view node_id) { impl_->handle_node_event(NodeEventKind::Joined, node_id); }
 
-void Autopilot::on_node_lost(std::string_view /*node_id*/) {
-    // TODO: abort current deployment or schedule rebuild.
-}
+void Autopilot::on_node_left(std::string_view node_id) { impl_->handle_node_event(NodeEventKind::Left, node_id); }
 
-void Autopilot::on_timer(std::uint64_t /*timer_id*/, types::DeploymentId /*deployment_id*/) {
-    // TODO: phase deadline expired -> fail deployment -> Idle.
-    // The deployment_id check ensures we ignore stale timers from previous attempts.
+void Autopilot::on_node_lost(std::string_view node_id) { impl_->handle_node_event(NodeEventKind::Lost, node_id); }
+
+void Autopilot::on_timer(std::uint64_t timer_id, types::DeploymentId deployment_id) {
+    impl_->handle_timer(timer_id, deployment_id);
 }
 
 types::SwarmState Autopilot::state() const noexcept { return impl_->state; }
@@ -116,5 +196,1217 @@ types::SwarmState Autopilot::state() const noexcept { return impl_->state; }
 types::DeployPhase Autopilot::phase() const noexcept { return impl_->current.phase; }
 
 types::DeploymentId Autopilot::deployment_id() const noexcept { return impl_->current.deployment_id; }
+
+std::optional<double> Autopilot::actual_tok_s() const noexcept { return impl_->current.actual_tok_s; }
+
+std::optional<types::ErrorCode> Autopilot::last_error_code() const noexcept { return impl_->last_error; }
+
+// -----------------------------------------------------------------------------
+// State machine
+// -----------------------------------------------------------------------------
+
+void Autopilot::Impl::notify(std::string_view message) const {
+    if (deps.on_console_message) {
+        deps.on_console_message(message);
+    }
+}
+
+void Autopilot::Impl::cancel_phase_timer() {
+    if (current.timer_id != 0 && deps.timers != nullptr) {
+        deps.timers->cancel(current.timer_id);
+    }
+    current.timer_id = 0;
+}
+
+void Autopilot::Impl::cancel_generations() {
+    if (baseline_generation) {
+        baseline_generation->cancel();
+        baseline_generation.reset();
+    }
+    if (verify_generation) {
+        verify_generation->cancel();
+        verify_generation.reset();
+    }
+}
+
+bool Autopilot::Impl::advance_deployment_id() {
+    if (next_deployment_id >= types::kMaxDeploymentId) {
+        abort_deployment(types::ErrorCode::ProtocolError, "Исчерпан диапазон идентификаторов развёртывания");
+        return false;
+    }
+    ++next_deployment_id;
+    return true;
+}
+
+void Autopilot::Impl::start_deployment() {
+    // Invariant: the old and new model instances never coexist (§3.1).
+    if (state == types::SwarmState::Deploying || state == types::SwarmState::Ready) {
+        notify("Модель уже запущена\n");
+        return;
+    }
+    if (state == types::SwarmState::Disbanding || state == types::SwarmState::Failed) {
+        notify("Рой уже завершается\n");
+        return;
+    }
+    if (engine_stop_in_progress) {
+        start_pending = true;
+        return;
+    }
+
+    last_error.reset();
+    if (deps.registry != nullptr && deps.registry->base_measurement().has_value()) {
+        baseline_cached = true;
+    }
+    if (!advance_deployment_id()) {
+        return;
+    }
+    current = DeployContext{};
+    current.deployment_id = next_deployment_id;
+    state = types::SwarmState::Deploying;
+
+    if (deps.registry != nullptr) {
+        deps.registry->set_model_state(types::ModelState::Placing);
+    }
+    if (deps.dispatcher != nullptr) {
+        dispatcher::ModelStatus status;
+        status.availability = dispatcher::ModelAvailability::Placing;
+        status.deployment_id = current.deployment_id;
+        deps.dispatcher->set_model_status(status);
+    }
+
+    notify("Начало развёртывания");
+    if (baseline_cached) {
+        start_phase(types::DeployPhase::Measure);
+    } else {
+        start_phase(types::DeployPhase::Baseline);
+    }
+}
+
+void Autopilot::Impl::request_disband() {
+    if (state == types::SwarmState::Disbanding || state == types::SwarmState::Failed) {
+        return;
+    }
+
+    cancel_phase_timer();
+    start_pending = false;
+    rebuild_pending = false;
+    composition_changed_during_deploying = false;
+    state = types::SwarmState::Disbanding;
+    cancel_generations();
+    if (deps.registry != nullptr) {
+        deps.registry->set_model_state(types::ModelState::NotStarted);
+    }
+    if (deps.dispatcher != nullptr) {
+        dispatcher::StopRequest request;
+        request.code = types::ErrorCode::Disbanded;
+        request.message = "Рой расформирован";
+        deps.dispatcher->stop_all(request);
+    }
+
+    stop_engine_then([self = shared_from_this()] { self->publish_disband(); });
+}
+
+void Autopilot::Impl::publish_disband() {
+    if (shutting_down || state != types::SwarmState::Disbanding) {
+        return;
+    }
+
+    disband_pending_nodes.clear();
+    if (deps.registry != nullptr) {
+        for (const auto& node : deps.registry->snapshot()) {
+            if (node.role != NodeRole::Neighbor) {
+                continue;
+            }
+            const auto now = std::chrono::steady_clock::now();
+            if (node.state == types::NodeState::Lost || node.state == types::NodeState::Left ||
+                deps.registry->is_stale(node.node_id, now, AvailabilityContext::Ready)) {
+                notify("Узел " + node.name + " недоступен, о роспуске не уведомлён\n");
+                continue;
+            }
+
+            DesiredState desired;
+            desired.deployment_id = current.deployment_id;
+            desired.action = types::Action::Disband;
+            const auto observed_seq = node.observed.seq;
+            if (deps.registry->set_desired(node.node_id, desired)) {
+                disband_pending_nodes.push_back(PendingTransition{node.node_id, current.deployment_id, observed_seq});
+            }
+        }
+    }
+
+    disband_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds{3000};
+    notify("Ожидание подтверждений роспуска\n");
+    if (disband_pending_nodes.empty()) {
+        poll_disband();
+        return;
+    }
+    if (deps.timers == nullptr) {
+        disband_deadline = std::chrono::steady_clock::now();
+        poll_disband();
+        return;
+    }
+    schedule_disband_poll();
+}
+
+void Autopilot::Impl::schedule_disband_poll() {
+    cancel_phase_timer();
+    Event event = TimerExpired{0, current.deployment_id};
+    current.timer_id = deps.timers->schedule(std::chrono::milliseconds{100}, std::move(event));
+}
+
+void Autopilot::Impl::poll_disband() {
+    if (state != types::SwarmState::Disbanding || shutting_down) {
+        return;
+    }
+
+    auto pending = disband_pending_nodes.begin();
+    while (pending != disband_pending_nodes.end()) {
+        const auto node = deps.registry != nullptr ? deps.registry->find(pending->node_id) : std::nullopt;
+        bool completed = false;
+        if (node.has_value()) {
+            const auto now = std::chrono::steady_clock::now();
+            if (node->state == types::NodeState::Lost || node->state == types::NodeState::Left ||
+                (deps.registry != nullptr &&
+                 deps.registry->is_stale(pending->node_id, now, AvailabilityContext::Ready))) {
+                notify("Узел " + node->name + " недоступен, о роспуске не уведомлён\n");
+                completed = true;
+            } else if (node->observed.seq > pending->after_seq &&
+                       node->observed.deployment_id == pending->deployment_id &&
+                       (node->observed.rpc_state == types::RpcState::Stopped ||
+                        node->observed.rpc_state == types::RpcState::Absent)) {
+                completed = true;
+            }
+        } else {
+            completed = true;
+        }
+        if (completed) {
+            pending = disband_pending_nodes.erase(pending);
+        } else {
+            ++pending;
+        }
+    }
+
+    if (disband_pending_nodes.empty()) {
+        finish_disband();
+        return;
+    }
+    if (std::chrono::steady_clock::now() >= disband_deadline) {
+        for (const auto& pending_node : disband_pending_nodes) {
+            const auto node = deps.registry != nullptr ? deps.registry->find(pending_node.node_id) : std::nullopt;
+            notify("Узел " + (node.has_value() ? node->name : pending_node.node_id) + " не подтвердил роспуск\n");
+        }
+        finish_disband();
+        return;
+    }
+    schedule_disband_poll();
+}
+
+void Autopilot::Impl::finish_disband() {
+    cancel_phase_timer();
+    deployment_cgroup.reset();
+    disband_pending_nodes.clear();
+    notify("Рой расформирован\n");
+    if (deps.on_shutdown) {
+        deps.on_shutdown();
+    }
+}
+
+void Autopilot::Impl::handle_timer(std::uint64_t timer_id, types::DeploymentId deployment_id) {
+    // Both identifiers fence callbacks from previous phases and deployments.
+    if (deployment_id != current.deployment_id || timer_id == 0 || timer_id != current.timer_id) {
+        return;
+    }
+    if (state == types::SwarmState::Disbanding) {
+        poll_disband();
+        return;
+    }
+    if (state != types::SwarmState::Deploying) {
+        return;
+    }
+    if (current.phase == types::DeployPhase::Baseline) {
+        notify("Базовый замер не выполнен за отведённое время; развёртывание продолжается\n");
+        finish_baseline(deployment_id, std::nullopt);
+        return;
+    }
+
+    // A verify deadline means the probe never answered (ФТ-1 п.6.3).
+    const auto code =
+        current.phase == types::DeployPhase::Verify ? types::ErrorCode::ProbeTimeout : types::ErrorCode::DeployTimeout;
+    abort_deployment(code, "Превышено время ожидания фазы");
+}
+
+void Autopilot::Impl::start_phase(types::DeployPhase phase) {
+    cancel_phase_timer();
+    current.phase = phase;
+    current.phase_started_at = std::chrono::steady_clock::now();
+    current.phase_timeout = phase_timeout(config, phase);
+    if (phase == types::DeployPhase::LoadingWeights && current.placement.has_value() && deps.registry != nullptr) {
+        std::error_code file_error;
+        const auto model_size = std::filesystem::file_size(config.model_path, file_error);
+        if (!file_error) {
+            const auto records = deps.registry->snapshot();
+            const auto ranges =
+                detail::planned_ranges(*current.placement, planner_input.ids, planner_input.initiator_node_id);
+            const auto estimated = detail::estimate_loading_timeout(model_size, current.placement->n_layers_total,
+                                                                    ranges, records, planner_input.initiator_node_id);
+            if (estimated.has_value()) {
+                current.phase_timeout = *estimated;
+            }
+        }
+    }
+
+    if (deps.timers != nullptr) {
+        Event event = TimerExpired{0, current.deployment_id};
+        current.timer_id = deps.timers->schedule(current.phase_timeout, std::move(event));
+    }
+
+    switch (phase) {
+        case types::DeployPhase::Baseline:
+            run_baseline_phase();
+            break;
+        case types::DeployPhase::Measure:
+            run_measure_phase();
+            break;
+        case types::DeployPhase::Plan:
+            run_plan_phase();
+            break;
+        case types::DeployPhase::RpcStart:
+            run_rpc_start_phase();
+            break;
+        case types::DeployPhase::LoadingWeights:
+            run_loading_phase();
+            break;
+        case types::DeployPhase::Warmup:
+            run_warmup_phase();
+            break;
+        case types::DeployPhase::Verify:
+            run_verify_phase();
+            break;
+    }
+}
+
+void Autopilot::Impl::advance_phase() {
+    const auto next = next_phase(current.phase);
+    if (!next.has_value()) {
+        complete_deployment();
+        return;
+    }
+    start_phase(*next);
+}
+
+void Autopilot::Impl::run_baseline_phase() {
+    if (deps.engine == nullptr || deps.loop == nullptr) {
+        finish_baseline(current.deployment_id, std::nullopt);
+        return;
+    }
+
+    engine::LaunchConfig launch;
+    launch.model_path = config.model_path;
+    launch.port = config.engine_port;
+    std::error_code file_size_error;
+    const auto model_size = std::filesystem::file_size(config.model_path, file_size_error);
+    std::uint64_t memory_limit_bytes = 0;
+    if (deps.registry != nullptr) {
+        for (const auto& node : deps.registry->snapshot()) {
+            if (node.role == NodeRole::Initiator) {
+                memory_limit_bytes = node.memory_limit_bytes;
+                break;
+            }
+        }
+    }
+    const auto model_size_bytes = file_size_error ? std::nullopt : std::optional<std::uint64_t>{model_size};
+    baseline_load_mode = detail::baseline_load_mode(model_size_bytes, memory_limit_bytes);
+    notify("Замер скорости одного ПК\n");
+    launch.load_mode = baseline_load_mode;
+    launch.deployment_id = current.deployment_id;
+
+    const auto started = deps.engine->start(launch);
+    if (!started.has_value()) {
+        finish_baseline(current.deployment_id, std::nullopt);
+        return;
+    }
+
+    const auto deployment_id = current.deployment_id;
+    const auto timeout = phase_timeout(config, types::DeployPhase::Baseline);
+    boost::asio::co_spawn(
+        deps.loop->ioc(),
+        [weak = weak_from_this(), deployment_id, timeout]() -> boost::asio::awaitable<void> {
+            auto self = weak.lock();
+            if (!self || self->shutting_down) {
+                co_return;
+            }
+            const auto ready = co_await self->deps.engine->wait_ready(timeout);
+            if (self->shutting_down || self->state != types::SwarmState::Deploying ||
+                self->current.deployment_id != deployment_id || self->current.phase != types::DeployPhase::Baseline) {
+                co_return;
+            }
+            if (!ready.has_value()) {
+                self->finish_baseline(deployment_id, std::nullopt);
+                co_return;
+            }
+
+            dispatcher::GenerationRequest request;
+            request.deployment_id = deployment_id;
+            request.payload = std::make_shared<const nlohmann::json>(nlohmann::json{
+                {"messages", nlohmann::json::array({
+                                 nlohmann::json{{"role", "user"},
+                                                {"content",
+                                                 "Объясни простыми словами, как работает компьютер, из каких основных "
+                                                 "компонентов он состоит и за что отвечает каждый компонент"}},
+                             })},
+                {"max_new_tokens", 256},
+            });
+
+            dispatcher::GenerationCallbacks callbacks;
+            callbacks.on_done = [weak, deployment_id](dispatcher::GenerationDone result) {
+                if (auto locked = weak.lock(); locked && !locked->shutting_down) {
+                    locked->finish_baseline(deployment_id, result.predicted_tok_s);
+                }
+            };
+            callbacks.on_error = [weak, deployment_id](const dispatcher::GenerationFailure&) {
+                if (auto locked = weak.lock(); locked && !locked->shutting_down) {
+                    locked->finish_baseline(deployment_id, std::nullopt);
+                }
+            };
+            self->baseline_generation = self->deps.engine->start_generation(request, std::move(callbacks));
+            if (!self->baseline_generation) {
+                self->finish_baseline(deployment_id, std::nullopt);
+            }
+        },
+        boost::asio::detached);
+}
+
+void Autopilot::Impl::cache_unavailable_baseline() {
+    if (baseline_cached) {
+        return;
+    }
+
+    baseline_cached = true;
+    if (deps.registry != nullptr) {
+        BaseMeasurement measurement;
+        measurement.mode = detail::baseline_measurement_mode(baseline_load_mode);
+        measurement.captured_at = std::chrono::steady_clock::now();
+        std::ignore = deps.registry->set_base_measurement(measurement);
+    }
+    notify("Один ПК: не измерено\n");
+}
+
+void Autopilot::Impl::finish_baseline(types::DeploymentId deployment_id, std::optional<double> generation_tok_s) {
+    if (state != types::SwarmState::Deploying || current.deployment_id != deployment_id ||
+        current.phase != types::DeployPhase::Baseline || baseline_cached) {
+        return;
+    }
+
+    cancel_phase_timer();
+    baseline_generation.reset();
+    baseline_cached = true;
+    current.baseline_done = true;
+
+    if (deps.registry != nullptr) {
+        BaseMeasurement measurement;
+        measurement.mode = detail::baseline_measurement_mode(baseline_load_mode);
+        measurement.gen_tps = generation_tok_s.value_or(0.0);
+        measurement.captured_at = std::chrono::steady_clock::now();
+        std::ignore = deps.registry->set_base_measurement(measurement);
+    }
+
+    if (generation_tok_s.has_value() && *generation_tok_s > 0.0) {
+        notify("Один ПК: " + std::to_string(*generation_tok_s) + " т/с\n");
+        if (baseline_load_mode == engine::LoadMode::Mmap) {
+            notify("Режим одного ПК: RAM + SSD (mmap)\n");
+        }
+    } else {
+        notify("Один ПК: не измерено\n");
+    }
+
+    stop_engine_then([weak = weak_from_this(), deployment_id]() {
+        if (auto self = weak.lock(); self && !self->shutting_down && self->state == types::SwarmState::Deploying &&
+                                     self->current.deployment_id == deployment_id &&
+                                     self->current.phase == types::DeployPhase::Baseline) {
+            self->advance_phase();
+        }
+    });
+}
+
+void Autopilot::Impl::run_measure_phase() {
+    if (deps.registry == nullptr) {
+        advance_phase();
+        return;
+    }
+
+    const auto records = deps.registry->snapshot();
+    std::size_t measured_memory = 0;
+    std::size_t measured_rtt = 0;
+    std::size_t measured_bandwidth = 0;
+    for (const auto& record : records) {
+        if (record.role == NodeRole::Initiator) {
+            continue;
+        }
+        measured_memory += record.memory_available_bytes > 0 ? 1U : 0U;
+        measured_rtt += record.observed.measurements.rtt_us > 0 ? 1U : 0U;
+        measured_bandwidth += record.observed.measurements.bandwidth_bps > 0 ? 1U : 0U;
+    }
+
+    // Agent-reported values are authoritative; bandwidth remains a passive estimate in MVP.
+    notify("Доступные замеры узлов: память " + std::to_string(measured_memory) + ", RTT " +
+           std::to_string(measured_rtt) + ", полоса " + std::to_string(measured_bandwidth) + "\n");
+    advance_phase();
+}
+
+void Autopilot::Impl::run_plan_phase() {
+    if (deps.registry == nullptr) {
+        abort_deployment(types::ErrorCode::ProtocolError, "Реестр узлов недоступен");
+        return;
+    }
+
+    if (!model.has_value()) {
+        try {
+            const auto header = read_gguf_header(config.model_path.string());
+            model = build_profile(header, types::kContextLimit, KvCacheType::Q8_0);
+            prediction = planner::build_prediction_profile(header, *model);
+        } catch (const std::exception& error) {
+            abort_deployment(types::ErrorCode::ProtocolError,
+                             std::string("Не удалось прочитать модель: ") + error.what());
+            return;
+        }
+    }
+
+    const auto records = deps.registry->snapshot();
+    planner_input = detail::build_planner_input(records);
+
+    planner::Settings settings;
+    settings.prediction = prediction;
+
+    auto result = planner::plan(*model, planner_input.nodes, settings);
+    if (!result.has_value()) {
+        const auto& error = result.error();
+        if (error.code == types::ErrorCode::InsufficientMemory) {
+            const auto required = error.required_bytes.value_or(0) / types::kGib;
+            const auto provided = error.provided_bytes / types::kGib;
+            abort_deployment(types::ErrorCode::InsufficientMemory,
+                             "Недостаточно оперативной памяти роя: требуется " + std::to_string(required) +
+                                 " ГБ, предоставлено " + std::to_string(provided));
+            return;
+        }
+        abort_deployment(error.code, "Планировщик отклонил раскладку");
+        return;
+    }
+
+    current.placement = std::move(result.value());
+    notify(detail::format_placement_summary(*current.placement, planner_input.ids, planner_input.initiator_node_id,
+                                            records));
+    advance_phase();
+}
+
+void Autopilot::Impl::run_rpc_start_phase() {
+    if (deps.registry == nullptr || deps.loop == nullptr || !current.placement.has_value()) {
+        abort_deployment(types::ErrorCode::ProtocolError, "Раскладка недоступна");
+        return;
+    }
+    const auto ranges = detail::planned_ranges(*current.placement, planner_input.ids, planner_input.initiator_node_id);
+    std::vector<std::string> planned_neighbours;
+    planned_neighbours.reserve(ranges.size());
+    pending_stop_nodes.clear();
+
+    const auto records = deps.registry->snapshot();
+    std::error_code file_error;
+    const auto model_size = std::filesystem::file_size(config.model_path, file_error);
+    const auto estimated_deadline =
+        file_error ? std::optional<std::chrono::milliseconds>{}
+                   : detail::estimate_loading_timeout(model_size, current.placement->n_layers_total, ranges, records,
+                                                      planner_input.initiator_node_id);
+    const auto loading_deadline = estimated_deadline.value_or(config.timeouts.loading_weights);
+
+    for (const auto& item : ranges) {
+        if (item.node_id == planner_input.initiator_node_id) {
+            continue;
+        }
+        planned_neighbours.push_back(item.node_id);
+        DesiredState desired;
+        desired.deployment_id = current.deployment_id;
+        desired.layers = item.range;
+        desired.action = types::Action::RpcRunning;
+        const auto record =
+            std::ranges::find_if(records, [&](const NodeRecord& value) { return value.node_id == item.node_id; });
+        const auto share = std::ranges::find_if(current.placement->rpc, [&](const planner::RpcShare& value) {
+            return planner_input.ids.resolve(value.node_id).value_or("") == item.node_id;
+        });
+        if (record == records.end() || share == current.placement->rpc.end() || record->memory_limit_bytes == 0U ||
+            record->caps.cores == 0U) {
+            abort_deployment(types::ErrorCode::ProtocolError,
+                             "Не удалось сформировать параметры RPC узла " + item.node_id);
+            return;
+        }
+        desired.rpc = RpcLaunchParameters{
+            .mem_limit_bytes = record->memory_limit_bytes,
+            .rpc_mem_mib = share->rpc_mem_mib,
+            .threads = record->caps.cores,
+            .deadline = loading_deadline,
+        };
+        if (!deps.registry->set_desired(item.node_id, desired)) {
+            abort_deployment(types::ErrorCode::ProtocolError, "Не удалось назначить слои узлу " + item.node_id);
+            return;
+        }
+    }
+
+    // A node that held RPC resources in the previous deployment must receive
+    // an explicit stop action when it is no longer part of the new placement.
+    // New RpcRunning actions fence old deployments on nodes that remain assigned.
+    for (const auto& node : deps.registry->snapshot()) {
+        if (node.role != NodeRole::Neighbor ||
+            std::find(planned_neighbours.begin(), planned_neighbours.end(), node.node_id) != planned_neighbours.end()) {
+            continue;
+        }
+        if (node.state == types::NodeState::Left) {
+            continue;
+        }
+        const bool had_allocation = node.desired.layers.has_value() && node.desired.layers->count() > 0U;
+        const bool rpc_may_be_active =
+            node.observed.rpc_state != types::RpcState::Absent && node.observed.rpc_state != types::RpcState::Stopped;
+        if (!had_allocation && !rpc_may_be_active && node.state != types::NodeState::Assigned) {
+            continue;
+        }
+
+        DesiredState desired;
+        const bool prepare_pending =
+            node.desired.action == types::Action::RpcRunning && node.desired.deployment_id != kNoDeployment;
+        const bool observed_deployment_available = node.observed.deployment_id != kNoDeployment;
+
+        desired.deployment_id = prepare_pending || !observed_deployment_available ? node.desired.deployment_id
+                                                                                  : node.observed.deployment_id;
+        if (desired.deployment_id == kNoDeployment) {
+            abort_deployment(types::ErrorCode::ProtocolError,
+                             "Неизвестен deployment_id старого RPC узла " + node.node_id);
+            return;
+        }
+        desired.action = types::Action::RpcStopped;
+        if (!deps.registry->set_desired(node.node_id, desired)) {
+            abort_deployment(types::ErrorCode::ProtocolError, "Не удалось освободить RPC узла " + node.node_id);
+            return;
+        }
+        // Keep every stop pending. Unavailable nodes do not block the
+        // deployment, but a node that returns before loading must report it.
+        pending_stop_nodes.push_back(PendingTransition{node.node_id, desired.deployment_id, node.observed.seq});
+    }
+    // Poll until every planned neighbour reports Running with our deployment_id.
+    // The phase timer (15 s) provides the outer deadline.
+    const auto deployment_id = current.deployment_id;
+    boost::asio::co_spawn(
+        deps.loop->ioc(),
+        [weak = weak_from_this(), deployment_id]() -> boost::asio::awaitable<void> {
+            while (true) {
+                auto self = weak.lock();
+                if (!self || self->shutting_down) {
+                    co_return;
+                }
+                if (self->state != types::SwarmState::Deploying) {
+                    co_return;
+                }
+                if (self->current.deployment_id != deployment_id) {
+                    co_return;
+                }
+                if (self->current.phase != types::DeployPhase::RpcStart) {
+                    co_return;
+                }
+                if (self->all_rpc_ready()) {
+                    self->advance_phase();
+                    co_return;
+                }
+                boost::asio::steady_timer timer{self->deps.loop->ioc()};
+                timer.expires_after(std::chrono::milliseconds{250});
+                try {
+                    co_await timer.async_wait(boost::asio::use_awaitable);
+                } catch (const boost::system::system_error&) {
+                    // Timer cancelled or io_context stopped — exit the poll loop.
+                    co_return;
+                }
+            }
+        },
+        boost::asio::detached);
+}
+
+void Autopilot::Impl::run_loading_phase() {
+    if (deps.engine == nullptr || deps.loop == nullptr || !current.placement.has_value()) {
+        abort_deployment(types::ErrorCode::ProtocolError, "Движок недоступен");
+        return;
+    }
+
+    if (deps.registry == nullptr) {
+        abort_deployment(types::ErrorCode::ProtocolError, "Реестр узлов недоступен");
+        return;
+    }
+
+    const auto records = deps.registry->snapshot();
+    const auto launch = detail::build_launch_config(config.model_path, config.engine_port, *current.placement,
+                                                    planner_input.ids, records, current.deployment_id);
+    if (!detail::has_complete_rpc_topology(*current.placement, launch)) {
+        abort_deployment(types::ErrorCode::ProtocolError, "RPC-топология не совпадает с планом размещения");
+        return;
+    }
+
+    try {
+        deployment_cgroup.emplace(process::Cgroup::current());
+        deployment_cgroup->reset_memory_peak();
+    } catch (const process::CgroupUnavailable& error) {
+        abort_deployment(types::ErrorCode::CgroupUnavailable, error.what());
+        return;
+    }
+
+    const auto started = deps.engine->start(launch);
+    if (!started.has_value()) {
+        abort_deployment(engine::to_error_code(started.error()), "Не удалось запустить движок");
+        return;
+    }
+
+    const auto deployment_id = current.deployment_id;
+    const auto timeout = current.phase_timeout;
+
+    boost::asio::co_spawn(
+        deps.loop->ioc(),
+        [weak = weak_from_this(), deployment_id, timeout]() -> boost::asio::awaitable<void> {
+            // self keeps the state alive across the suspension; shutting_down
+            // tells us the facade (and possibly the dependencies) are gone.
+            auto self = weak.lock();
+            if (!self || self->shutting_down) {
+                co_return;
+            }
+            auto result = co_await self->deps.engine->wait_ready(timeout);
+            if (self->shutting_down) {
+                co_return;
+            }
+            if (result.has_value()) {
+                self->handle_engine_ready(deployment_id);
+            } else {
+                self->handle_engine_failed(deployment_id, result.error());
+            }
+        },
+        boost::asio::detached);
+}
+
+void Autopilot::Impl::run_warmup_phase() {
+    if (deps.engine == nullptr || deps.loop == nullptr) {
+        abort_deployment(types::ErrorCode::ProtocolError, "Движок недоступен для прогрева");
+        return;
+    }
+
+    const auto deployment_id = current.deployment_id;
+    boost::asio::co_spawn(
+        deps.loop->ioc(),
+        [weak = weak_from_this(), deployment_id]() -> boost::asio::awaitable<void> {
+            auto self = weak.lock();
+            if (!self || self->shutting_down) {
+                co_return;
+            }
+            const auto result = co_await self->deps.engine->probe();
+            if (self->shutting_down || self->state != types::SwarmState::Deploying ||
+                self->current.deployment_id != deployment_id || self->current.phase != types::DeployPhase::Warmup) {
+                co_return;
+            }
+            if (!result.has_value()) {
+                self->abort_deployment(engine::to_error_code(result.error()), "Не удалось прогреть граф модели");
+                co_return;
+            }
+            if (result->output_tokens == 0) {
+                self->abort_deployment(types::ErrorCode::ProbeTimeout, "Прогрев не сгенерировал токен");
+                co_return;
+            }
+            self->advance_phase();
+        },
+        boost::asio::detached);
+}
+
+void Autopilot::Impl::run_verify_phase() {
+    if (deps.registry == nullptr || deps.engine == nullptr || !current.placement.has_value()) {
+        abort_deployment(types::ErrorCode::ProtocolError, "Раскладка или движок недоступны для проверки");
+        return;
+    }
+    if (!deps.placement_probe) {
+        abort_deployment(types::ErrorCode::ProtocolError, "Источник фактической раскладки не подключён");
+        return;
+    }
+
+    std::optional<PlacementProbeResult> probed;
+    try {
+        probed = deps.placement_probe();
+    } catch (const std::exception& error) {
+        abort_deployment(types::ErrorCode::PlacementMismatch,
+                         std::string("Не удалось получить фактическую раскладку: ") + error.what());
+        return;
+    }
+    if (!probed.has_value() || probed->nodes.empty()) {
+        abort_deployment(types::ErrorCode::PlacementMismatch, "Фактическая раскладка не получена");
+        return;
+    }
+    if (!detail::belongs_to_deployment(*probed, current.deployment_id)) {
+        abort_deployment(types::ErrorCode::PlacementMismatch,
+                         "Фактическая раскладка относится к другому deployment_id");
+        return;
+    }
+
+    const auto expected =
+        detail::planned_ranges(*current.placement, planner_input.ids, planner_input.initiator_node_id);
+    if (probed->nodes.size() != expected.size()) {
+        abort_deployment(types::ErrorCode::PlacementMismatch,
+                         "Число узлов в фактической раскладке не совпадает с планом");
+        return;
+    }
+
+    if (std::ranges::any_of(expected, [this](const detail::PlannedRange& item) {
+            return item.node_id == planner_input.initiator_node_id;
+        })) {
+        try {
+            if (!deployment_cgroup.has_value()) {
+                abort_deployment(types::ErrorCode::CgroupUnavailable, "Дескриптор cgroup развёртывания недоступен");
+                return;
+            }
+            const auto metrics = deployment_cgroup->read_metrics();
+            deployment_cgroup.reset();
+            if (!metrics.limits.memory_max.has_value() ||
+                !deps.registry->update_memory_telemetry(planner_input.initiator_node_id, current.deployment_id,
+                                                        MemoryTelemetry{
+                                                            .current_bytes = metrics.memory_current,
+                                                            .limit_bytes = metrics.limits.memory_max.value(),
+                                                            .peak_bytes = metrics.memory_peak,
+                                                        })) {
+                abort_deployment(types::ErrorCode::CgroupUnavailable,
+                                 "Не удалось получить телеметрию памяти инициатора");
+                return;
+            }
+        } catch (const process::CgroupUnavailable& error) {
+            abort_deployment(types::ErrorCode::CgroupUnavailable, error.what());
+            return;
+        }
+    }
+
+    deployment_cgroup.reset();
+
+    std::vector<std::string> expected_node_ids;
+    expected_node_ids.reserve(expected.size());
+    for (const auto& planned : expected) {
+        expected_node_ids.push_back(planned.node_id);
+    }
+    if (const auto memory_failure =
+            detail::verify_memory_telemetry(expected_node_ids, deps.registry->snapshot(), current.deployment_id);
+        memory_failure.has_value()) {
+        abort_deployment(memory_failure->code,
+                         "Проверка памяти узла " + memory_failure->node_id + " не пройдена: " + memory_failure->reason);
+        return;
+    }
+
+    for (const auto& planned : expected) {
+        const auto actual =
+            std::find_if(probed->nodes.begin(), probed->nodes.end(),
+                         [&planned](const ObservedLayers& item) { return item.node_id == planned.node_id; });
+        if (actual == probed->nodes.end() || actual->range.empty()) {
+            abort_deployment(types::ErrorCode::PlacementMismatch,
+                             "В фактической раскладке отсутствует узел " + planned.node_id);
+            return;
+        }
+        if (planned.range != actual->range) {
+            abort_deployment(types::ErrorCode::PlacementMismatch, "Границы раскладки не совпали с планом");
+            return;
+        }
+        if (planned.node_id != planner_input.initiator_node_id) {
+            if (!deps.registry->mark_verified(planned.node_id, current.deployment_id, actual->range) ||
+                deps.registry->placement_mismatch(planned.node_id)) {
+                abort_deployment(types::ErrorCode::PlacementMismatch, "Раскладка не совпала с планом");
+                return;
+            }
+        }
+    }
+
+    const auto deployment_id = current.deployment_id;
+    dispatcher::GenerationRequest request;
+    request.deployment_id = deployment_id;
+    request.payload = std::make_shared<const nlohmann::json>(nlohmann::json{
+        {"messages", nlohmann::json::array({
+                         nlohmann::json{{"role", "user"},
+                                        {"content",
+                                         "Объясни простыми словами, как работает компьютер, из каких основных "
+                                         "компонентов он состоит и за что отвечает каждый компонент"}},
+                     })},
+        {"max_new_tokens", 256},
+        {"temperature", 0},
+    });
+
+    dispatcher::GenerationCallbacks callbacks;
+    callbacks.on_done = [weak = weak_from_this(), deployment_id](dispatcher::GenerationDone result) {
+        auto self = weak.lock();
+        if (!self || self->shutting_down || self->state != types::SwarmState::Deploying ||
+            self->current.deployment_id != deployment_id || self->current.phase != types::DeployPhase::Verify) {
+            return;
+        }
+        self->verify_generation.reset();
+        if (result.output_tokens == 0 || result.predicted_tok_s <= 0.0) {
+            self->abort_deployment(types::ErrorCode::ProbeTimeout, "Пробный запрос не вернул токены");
+            return;
+        }
+        self->current.actual_tok_s = result.predicted_tok_s;
+        self->complete_deployment();
+    };
+    callbacks.on_error = [weak = weak_from_this(), deployment_id](const dispatcher::GenerationFailure& failure) {
+        auto self = weak.lock();
+        if (!self || self->shutting_down || self->state != types::SwarmState::Deploying ||
+            self->current.deployment_id != deployment_id || self->current.phase != types::DeployPhase::Verify) {
+            return;
+        }
+        self->verify_generation.reset();
+        self->abort_deployment(failure.code, "Пробный запрос завершился ошибкой: " + failure.message);
+    };
+
+    verify_generation = deps.engine->start_generation(request, std::move(callbacks));
+    if (!verify_generation) {
+        abort_deployment(types::ErrorCode::ProbeTimeout, "Не удалось запустить пробный запрос");
+    }
+}
+
+void Autopilot::Impl::complete_deployment() {
+    cancel_phase_timer();
+
+    const auto predicted = current.placement.has_value() ? current.placement->predicted_tok_s : 0.0;
+    const auto reported = current.actual_tok_s.value_or(predicted);
+
+    const bool composition_changed = composition_changed_during_deploying;
+    const bool rebuild_completed = rebuild_pending && !composition_changed;
+    if (deps.registry != nullptr) {
+        const auto model_state = composition_changed ? types::ModelState::RebuildPending : types::ModelState::Ready;
+        deps.registry->set_model_state(model_state);
+    }
+    state = types::SwarmState::Ready;
+    if (deps.dispatcher != nullptr) {
+        if (rebuild_completed) {
+            deps.dispatcher->on_rebuild_ready(current.deployment_id, predicted);
+        } else if (rebuild_pending || composition_changed) {
+            dispatcher::ModelStatus status;
+            status.availability = dispatcher::ModelAvailability::RebuildPending;
+            status.deployment_id = current.deployment_id;
+            status.predicted_tok_s = predicted;
+            deps.dispatcher->set_model_status(status);
+        } else {
+            dispatcher::ModelStatus status;
+            status.availability = dispatcher::ModelAvailability::Ready;
+            status.deployment_id = current.deployment_id;
+            status.predicted_tok_s = predicted;
+            deps.dispatcher->set_model_status(status);
+        }
+    }
+
+    notify("Модель готова. Скорость генерации " + std::to_string(reported) + " т/с\n");
+
+    rebuild_pending = false;
+    if (composition_changed_during_deploying) {
+        composition_changed_during_deploying = false;
+        notify("Состав роя изменился во время развёртывания. Запускается перестройка\n");
+        start_rebuild();
+    }
+}
+
+void Autopilot::Impl::stop_engine_then(std::function<void()> continuation) {
+    if (deps.engine == nullptr || deps.loop == nullptr) {
+        if (continuation) {
+            continuation();
+        }
+        return;
+    }
+
+    if (engine_stop_in_progress) {
+        after_engine_stop.push_back(std::move(continuation));
+        return;
+    }
+
+    engine_stop_in_progress = true;
+    after_engine_stop.push_back(std::move(continuation));
+    boost::asio::co_spawn(
+        deps.loop->ioc(),
+        [self = shared_from_this()]() -> boost::asio::awaitable<void> {
+            co_await self->deps.engine->stop();
+            self->engine_stop_in_progress = false;
+            auto continuations = std::move(self->after_engine_stop);
+            self->after_engine_stop.clear();
+            if (self->shutting_down) {
+                co_return;
+            }
+            for (auto& callback : continuations) {
+                if (callback) {
+                    callback();
+                }
+            }
+            if (self->start_pending && !self->rebuild_pending) {
+                self->start_pending = false;
+                self->start_deployment();
+            }
+        },
+        boost::asio::detached);
+}
+
+void Autopilot::Impl::release_remote_rpcs() {
+    if (deps.registry == nullptr) {
+        return;
+    }
+
+    for (const auto& node : deps.registry->snapshot()) {
+        if (node.role != NodeRole::Neighbor || node.state == types::NodeState::Left) {
+            continue;
+        }
+
+        const bool prepare_pending = node.desired.action == types::Action::RpcRunning;
+        const bool rpc_may_be_active =
+            node.observed.rpc_state != types::RpcState::Absent && node.observed.rpc_state != types::RpcState::Stopped;
+        const bool has_allocation = node.desired.layers.has_value() && node.desired.layers->count() > 0U;
+        if (!prepare_pending && !rpc_may_be_active && !has_allocation && node.state != types::NodeState::Assigned) {
+            continue;
+        }
+
+        // Stop the deployment being prepared, or the deployment currently
+        // observed on the node. This also cancels an unfinished start after a later failure.
+        const bool observed_deployment_available = node.observed.deployment_id != kNoDeployment;
+        const bool desired_deployment_available = node.desired.deployment_id != kNoDeployment;
+
+        const std::uint64_t deployment_id =
+            rpc_may_be_active && observed_deployment_available ? node.observed.deployment_id
+            : prepare_pending && desired_deployment_available  ? node.desired.deployment_id
+            : observed_deployment_available                    ? node.observed.deployment_id
+            : desired_deployment_available                     ? node.desired.deployment_id
+                                                               : kNoDeployment;
+
+        if (deployment_id == kNoDeployment) {
+            notify("Не удалось определить deployment_id RPC узла " + node.node_id + " для освобождения\n");
+            continue;
+        }
+
+        DesiredState desired;
+        desired.deployment_id = deployment_id;
+        desired.action = types::Action::RpcStopped;
+        if (!deps.registry->set_desired(node.node_id, desired)) {
+            notify("Не удалось остановить RPC узла " + node.node_id + "\n");
+        }
+    }
+}
+
+void Autopilot::Impl::abort_deployment(types::ErrorCode code, std::string_view reason) {
+    cancel_phase_timer();
+    cancel_generations();
+    deployment_cgroup.reset();
+
+    if (deps.registry != nullptr) {
+        deps.registry->set_model_state(types::ModelState::NotStarted);
+    }
+    const bool failed_rebuild = rebuild_pending;
+    if (deps.dispatcher != nullptr) {
+        if (failed_rebuild) {
+            deps.dispatcher->on_rebuild_failed(code, std::string(reason));
+        } else {
+            dispatcher::StopRequest request;
+            request.code = code;
+            request.message = std::string(reason);
+            deps.dispatcher->stop_all(request);
+        }
+    }
+
+    last_error = code;
+    state = types::SwarmState::Idle;
+    const auto last_deployment_id = current.deployment_id;
+    current = DeployContext{};
+    current.deployment_id = last_deployment_id;
+    rebuild_pending = false;
+    composition_changed_during_deploying = false;
+
+    notify(std::string(reason) + "\n");
+    stop_engine_then([weak = weak_from_this()] {
+        if (auto self = weak.lock(); self && !self->shutting_down) {
+            self->release_remote_rpcs();
+        }
+    });
+}
+
+void Autopilot::Impl::handle_engine_ready(types::DeploymentId deployment_id) {
+    if (deployment_id != current.deployment_id) {
+        return;
+    }
+    if (state != types::SwarmState::Deploying || current.phase != types::DeployPhase::LoadingWeights) {
+        return;
+    }
+    advance_phase();
+}
+
+void Autopilot::Impl::handle_engine_failed(types::DeploymentId deployment_id, engine::EngineError error) {
+    if (deployment_id != current.deployment_id) {
+        return;
+    }
+    if (state != types::SwarmState::Deploying || current.phase != types::DeployPhase::LoadingWeights) {
+        return;
+    }
+    abort_deployment(engine::to_error_code(error),
+                     std::string("Движок не готов: ") + std::string(engine::to_string(error)));
+}
+
+// -----------------------------------------------------------------------------
+// Composition changes
+// -----------------------------------------------------------------------------
+
+void Autopilot::Impl::handle_node_event(NodeEventKind kind, std::string_view node_id) {
+    switch (state) {
+        case types::SwarmState::Idle:
+            // Node is added/removed in the registry; the model is not running.
+            // The next /start will use the current composition.
+            break;
+        case types::SwarmState::Deploying:
+            handle_node_event_during_deploying(kind, node_id);
+            break;
+        case types::SwarmState::Ready:
+            handle_node_event_during_ready(kind, node_id);
+            break;
+        case types::SwarmState::Disbanding:
+        case types::SwarmState::Failed:
+            break;
+    }
+}
+
+void Autopilot::Impl::handle_node_event_during_deploying(NodeEventKind kind, std::string_view node_id) {
+    if (kind == NodeEventKind::Lost) {
+        // FT-1 p.6.2: exclude the node, restart from measure.
+        // The lost node is already marked Lost in the registry, so
+        // build_planner_input will filter it out on the next attempt.
+        notify("Узел " + std::string(node_id) + " недоступен. Размещение начато заново");
+        composition_changed_during_deploying = false;
+        start_rebuild(true);
+        return;
+    }
+    // Membership changes are coalesced and applied after this deployment.
+    composition_changed_during_deploying = true;
+}
+
+void Autopilot::Impl::handle_node_event_during_ready(NodeEventKind kind, std::string_view node_id) {
+    notify("Узел " + std::string(node_id) + ": изменение состава, перестройка роя");
+    if (rebuild_pending && kind != NodeEventKind::Lost) {
+        return;
+    }
+    rebuild_pending = true;
+    if (deps.dispatcher == nullptr) {
+        // No dispatcher wired: rebuild immediately.
+        start_rebuild();
+        return;
+    }
+    // FT-4 p.3.5 / FT-6: drain the active answer before rebuilding,
+    // except for a lost node where the backend is already dead.
+    const auto policy = (kind == NodeEventKind::Lost) ? dispatcher::RebuildPolicy::RestartActive
+                                                      : dispatcher::RebuildPolicy::DrainActive;
+    const auto notice = (kind == NodeEventKind::Lost) ? types::NoticeCode::NodeLost : types::NoticeCode::RebuildPending;
+
+    if (deps.registry != nullptr) {
+        deps.registry->set_model_state(types::ModelState::RebuildPending);
+    }
+    dispatcher::RebuildRequest request;
+    request.policy = policy;
+    request.notice = notice;
+    request.on_drained = [weak = weak_from_this()]() {
+        auto self = weak.lock();
+        if (!self || self->shutting_down) {
+            return;
+        }
+        if (self->deps.dispatcher != nullptr &&
+            self->deps.dispatcher->snapshot().model.availability == dispatcher::ModelAvailability::NotStarted) {
+            self->abort_deployment(types::ErrorCode::RecoveryFailed,
+                                   "Повторная перестройка невозможна: исчерпан лимит попыток восстановления");
+            return;
+        }
+        self->start_rebuild();
+    };
+    deps.dispatcher->begin_rebuild(std::move(request));
+}
+
+void Autopilot::Impl::start_rebuild(bool force) {
+    if (!force && rebuild_pending && state == types::SwarmState::Deploying) {
+        return;
+    }
+    // S1 is a one-shot measurement per swarm. If membership changes while it
+    // is running, cache an unavailable result instead of measuring again.
+    if (state == types::SwarmState::Deploying && current.phase == types::DeployPhase::Baseline) {
+        cache_unavailable_baseline();
+    }
+    // A rebuild is a fresh deployment with an incremented deployment_id.
+    // The old and new engine instances never coexist (§3.1).
+    rebuild_pending = true;
+    cancel_phase_timer();
+    cancel_generations();
+
+    if (!advance_deployment_id()) {
+        return;
+    }
+    current = DeployContext{};
+    current.deployment_id = next_deployment_id;
+
+    state = types::SwarmState::Deploying;
+    if (deps.registry != nullptr) {
+        deps.registry->set_model_state(types::ModelState::Placing);
+    }
+    if (deps.dispatcher != nullptr) {
+        const auto dispatcher_state = deps.dispatcher->snapshot().model;
+        if (dispatcher_state.availability == dispatcher::ModelAvailability::Ready ||
+            dispatcher_state.availability == dispatcher::ModelAvailability::Placing) {
+            dispatcher::ModelStatus status = dispatcher_state;
+            status.availability = dispatcher::ModelAvailability::RebuildPending;
+            deps.dispatcher->set_model_status(status);
+        }
+    }
+    // Baseline (S1) is never repeated (FT-1 p.4.1).
+    const auto deployment_id = current.deployment_id;
+    stop_engine_then([weak = weak_from_this(), deployment_id]() {
+        auto self = weak.lock();
+        if (!self || self->shutting_down || self->state != types::SwarmState::Deploying ||
+            self->current.deployment_id != deployment_id) {
+            return;
+        }
+        self->start_phase(types::DeployPhase::Measure);
+    });
+}
+
+bool Autopilot::Impl::all_rpc_ready() const {
+    if (deps.registry == nullptr || !current.placement.has_value()) {
+        return true;
+    }
+    const auto ranges = detail::planned_ranges(*current.placement, planner_input.ids, planner_input.initiator_node_id);
+    for (const auto& item : ranges) {
+        if (item.node_id == planner_input.initiator_node_id) {
+            continue;
+        }
+        auto record = deps.registry->find(item.node_id);
+        if (!record.has_value()) {
+            return false;
+        }
+        if (record->desired.deployment_id != current.deployment_id || !record->desired.layers.has_value() ||
+            *record->desired.layers != item.range) {
+            return false;
+        }
+        if (record->observed.rpc_state != types::RpcState::Running) {
+            return false;
+        }
+        if (record->observed.deployment_id != current.deployment_id) {
+            return false;
+        }
+    }
+
+    // Do not load weights until every available excluded old RPC reports
+    // a fresh heartbeat confirming that the process is no longer running.
+    // Keep unavailable nodes in the pending set: if one returns during this
+    // deployment, its stop must be observed before loading starts.
+    const auto now = std::chrono::steady_clock::now();
+    for (const auto& pending : pending_stop_nodes) {
+        const auto record = deps.registry->find(pending.node_id);
+        if (!record.has_value()) {
+            return false;
+        }
+        if (record->state == types::NodeState::Lost || record->state == types::NodeState::Left ||
+            deps.registry->is_stale(pending.node_id, now, AvailabilityContext::Deploying)) {
+            continue;
+        }
+        if (record->observed.seq <= pending.after_seq || record->observed.deployment_id != pending.deployment_id ||
+            (record->observed.rpc_state != types::RpcState::Absent &&
+             record->observed.rpc_state != types::RpcState::Stopped)) {
+            return false;
+        }
+    }
+    return true;
+}
 
 }  // namespace swarm::initiator::autopilot

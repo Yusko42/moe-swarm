@@ -1,0 +1,178 @@
+#include <gtest/gtest.h>
+
+#include "autopilot/detail/planner_bridge.hpp"
+#include "registry/node_registry.hpp"
+#include "types/types.hpp"
+
+namespace swarm::initiator::autopilot::detail {
+namespace {
+
+NodeRecord make_record(std::string id, NodeRole role, types::NodeState state, std::uint64_t limit,
+                       std::string host = "10.0.0.1") {
+    NodeRecord record;
+    record.node_id = std::move(id);
+    record.role = role;
+    record.state = state;
+    record.memory_limit_bytes = limit;
+    record.rpc_host = std::move(host);
+    record.caps.cores = 8;
+    record.caps.memory_bandwidth_bps = 20'000'000'000ULL;
+    record.observed.rpc_port = 50052;
+    record.observed.measurements.rtt_us = 400;
+    record.observed.measurements.bandwidth_bps = 110'000'000ULL;
+    return record;
+}
+
+planner::Placement make_placement() {
+    planner::Placement placement;
+    placement.n_layers_total = 48;
+    placement.cpu_layers = 18;
+    placement.n_gpu_layers = 30;
+    placement.tensor_split = {15U, 15U};
+    placement.main_gpu = 0;
+    return placement;
+}
+
+TEST(NodeIdMapTest, AssignIsIdempotentAndResolvable) {
+    NodeIdMap ids;
+    const auto first = ids.assign("n1");
+    const auto second = ids.assign("n2");
+
+    EXPECT_EQ(first, ids.assign("n1"));
+    EXPECT_NE(first, second);
+    EXPECT_EQ(ids.size(), 2U);
+    EXPECT_EQ(ids.resolve(first), "n1");
+    EXPECT_EQ(ids.resolve(second), "n2");
+    EXPECT_FALSE(ids.resolve(types::NodeId{}).has_value());
+}
+
+TEST(PlannerBridgeTest, InitiatorAndEligibleNeighboursArePassed) {
+    const std::vector<NodeRecord> records{
+        make_record("n1", NodeRole::Initiator, types::NodeState::Idle, 8ULL * types::kGib),
+        make_record("n2", NodeRole::Neighbor, types::NodeState::Idle, 8ULL * types::kGib),
+        make_record("n3", NodeRole::Neighbor, types::NodeState::Lost, 8ULL * types::kGib),
+        make_record("n4", NodeRole::Neighbor, types::NodeState::Left, 8ULL * types::kGib),
+    };
+
+    const auto input = build_planner_input(records);
+
+    EXPECT_EQ(input.initiator_node_id, "n1");
+    EXPECT_EQ(input.nodes.initiator_memory_limit_bytes, 8ULL * types::kGib);
+    EXPECT_EQ(input.nodes.initiator_mem_bw_Bps, 20'000'000'000ULL);
+    ASSERT_EQ(input.nodes.rpc.size(), 1U);
+    EXPECT_EQ(input.ids.resolve(input.nodes.rpc.front().node_id), "n2");
+    EXPECT_EQ(input.nodes.rpc.front().rtt_us, 400U);
+}
+
+TEST(PlannerBridgeTest, PlannedRangesCoverPrefixAndSuffix) {
+    NodeIdMap ids;
+    const auto a = ids.assign("n2");
+    const auto b = ids.assign("n3");
+
+    auto placement = make_placement();
+    placement.rpc.push_back(planner::RpcShare{a, 15U, 0U, 0U, 0U});
+    placement.rpc.push_back(planner::RpcShare{b, 15U, 0U, 0U, 0U});
+
+    const auto ranges = planned_ranges(placement, ids, "n1");
+
+    ASSERT_EQ(ranges.size(), 3U);
+    EXPECT_EQ(ranges[0].node_id, "n1");
+    EXPECT_EQ(ranges[0].range.count(), 18U);
+    EXPECT_EQ(ranges[1].node_id, "n2");
+    EXPECT_EQ(ranges[1].range.first, 18U);
+    EXPECT_EQ(ranges[1].range.end, 33U);
+    EXPECT_EQ(ranges[2].node_id, "n3");
+    EXPECT_EQ(ranges[2].range.first, 33U);
+    EXPECT_EQ(ranges[2].range.end, 48U);
+}
+
+TEST(PlannerBridgeTest, FormatsPlacementRangesAndPredictedSpeed) {
+    auto initiator = make_record("n1", NodeRole::Initiator, types::NodeState::Idle, 8ULL * types::kGib);
+    initiator.name = "initiator";
+    auto neighbor = make_record("n2", NodeRole::Neighbor, types::NodeState::Idle, 8ULL * types::kGib);
+    neighbor.name = "neighbor-1";
+    const std::vector<NodeRecord> records{initiator, neighbor};
+    NodeIdMap ids;
+    const auto neighbor_id = ids.assign("n2");
+    auto placement = make_placement();
+    placement.cpu_layers = 18;
+    placement.rpc.push_back(planner::RpcShare{neighbor_id, 30U, 0U, 0U, 0U});
+    placement.predicted_tok_s = 12.345;
+
+    const auto summary = format_placement_summary(placement, ids, "n1", records);
+
+    EXPECT_NE(summary.find("initiator | 0–17"), std::string::npos);
+    EXPECT_NE(summary.find("neighbor-1 | 18–47"), std::string::npos);
+    EXPECT_NE(summary.find("12.35 т/с"), std::string::npos);
+}
+
+TEST(PlannerBridgeTest, FormatsUnavailablePrediction) {
+    const std::vector<NodeRecord> records{
+        make_record("n1", NodeRole::Initiator, types::NodeState::Idle, 8ULL * types::kGib),
+    };
+    planner::Placement placement;
+
+    const auto summary = format_placement_summary(placement, NodeIdMap{}, "n1", records);
+
+    EXPECT_NE(summary.find("Прогноз скорости: недоступен"), std::string::npos);
+}
+
+TEST(PlannerBridgeTest, LaunchConfigKeepsDeviceOrder) {
+    const std::vector<NodeRecord> records{
+        make_record("n1", NodeRole::Initiator, types::NodeState::Idle, 8ULL * types::kGib),
+        make_record("n2", NodeRole::Neighbor, types::NodeState::Assigned, 8ULL * types::kGib, "192.168.1.51"),
+        make_record("n3", NodeRole::Neighbor, types::NodeState::Assigned, 8ULL * types::kGib, "192.168.1.52"),
+    };
+
+    NodeIdMap ids;
+    const auto a = ids.assign("n2");
+    const auto b = ids.assign("n3");
+
+    auto placement = make_placement();
+    placement.rpc.push_back(planner::RpcShare{a, 15U, 0U, 0U, 0U});
+    placement.rpc.push_back(planner::RpcShare{b, 15U, 0U, 0U, 0U});
+
+    const auto config = build_launch_config("/models/m.gguf", 8081, placement, ids, records, 7U);
+
+    EXPECT_EQ(config.deployment_id, 7U);
+    EXPECT_EQ(config.n_gpu_layers, 30U);
+    ASSERT_EQ(config.rpc_endpoints.size(), 2U);
+    EXPECT_EQ(config.rpc_endpoints[0], "192.168.1.51:50052");
+    EXPECT_EQ(config.rpc_endpoints[1], "192.168.1.52:50052");
+    ASSERT_EQ(config.tensor_split.size(), 2U);
+    EXPECT_EQ(config.tensor_split[0], 15U);
+}
+
+TEST(PlannerBridgeTest, IncompleteRpcTopologyIsRejected) {
+    NodeIdMap ids;
+    auto placement = make_placement();
+    placement.rpc.push_back(swarm::planner::RpcShare{ids.assign("n2"), 15U, 0U, 0U, 0U});
+
+    const std::vector<NodeRecord> records{
+        make_record("n1", NodeRole::Initiator, types::NodeState::Idle, 8ULL * types::kGib),
+    };
+    const auto config = build_launch_config("/models/m.gguf", 8081, placement, ids, records, 1U);
+
+    EXPECT_FALSE(has_complete_rpc_topology(placement, config));
+}
+
+TEST(PlannerBridgeTest, MissingRpcPortFallsBackToComputePlanePort) {
+    auto record = make_record("n2", NodeRole::Neighbor, types::NodeState::Assigned, 8ULL * types::kGib, "10.0.0.9");
+    record.observed.rpc_port = 0;
+    const std::vector<NodeRecord> records{record};
+
+    NodeIdMap ids;
+    auto placement = make_placement();
+    placement.cpu_layers = 33;
+    placement.n_gpu_layers = 15;
+    placement.tensor_split = {15U};
+    placement.rpc.push_back(planner::RpcShare{ids.assign("n2"), 15U, 0U, 0U, 0U});
+
+    const auto config = build_launch_config("/models/m.gguf", 8081, placement, ids, records, 1U);
+
+    ASSERT_EQ(config.rpc_endpoints.size(), 1U);
+    EXPECT_EQ(config.rpc_endpoints[0], "10.0.0.9:50052");
+}
+
+}  // namespace
+}  // namespace swarm::initiator::autopilot::detail

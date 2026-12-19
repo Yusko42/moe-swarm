@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 
+#include <chrono>
+
 #include "registry/node_registry.hpp"
 
 namespace swarm::initiator {
@@ -113,5 +115,80 @@ TEST(NodeRegistryObserve, EmptyDeploymentMapsToNoDeployment) {
     EXPECT_EQ(found->observed.deployment_id, kNoDeployment);
 }
 
+TEST(NodeRegistry, StoresInitiatorMemoryTelemetryForDeployment) {
+    NodeRegistry registry;
+    const auto initiator =
+        registry.register_initiator("init-agent", "pc-0", MemoryBudget{8 * kGib, 7 * kGib}, NodeCaps{});
+
+    ASSERT_TRUE(registry.update_memory_telemetry(initiator.node_id, 4,
+                                                 MemoryTelemetry{
+                                                     .current_bytes = 5 * kGib,
+                                                     .limit_bytes = 8 * kGib,
+                                                     .peak_bytes = 6 * kGib,
+                                                 }));
+
+    const auto updated = registry.find(initiator.node_id);
+    ASSERT_TRUE(updated.has_value());
+    EXPECT_EQ(updated->observed.memory_deployment_id, 4U);
+    EXPECT_EQ(updated->observed.memory_current_bytes, 5 * kGib);
+    EXPECT_EQ(updated->observed.memory_limit_bytes, 8 * kGib);
+    EXPECT_EQ(updated->observed.memory_peak_bytes, 6 * kGib);
+}
+
+TEST(NodeRegistry, RejectsMemoryTelemetryForUnknownOrNeighborNodes) {
+    NodeRegistry registry;
+    const auto neighbor = registry.join("agent-1", "pc-1", 8 * kGib, "192.168.1.10");
+
+    const MemoryTelemetry telemetry{
+        .current_bytes = 1,
+        .limit_bytes = 2,
+        .peak_bytes = 1,
+    };
+
+    EXPECT_FALSE(registry.update_memory_telemetry("missing", 4, telemetry));
+    EXPECT_FALSE(registry.update_memory_telemetry(neighbor.node_id, 4, telemetry));
+}
+
+TEST(NodeRegistry, RejectsStaleInitiatorMemoryTelemetry) {
+    NodeRegistry registry;
+    const auto initiator =
+        registry.register_initiator("init-agent", "pc-0", MemoryBudget{8 * kGib, 7 * kGib}, NodeCaps{});
+    DesiredState desired;
+    desired.deployment_id = 5;
+    registry.set_desired(initiator.node_id, desired);
+
+    EXPECT_FALSE(registry.update_memory_telemetry(initiator.node_id, 4,
+                                                  MemoryTelemetry{
+                                                      .current_bytes = 1,
+                                                      .limit_bytes = 2,
+                                                      .peak_bytes = 1,
+                                                  }));
+}
+
 }  // namespace
+
+TEST(NodeRegistry, SetDesiredRequiresRpcParametersOnlyForRpcRunning) {
+    NodeRegistry registry;
+    const auto node = registry.join("agent-1", "pc-1", 8ULL * types::kGib, "192.168.1.10");
+
+    DesiredState running;
+    running.deployment_id = 1;
+    running.action = types::Action::RpcRunning;
+    EXPECT_FALSE(registry.set_desired(node.node_id, running));
+
+    running.rpc = RpcLaunchParameters{
+        .mem_limit_bytes = 8ULL * types::kGib,
+        .rpc_mem_mib = 4096,
+        .threads = 8,
+        .deadline = std::chrono::milliseconds{15000},
+    };
+    EXPECT_TRUE(registry.set_desired(node.node_id, running));
+
+    DesiredState stopped;
+    stopped.deployment_id = 1;
+    stopped.action = types::Action::RpcStopped;
+    stopped.rpc = running.rpc;
+    EXPECT_FALSE(registry.set_desired(node.node_id, stopped));
+}
+
 }  // namespace swarm::initiator

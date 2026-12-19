@@ -3,7 +3,9 @@
 #include <chrono>
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <string_view>
+#include <vector>
 
 #include "types/types.hpp"
 
@@ -146,10 +148,20 @@ struct NodeCaps {
     std::uint64_t memory_bandwidth_bps = 0;
 };
 
+struct RpcLaunchParameters {
+    types::Bytes mem_limit_bytes = 0;
+    std::uint32_t rpc_mem_mib = 0;
+    std::uint32_t threads = 0;
+    std::chrono::milliseconds deadline{0};
+
+    friend bool operator==(const RpcLaunchParameters&, const RpcLaunchParameters&) = default;
+};
+
 struct DesiredState {
     std::uint64_t deployment_id = kNoDeployment;
     std::optional<LayerRange> layers;
-    types::Action action = types::Action::Noop;
+    types::Action action = types::Action::Measure;
+    std::optional<RpcLaunchParameters> rpc;
 };
 
 struct ObservedState {
@@ -157,7 +169,20 @@ struct ObservedState {
     RpcState rpc_state = RpcState::Stopped;
     std::uint16_t rpc_port = 0;
     std::uint64_t seq = 0;
+
     Measurements measurements;
+
+    std::optional<int> progress_pct;
+    std::optional<std::uint64_t> rpc_memory_current_bytes;
+    std::optional<std::string> last_error;
+
+    // Cgroup memory telemetry from the heartbeat. Values are valid only for
+    // memory_deployment_id; a new deployment must report fresh metrics.
+    std::optional<std::uint64_t> memory_current_bytes;
+    std::optional<std::uint64_t> memory_limit_bytes;
+    std::optional<std::uint64_t> memory_peak_bytes;
+    std::uint64_t memory_deployment_id = kNoDeployment;
+
     std::chrono::steady_clock::time_point last_seen{};
 };
 

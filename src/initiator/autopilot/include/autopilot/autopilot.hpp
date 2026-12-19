@@ -3,10 +3,15 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
+#include <string>
 #include <string_view>
+#include <vector>
 
 #include "autopilot/autopilot_config.hpp"
 #include "autopilot/deploy_context.hpp"
+#include "engine/engine_error.hpp"
+#include "registry/states.hpp"
 #include "types/types.hpp"
 
 namespace swarm::initiator {
@@ -24,6 +29,19 @@ class Engine;
 }  // namespace engine
 
 namespace autopilot {
+
+// Layer range actually observed on a node after the model has loaded.
+// node_id is the registry's internal id ("n1", "n2", ...).
+struct ObservedLayers {
+    std::string node_id;
+    LayerRange range;
+};
+
+// Placement diagnostics are valid only for the deployment that produced them.
+struct PlacementProbeResult {
+    types::DeploymentId deployment_id = 0;
+    std::vector<ObservedLayers> nodes;
+};
 
 // Autopilot owns the swarm-level deployment state machine.
 //
@@ -52,6 +70,11 @@ class Autopilot {
     // The console reader will bind this to print messages to stdout.
     using ConsoleCallback = std::function<void(std::string_view)>;
 
+    // Source of the actual placement for the verify phase (§4.6). The callback
+    // must return every node in the placement; missing data fails verification.
+    using PlacementProbe = std::function<std::optional<PlacementProbeResult>()>;
+    using ShutdownCallback = std::function<void()>;
+
     struct Dependencies {
         EventLoop* loop = nullptr;
         NodeRegistry* registry = nullptr;
@@ -59,6 +82,8 @@ class Autopilot {
         engine::Engine* engine = nullptr;
         TimerService* timers = nullptr;
         ConsoleCallback on_console_message{};
+        PlacementProbe placement_probe{};
+        ShutdownCallback on_shutdown{};
     };
 
     Autopilot(AutopilotConfig config, Dependencies deps);
@@ -88,10 +113,13 @@ class Autopilot {
     [[nodiscard]] types::SwarmState state() const noexcept;
     [[nodiscard]] types::DeployPhase phase() const noexcept;
     [[nodiscard]] types::DeploymentId deployment_id() const noexcept;
+    [[nodiscard]] std::optional<double> actual_tok_s() const noexcept;
+    // Code of the last failed deployment; cleared on a new /start.
+    [[nodiscard]] std::optional<types::ErrorCode> last_error_code() const noexcept;
 
    private:
     struct Impl;
-    std::unique_ptr<Impl> impl_;
+    std::shared_ptr<Impl> impl_;
 };
 
 }  // namespace autopilot

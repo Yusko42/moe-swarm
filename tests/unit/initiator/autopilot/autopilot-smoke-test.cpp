@@ -9,7 +9,7 @@ namespace {
 
 TEST(AutopilotSmokeTest, InitialStateIsIdleWithZeroDeploymentId) {
     AutopilotConfig config;
-    config.model_path = "/tmp/model.gguf";
+    config.model_path = "/tmp/test.gguf";
     config.engine_executable = "llama-server";
     config.engine_port = 8081;
 
@@ -23,7 +23,7 @@ TEST(AutopilotSmokeTest, InitialStateIsIdleWithZeroDeploymentId) {
     EXPECT_EQ(autopilot.phase(), types::DeployPhase::Baseline);
     EXPECT_EQ(autopilot.deployment_id(), 0u);
 
-    // Verify callback is wired (logic will be fleshed out in commit 2)
+    // Verify callback is wired
     autopilot.on_start();
     EXPECT_FALSE(last_message.empty());
 }

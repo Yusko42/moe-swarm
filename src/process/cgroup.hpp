@@ -42,6 +42,11 @@ struct CgroupMetrics {
 class Cgroup {
    public:
     explicit Cgroup(const std::filesystem::path& directory);
+    ~Cgroup();
+    Cgroup(const Cgroup&) = delete;
+    Cgroup& operator=(const Cgroup&) = delete;
+    Cgroup(Cgroup&& other) noexcept;
+    Cgroup& operator=(Cgroup&& other) noexcept;
     [[nodiscard]] static Cgroup current();
 
     [[nodiscard]] const std::filesystem::path& directory() const noexcept { return directory_; }
@@ -52,9 +57,13 @@ class Cgroup {
     // Tightest ancestor limits and whether an OOM at one of them can kill the whole node.
     [[nodiscard]] CgroupAncestorLimits ancestor_limits() const;
     [[nodiscard]] CgroupMetrics read_metrics() const;
+    // Reset memory.peak to the current usage before a new deployment starts.
+    // The descriptor stays open because cgroup v2 tracks the peak per descriptor.
+    void reset_memory_peak() const;
 
    private:
     std::filesystem::path directory_;
+    mutable int memory_peak_fd_ = -1;
 };
 
 }  // namespace swarm::process

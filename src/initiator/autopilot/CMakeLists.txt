@@ -1,7 +1,10 @@
 find_package(tl-expected CONFIG REQUIRED)
+find_package(Boost REQUIRED)
+find_package(Threads REQUIRED)
 
 add_library(swarm_autopilot STATIC
     src/autopilot.cpp
+    src/detail/planner_bridge.cpp
 )
 add_library(swarm::autopilot ALIAS swarm_autopilot)
 
@@ -18,7 +21,12 @@ target_link_libraries(swarm_autopilot
         swarm::dispatcher
         swarm::engine
         swarm::planner
+        swarm::process
+        swarm::loop
+        model_profile
         tl::expected
+        Boost::boost
+        Threads::Threads
     PRIVATE
         swarm::net
 )

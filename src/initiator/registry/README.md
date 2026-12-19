@@ -12,12 +12,21 @@
 thread-safe (внутренний `std::mutex`); сам реестр не запускает процессов
 и не выполняет сетевых операций — только хранит и агрегирует.
 
+Heartbeat memory telemetry (`used_bytes`, `limit_bytes`, `peak_bytes`) хранится
+в `ObservedState` вместе с `memory_deployment_id`. Метрики нового deployment
+не наследуют отсутствующие значения предыдущего: до их получения поля остаются
+пустыми. Heartbeat с memory telemetry обязан содержать `rpc.deployment_id`.
+`peak_bytes` должен отражать пик отдельного deployment: агенту нужен отдельный
+cgroup на прогон либо проверенный сброс `memory.peak`; максимум из выборок
+`memory.current` не является эквивалентом. Инициатор обновляет те же поля через
+`update_memory_telemetry()` по локальным показателям cgroup.
+
 ## Контракт
 
 ### Заголовки
 
 - `registry/node_registry.hpp` — `NodeRegistry`, `NodeRecord`,
-  `MemoryBudget`, `timeouts::*`, `kPlacementMismatchLayerThreshold`.
+  `MemoryBudget`, `timeouts::*`.
 - `registry/states.hpp` — доменные типы: `NodeRole`, `OperationPhase`,
   `AvailabilityContext`, `BaseMeasurementMode`, `ObserveResult`,
   `LayerRange`, `Measurements`, `NodeCaps`, `DesiredState`,
@@ -45,10 +54,10 @@ using types::RpcState;
 | `BaseMeasurementMode` | `initiator` | `RamOnly / RamAndSsd` — режим базового замера «Скорость одного ПК» |
 | `ObserveResult` | `initiator` | `Ok / VersionMismatch / UnknownNode` — результат `observe()` |
 | `LayerRange` | `initiator` | `[first, end)`, `empty()` при `first >= end` |
-| `Measurements` | `initiator` | `rtt_us` (0 = не измерено), `bandwidth_bps` (0 = не измерено), `cpu_score`. Реестр хранит результаты замеров агента |
-| `NodeCaps` | `initiator` | `cores`, `memory_bandwidth_bps` — характеристики узла из поля `caps` при регистрации. Их использует `planner` |
-| `DesiredState` | `initiator` | `deployment_id`, `layers`, `action` — ожидаемое размещение и действие узла |
-| `ObservedState` | `initiator` | `deployment_id` + `rpc_state` + `rpc_port` + `seq` + `measurements` + `last_seen` — данные пульса узла и время его получения. Раскладку слоёв autopilot передаёт отдельно через `mark_verified()` |
+| `Measurements` | `initiator` | `rtt_us` (0 = не измерено), `bandwidth_bps` (0 = не измерено), `cpu_score` — §7.4. Реестр хранит, не измеряет |
+| `NodeCaps` | `initiator` | `cores`, `memory_bandwidth_bps` — §6.1 caps; для `planner` |
+| `DesiredState` | `initiator` | `deployment_id` + `layers` + `action` (`types::Action`) + optional `rpc` (`mem_limit_bytes`, `rpc_mem_mib`, `threads`, `deadline`) — желаемое состояние агента; параметры `rpc` передаются только для `rpc_running` |
+| `ObservedState` | `initiator` | `deployment_id` + `rpc_state` + `rpc_port` + `seq` + `measurements` + `memory_current_bytes` / `memory_limit_bytes` / `memory_peak_bytes` + `memory_deployment_id` + `last_seen` — что узел репортит в heartbeat (§6.1). Метрики памяти привязаны к deployment, для которого они сняты. **Не содержит `layers`**: раскладка приходит отдельным `mark_verified()` от autopilot |
 | `VerifiedLayers` | `initiator` | `deployment_id` + `range` — результат сверки autopilot'ом. Недействителен для другого `deployment_id` |
 | `BaseMeasurement` | `initiator` | `mode` + `prompt_tps` + `gen_tps` + `captured_at` |
 | `MemoryBudget` | `initiator` | `limit_bytes` + `available_bytes` — лимит `--memory` и `MemAvailable` при подключении |
@@ -57,7 +66,7 @@ using types::RpcState;
 Константы:
 
 - `kNoDeployment = 0` — sentinel отсутствия развёртывания.
-- `kPlacementMismatchLayerThreshold = 1` — порог расхождения слоёв между `desired` и `verified` для `placement_mismatch()`.
+- `placement_mismatch()` сравнивает полный диапазон `desired.layers` с `verified_layers.range` без допуска.
 
 ### Функции
 

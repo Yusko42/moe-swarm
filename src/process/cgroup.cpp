@@ -5,12 +5,16 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
+#include <cerrno>
 #include <charconv>
+#include <cstring>
 #include <fstream>
 #include <initializer_list>
 #include <set>
 #include <sstream>
 #include <string_view>
+#include <utility>
 
 namespace swarm::process {
 namespace {
@@ -45,6 +49,29 @@ std::string read_value(const fs::path& path) {
     std::string extra;
     if (!(input >> value) || (input >> extra) || !input.eof()) {
         invalid_file(path);
+    }
+    return value;
+}
+
+std::string read_descriptor_value(int fd, const fs::path& path) {
+    if (::lseek(fd, 0, SEEK_SET) < 0) {
+        throw CgroupUnavailable("Не удалось переместить позицию в " + path.string() + ": " + std::strerror(errno));
+    }
+    std::array<char, 64> buffer{};
+    ssize_t size = 0;
+    do {
+        size = ::read(fd, buffer.data(), buffer.size());
+    } while (size < 0 && errno == EINTR);
+    if (size < 0) {
+        throw CgroupUnavailable("Не удалось прочитать " + path.string() + ": " + std::strerror(errno));
+    }
+    if (size == 0) {
+        invalid_file(path);
+    }
+    std::string value(buffer.data(), static_cast<std::size_t>(size));
+    while (!value.empty() &&
+           (value.back() == '\n' || value.back() == '\r' || value.back() == ' ' || value.back() == '\t')) {
+        value.pop_back();
     }
     return value;
 }
@@ -204,6 +231,26 @@ Cgroup::Cgroup(const std::filesystem::path& directory) : directory_(fs::absolute
     }
 }
 
+Cgroup::~Cgroup() {
+    if (memory_peak_fd_ >= 0) {
+        ::close(memory_peak_fd_);
+    }
+}
+
+Cgroup::Cgroup(Cgroup&& other) noexcept
+    : directory_(std::move(other.directory_)), memory_peak_fd_(std::exchange(other.memory_peak_fd_, -1)) {}
+
+Cgroup& Cgroup::operator=(Cgroup&& other) noexcept {
+    if (this != &other) {
+        if (memory_peak_fd_ >= 0) {
+            ::close(memory_peak_fd_);
+        }
+        directory_ = std::move(other.directory_);
+        memory_peak_fd_ = std::exchange(other.memory_peak_fd_, -1);
+    }
+    return *this;
+}
+
 Cgroup Cgroup::current() {
     const auto group = membership();
     auto mounts = open_file("/proc/self/mountinfo");
@@ -299,12 +346,34 @@ CgroupAncestorLimits Cgroup::ancestor_limits() const {
     return result;
 }
 
+void Cgroup::reset_memory_peak() const {
+    const auto peak = directory_ / "memory.peak";
+    const int fd = ::open(peak.c_str(), O_RDWR | O_CLOEXEC);
+    if (fd < 0) {
+        throw CgroupUnavailable("Не удалось открыть " + peak.string() + ": " + std::strerror(errno));
+    }
+
+    if (::lseek(fd, 0, SEEK_SET) < 0 || ::write(fd, "0", 1) != 1 || ::lseek(fd, 0, SEEK_SET) < 0) {
+        const int error = errno;
+        ::close(fd);
+        throw CgroupUnavailable("Не удалось сбросить " + peak.string() + ": " + std::strerror(error));
+    }
+
+    if (memory_peak_fd_ >= 0) {
+        ::close(memory_peak_fd_);
+    }
+    memory_peak_fd_ = fd;
+}
+
 CgroupMetrics Cgroup::read_metrics() const {
     const auto current = directory_ / "memory.current";
     const auto peak = directory_ / "memory.peak";
-    return {read_limits(),
-            number(read_value(current), current),
-            number(read_value(peak), peak),
+    const auto limits = read_limits();
+    const auto current_bytes = number(read_value(current), current);
+    const auto peak_value = memory_peak_fd_ >= 0 ? read_descriptor_value(memory_peak_fd_, peak) : read_value(peak);
+    return {limits,
+            current_bytes,
+            number(peak_value, peak),
             read_counters(directory_ / "memory.events", {"oom", "oom_kill"}),
             read_counters(directory_ / "memory.stat", {"anon", "file", "slab", "sock"}),
             read_pressure(directory_ / "memory.pressure"),

@@ -162,5 +162,37 @@ TEST(HeartbeatParser, RejectsNonObjectBody) {
     EXPECT_EQ(result.error().code, "bad_json");
 }
 
+TEST(HeartbeatParser, ParsesMemoryMetricsForReportedDeployment) {
+    const auto result = parse_heartbeat(
+        parse(R"({"seq":1,"rpc":{"deployment_id":7},"memory":{"used_bytes":100,"limit_bytes":200,"peak_bytes":150}})"),
+        ObservedState{});
+    ASSERT_TRUE(result.has_value());
+    EXPECT_EQ(result->memory_current_bytes, 100U);
+    EXPECT_EQ(result->memory_limit_bytes, 200U);
+    EXPECT_EQ(result->memory_peak_bytes, 150U);
+    EXPECT_EQ(result->memory_deployment_id, 7U);
+}
+
+TEST(HeartbeatParser, RejectsMemoryMetricsWithoutDeploymentId) {
+    const auto result = parse_heartbeat(parse(R"({"seq":1,"memory":{"peak_bytes":150}})"), ObservedState{});
+    ASSERT_FALSE(result.has_value());
+    EXPECT_EQ(result.error().code, "missing_memory_deployment_id");
+}
+
+TEST(HeartbeatParser, ClearsPreviousMemoryMetricsWhenDeploymentChanges) {
+    auto previous = make_previous();
+    previous.memory_deployment_id = 1;
+    previous.memory_current_bytes = 100U;
+    previous.memory_limit_bytes = 200U;
+    previous.memory_peak_bytes = 150U;
+
+    const auto result = parse_heartbeat(parse(R"({"rpc":{"deployment_id":2},"memory":{"used_bytes":120}})"), previous);
+    ASSERT_TRUE(result.has_value());
+    EXPECT_EQ(result->memory_deployment_id, 2U);
+    EXPECT_EQ(result->memory_current_bytes, 120U);
+    EXPECT_FALSE(result->memory_limit_bytes.has_value());
+    EXPECT_FALSE(result->memory_peak_bytes.has_value());
+}
+
 }  // namespace
 }  // namespace swarm::initiator

@@ -1,5 +1,6 @@
 #include "http/registry_backend.hpp"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdio>
@@ -76,7 +77,9 @@ JoinReply RegistryAgentBackend::join(const JoinRequest& request) {
     reply.token = std::string{kStubToken};
     reply.heartbeat_ms = kDefaultHeartbeatMs;
     reply.loss_timeout_ms = kDefaultLossTimeoutMs;
-    reply.desired = DesiredAction{"measure", record.desired.deployment_id};
+    reply.desired.action = record.desired.action;
+    reply.desired.deployment_id = record.desired.deployment_id;
+    reply.desired.rpc = record.desired.rpc;
     return reply;
 }
 
@@ -93,17 +96,78 @@ std::optional<HeartbeatReply> RegistryAgentBackend::heartbeat(const HeartbeatReq
     if (!existing.has_value() || existing->state == NodeState::Left) {
         return std::nullopt;
     }
+    if ((request.memory_used_bytes.has_value() || request.memory_limit_bytes.has_value() ||
+         request.memory_peak_bytes.has_value()) &&
+        !request.deployment_id.has_value()) {
+        return std::nullopt;
+    }
 
     ObservedState observed = existing->observed;
     observed.seq = request.seq;
-    if (request.rpc_state.has_value()) {
-        observed.rpc_state = *request.rpc_state;
+
+    // Deployment telemetry must not be overwritten by an older deployment.
+    // While a desired transition is pending, only that exact deployment is
+    // current. Otherwise, accept monotonic deployment-id advances reported by
+    // the agent and reject delayed heartbeats from previous deployments.
+    bool deployment_is_current = request.deployment_id.has_value();
+    if (deployment_is_current) {
+        const auto desired_id = existing->desired.deployment_id;
+        const auto observed_id = existing->observed.deployment_id;
+        if (desired_id != kNoDeployment && desired_id != observed_id) {
+            deployment_is_current = *request.deployment_id == desired_id;
+        } else if (observed_id != kNoDeployment) {
+            deployment_is_current = *request.deployment_id >= observed_id;
+        }
     }
-    if (request.deployment_id.has_value()) {
+
+    const bool deployment_changed = deployment_is_current && *request.deployment_id != existing->observed.deployment_id;
+    if (deployment_changed) {
+        // All values below describe one deployment. Never carry them across a
+        // deployment boundary, even when the first new heartbeat is sparse.
+        observed.rpc_state = RpcState::Absent;
+        observed.rpc_port = 0;
+        observed.progress_pct.reset();
+        observed.rpc_memory_current_bytes.reset();
+        observed.last_error.reset();
+        observed.memory_current_bytes.reset();
+        observed.memory_limit_bytes.reset();
+        observed.memory_peak_bytes.reset();
+    }
+
+    // RPC state and endpoint belong to a specific deployment.
+    // Heartbeats without deployment_id must not change RPC readiness.
+    if (deployment_is_current) {
+        if (request.rpc_state.has_value()) {
+            observed.rpc_state = *request.rpc_state;
+        }
+        if (request.rpc_port.has_value()) {
+            observed.rpc_port = *request.rpc_port;
+        }
+    }
+    if (deployment_is_current) {
         observed.deployment_id = *request.deployment_id;
-    }
-    if (request.rpc_port.has_value()) {
-        observed.rpc_port = *request.rpc_port;
+        if (request.progress_pct.has_value()) {
+            observed.progress_pct = request.progress_pct;
+        }
+        if (request.rpc_memory_current_bytes.has_value()) {
+            observed.rpc_memory_current_bytes = request.rpc_memory_current_bytes;
+        }
+        if (request.last_error_present) {
+            observed.last_error = request.last_error;
+        }
+
+        // Mark the deployment even when this heartbeat contains no cgroup
+        // memory fields; this prevents old values from surviving a restart.
+        observed.memory_deployment_id = *request.deployment_id;
+        if (request.memory_used_bytes.has_value()) {
+            observed.memory_current_bytes = *request.memory_used_bytes;
+        }
+        if (request.memory_limit_bytes.has_value()) {
+            observed.memory_limit_bytes = *request.memory_limit_bytes;
+        }
+        if (request.memory_peak_bytes.has_value()) {
+            observed.memory_peak_bytes = *request.memory_peak_bytes;
+        }
     }
     if (request.rtt_us.has_value()) {
         observed.measurements.rtt_us = *request.rtt_us;
@@ -114,7 +178,6 @@ std::optional<HeartbeatReply> RegistryAgentBackend::heartbeat(const HeartbeatReq
     if (request.cpu_score.has_value()) {
         observed.measurements.cpu_score = *request.cpu_score;
     }
-
     const auto result = registry_.observe(internal_node_id, observed);
     if (result == ObserveResult::UnknownNode) {
         return std::nullopt;
@@ -123,15 +186,17 @@ std::optional<HeartbeatReply> RegistryAgentBackend::heartbeat(const HeartbeatReq
     if (!updated.has_value()) {
         return std::nullopt;
     }
-
     HeartbeatReply reply;
     reply.server_ts_mono_ns = steady_now_ns();
     reply.node_state = std::string{types::to_string(updated->state)};
+
     if (updated->desired.action == types::Action::Disband) {
-        reply.desired = DesiredAction{"disband", updated->desired.deployment_id};
+        reply.desired.action = types::Action::Disband;
+        reply.desired.deployment_id = updated->desired.deployment_id;
         if (result == ObserveResult::Stale) {
             return reply;
         }
+
         // Only a later, fresh observation can confirm the RPC has stopped.
         const auto [first, inserted] = disband_seq_.try_emplace(internal_node_id, updated->observed.seq);
         if (!inserted && result == ObserveResult::Ok && request.seq > first->second &&
@@ -140,17 +205,24 @@ std::optional<HeartbeatReply> RegistryAgentBackend::heartbeat(const HeartbeatReq
             registry_.mark_left(internal_node_id);
             reply.node_state = "left";
         }
-        return reply;
-    }
-    const auto leave = pending_leave_.find(internal_node_id);
-    const bool leaving = leave != pending_leave_.end();
-    if (leaving && result != ObserveResult::Stale) {
-        leave->second = LeaveState::Allowed;
-        if (on_leave_allowed_) {
-            on_leave_allowed_(*updated);
+    } else {
+        const auto leave = pending_leave_.find(internal_node_id);
+        const bool leaving = leave != pending_leave_.end();
+        // A stale sequence must not refresh node liveness or telemetry, but
+        // the leave handshake is control-plane state and remains actionable.
+        if (leave != pending_leave_.end()) {
+            const bool newly_allowed = leave->second != LeaveState::Allowed;
+            leave->second = LeaveState::Allowed;
+            if (newly_allowed && on_leave_allowed_) {
+                on_leave_allowed_(*updated);
+            }
         }
+
+        reply.desired.action = leaving ? types::Action::LeaveAllowed : updated->desired.action;
+        reply.desired.deployment_id = updated->desired.deployment_id;
+        reply.desired.rpc = updated->desired.rpc;
     }
-    reply.desired = DesiredAction{leaving ? "leave_allowed" : "measure", updated->desired.deployment_id};
+
     reply.next_heartbeat_ms = kDefaultHeartbeatMs;
     reply.loss_timeout_ms = kDefaultLossTimeoutMs;
     return reply;
@@ -188,9 +260,18 @@ std::optional<std::string> RegistryAgentBackend::complete_leave(const std::strin
     return node->name;
 }
 
+bool RegistryAgentBackend::is_leave_allowed(const std::string& node_id) const {
+    const auto leave = pending_leave_.find(node_id);
+    return leave != pending_leave_.end() && leave->second == LeaveState::Allowed;
+}
+
 RegistryStateProvider::RegistryStateProvider(NodeRegistry& registry, AddressFn address, ChatBackend* chat,
-                                             std::uint32_t total_layers)
-    : registry_(registry), address_(std::move(address)), chat_(chat), total_layers_(total_layers) {}
+                                             std::uint32_t total_layers, DeploymentFn deployment)
+    : registry_(registry),
+      address_(std::move(address)),
+      chat_(chat),
+      total_layers_(total_layers),
+      deployment_(std::move(deployment)) {}
 
 StateSnapshot RegistryStateProvider::snapshot() const {
     StateSnapshot result;
@@ -241,6 +322,12 @@ StateSnapshot RegistryStateProvider::snapshot() const {
         result.speeds.last_answer_tok_s = chat_snapshot.last_answer_tok_s;
         result.queue.active = chat_snapshot.active;
         result.queue.waiting = chat_snapshot.waiting;
+    }
+    if (deployment_) {
+        const auto deployment = deployment_();
+        result.state = deployment.state;
+        result.deploy_phase = deployment.phase;
+        result.speeds.actual_tok_s = deployment.actual_tok_s.value_or(0.0);
     }
     return result;
 }

@@ -1,5 +1,6 @@
 #include "http/agent_protocol.hpp"
 
+#include <algorithm>
 #include <charconv>
 #include <cmath>
 #include <cstddef>
@@ -334,7 +335,15 @@ using nlohmann::json;
         !parse_heartbeat_measurements(body, out)) {
         return false;
     }
+    if ((out.progress_pct.has_value() || out.rpc_memory_current_bytes.has_value() ||
+         out.memory_used_bytes.has_value() || out.memory_limit_bytes.has_value() ||
+         out.memory_peak_bytes.has_value()) &&
+        !out.deployment_id.has_value()) {
+        return false;
+    }
     if (const auto error_it = body.find("last_error"); error_it != body.end()) {
+        out.last_error_present = true;
+
         if (error_it->is_null()) {
             out.last_error.reset();
         } else if (error_it->is_string()) {
@@ -410,18 +419,15 @@ tl::expected<LeaveRequest, AgentParseError> parse_leave_request(std::string_view
 }
 
 nlohmann::json to_json(const DesiredAction& desired) {
-    nlohmann::json result{{"action", desired.action}, {"deployment_id", desired.deployment_id}};
-    if (desired.mem_limit_bytes.has_value()) {
-        result["mem_limit_bytes"] = *desired.mem_limit_bytes;
-    }
-    if (desired.rpc_mem_mib.has_value()) {
-        result["rpc_mem_mib"] = *desired.rpc_mem_mib;
-    }
-    if (desired.threads.has_value()) {
-        result["threads"] = *desired.threads;
-    }
-    if (desired.deadline_ms.has_value()) {
-        result["deadline_ms"] = *desired.deadline_ms;
+    nlohmann::json result{
+        {"action", std::string{types::to_string(desired.action)}},
+        {"deployment_id", desired.deployment_id},
+    };
+    if (desired.action == types::Action::RpcRunning && desired.rpc.has_value()) {
+        result["mem_limit_bytes"] = desired.rpc->mem_limit_bytes;
+        result["rpc_mem_mib"] = desired.rpc->rpc_mem_mib;
+        result["threads"] = desired.rpc->threads;
+        result["deadline_ms"] = desired.rpc->deadline.count();
     }
     return result;
 }

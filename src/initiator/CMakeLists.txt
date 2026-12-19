@@ -6,6 +6,7 @@ find_package(tl-expected CONFIG REQUIRED)
 
 add_subdirectory(dispatcher)
 add_subdirectory(engine)
+add_subdirectory(loop)
 
 add_library(swarm_registry STATIC
     registry/node_registry.cpp
@@ -21,12 +22,9 @@ target_link_libraries(swarm_registry
         nlohmann_json::nlohmann_json
 )
 
-add_subdirectory(http)
-
 add_library(initiator STATIC
     create_options.cpp
     create_command.cpp
-    loop/timer_service.cpp
 )
 target_include_directories(initiator PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(initiator
@@ -36,7 +34,8 @@ target_link_libraries(initiator
         swarm::dispatcher
         swarm::registry
         swarm::http
-        swarm::autopilot 
+        swarm::autopilot
+        swarm::loop
         Boost::boost
         Threads::Threads
         tl::expected
@@ -51,6 +50,7 @@ if(TARGET swarm::process)
     target_link_libraries(initiator PRIVATE swarm::process)
 endif()
 
+add_subdirectory(http)
 add_subdirectory(model_profile)
 add_subdirectory(planner)
 add_subdirectory(autopilot)

@@ -9,6 +9,10 @@ target_link_libraries(neighbor PUBLIC swarm::types)
 if(TARGET swarm::process)
     target_link_libraries(neighbor PRIVATE swarm::process)
     add_subdirectory(agent)
+    # Keep swarm::net's BOOST_ASIO_NO_DEPRECATED local to the agent integration.
+    add_library(neighbor_runtime OBJECT join_runtime.cpp)
+    target_link_libraries(neighbor_runtime PRIVATE swarm::agent swarm::measure swarm::auth)
+    target_link_libraries(neighbor PRIVATE neighbor_runtime)
 endif()
 
 if(WIN32)

@@ -28,6 +28,10 @@
 #include "types/types.hpp"
 
 namespace swarm::neighbor {
+#ifdef __linux__
+int run_join_runtime(const JoinOptions& options);
+#endif
+
 namespace {
 #ifdef _WIN32
 
@@ -126,8 +130,10 @@ int run_join(const JoinArguments& args) {
 
     const auto& options = std::get<JoinOptions>(result);
     process::ensure_memory_scope(options.memory_gib * types::kGib);
-    std::cout << "Адрес роя: " << options.ip << ':' << options.port << '\n';
-    std::cout << "Память: " << options.memory_gib << " ГБ\n";
-    return EXIT_SUCCESS;
+#ifdef __linux__
+    return run_join_runtime(options);
+#else
+    throw std::runtime_error("Для запуска Соседа требуется Linux");
+#endif
 }
 }  // namespace swarm::neighbor

@@ -224,7 +224,7 @@ class AgentTest : public ::testing::Test {
         return session && auth_store_->validate(*session, token);
     }
 
-    void launch(std::optional<net::Endpoint> initiator = std::nullopt) {
+    void launch(const std::optional<net::Endpoint>& initiator = std::nullopt) {
         AgentConfig config;
         config.initiator = initiator.value_or(server_->local_endpoint());
         config.rpc_listen = {"127.0.0.1", rpc_port_};

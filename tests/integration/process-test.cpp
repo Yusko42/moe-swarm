@@ -1,11 +1,13 @@
 #include "process/process.hpp"
 
+#include <fcntl.h>
 #include <gtest/gtest.h>
 #include <poll.h>
 #include <pthread.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <array>
 #include <cerrno>
 #include <chrono>
 #include <csignal>
@@ -188,6 +190,51 @@ TEST(ChildProcessTest, FailedExecLeavesNoChildrenOrDescriptors) {
     EXPECT_EQ(launch_error, std::errc::not_a_directory);
     EXPECT_EQ(count_descriptors(), original);
     expect_reaped(-1);
+}
+
+TEST(ChildProcessTest, CapturesCombinedStdoutAndStderr) {
+    auto child = swarm::process::ChildProcess::spawn(swarm::process::Role::Engine, "/bin/sh",
+                                                     {"-c",
+                                                      "printf 'stdout-marker\\n'; "
+                                                      "printf 'stderr-marker\\n' >&2"});
+
+    const int fd = child.release_output_fd();
+
+    ASSERT_GE(fd, 0);
+
+    std::string output;
+    std::array<char, 1024> buffer{};
+
+    const auto status = child.wait();
+
+    ASSERT_TRUE(status.has_value());
+    EXPECT_EQ(status->kind, swarm::process::ExitStatus::Kind::Exited);
+    EXPECT_EQ(status->value, 0);
+
+    // Процесс уже завершён, поэтому pipe должен содержать весь вывод.
+    while (true) {
+        const auto count = read(fd, buffer.data(), buffer.size());
+
+        if (count > 0) {
+            output.append(buffer.data(), static_cast<std::size_t>(count));
+            continue;
+        }
+
+        if (count == 0) {
+            break;
+        }
+
+        if (errno == EINTR || errno == EAGAIN) {
+            continue;
+        }
+
+        FAIL() << "read() failed: " << std::system_error(errno, std::generic_category()).what();
+    }
+
+    close(fd);
+
+    EXPECT_NE(output.find("stdout-marker"), std::string::npos);
+    EXPECT_NE(output.find("stderr-marker"), std::string::npos);
 }
 
 }  // namespace

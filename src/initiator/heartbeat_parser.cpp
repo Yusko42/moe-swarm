@@ -3,6 +3,9 @@
 #include <charconv>
 #include <cstdint>
 #include <limits>
+#include <optional>
+#include <string>
+#include <string_view>
 #include <system_error>
 
 #include "types/types.hpp"
@@ -152,6 +155,48 @@ tl::expected<ObservedState, HeartbeatParseError> parse_heartbeat(const nlohmann:
 
     if (const auto m = apply_measurements(body, observed.measurements); !m) {
         return fail(m.error().code);
+    }
+
+    if (const auto memory_it = body.find("memory"); memory_it != body.end()) {
+        if (!memory_it->is_object()) {
+            return fail("invalid_memory");
+        }
+        const auto& memory = *memory_it;
+        const bool has_memory_observation =
+            memory.contains("used_bytes") || memory.contains("limit_bytes") || memory.contains("peak_bytes");
+        if (has_memory_observation) {
+            if (!body.contains("rpc") || !body.at("rpc").is_object() || !body.at("rpc").contains("deployment_id")) {
+                return fail("missing_memory_deployment_id");
+            }
+            if (observed.memory_deployment_id != observed.deployment_id) {
+                observed.memory_current_bytes.reset();
+                observed.memory_limit_bytes.reset();
+                observed.memory_peak_bytes.reset();
+            }
+            observed.memory_deployment_id = observed.deployment_id;
+        }
+        const auto apply_memory_value =
+            [&memory](std::string_view key,
+                      std::optional<std::uint64_t>& target) -> tl::expected<void, HeartbeatParseError> {
+            const auto value_it = memory.find(key);
+            if (value_it == memory.end()) {
+                return {};
+            }
+            if (!value_it->is_number_unsigned()) {
+                return fail("invalid_memory_" + std::string{key});
+            }
+            target = value_it->get<std::uint64_t>();
+            return {};
+        };
+        if (const auto result = apply_memory_value("used_bytes", observed.memory_current_bytes); !result) {
+            return fail(result.error().code);
+        }
+        if (const auto result = apply_memory_value("limit_bytes", observed.memory_limit_bytes); !result) {
+            return fail(result.error().code);
+        }
+        if (const auto result = apply_memory_value("peak_bytes", observed.memory_peak_bytes); !result) {
+            return fail(result.error().code);
+        }
     }
 
     return observed;

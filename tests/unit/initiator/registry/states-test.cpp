@@ -96,10 +96,11 @@ TEST(LayerRange, EqualityComparesFirstAndEnd) {
     EXPECT_NE((LayerRange{0, 24}), (LayerRange{1, 24}));
 }
 
-TEST(DesiredState, DefaultIsNoDeploymentAndNoLayers) {
+TEST(DesiredState, DefaultIsMeasureWithNoDeploymentAndNoLayers) {
     const DesiredState state;
     EXPECT_EQ(state.deployment_id, kNoDeployment);
     EXPECT_FALSE(state.layers.has_value());
+    EXPECT_EQ(state.action, types::Action::Measure);
 }
 
 TEST(ObservedState, DefaultIsStoppedWithoutPort) {

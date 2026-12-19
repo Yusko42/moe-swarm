@@ -1,11 +1,20 @@
 #include "create_command.hpp"
 
-#ifndef _WIN32
-#include "heartbeat_parser.hpp"
+#include "autopilot/autopilot.hpp"
+#include "console/console.hpp"
+#include "console/messages.hpp"
+#include "engine/engine.hpp"
+#include "http/chat_protocol.hpp"
+#include "http/dispatcher_backend.hpp"
+#include "http/http_application.hpp"
 #include "http/http_server.hpp"
+#include "http/registry_backend.hpp"
+#include "http/static_files.hpp"
+#include "http/stubs.hpp"
 #include "loop/event_loop.hpp"
+#include "loop/timer_service.hpp"
+#include "model_profile/model_profile.hpp"
 #include "registry/node_registry.hpp"
-#endif
 
 #ifdef _WIN32
 #include <windows.h>
@@ -15,11 +24,14 @@
 #endif
 
 #include <CLI/CLI.hpp>
+#include <boost/asio/ip/host_name.hpp>
 #include <charconv>
+#include <chrono>
 #include <cstdlib>
 #include <iostream>
-#include <nlohmann/json.hpp>
+#include <memory>
 #include <stdexcept>
+#include <utility>
 
 #include "create_options.hpp"
 #include "process/memory_scope.hpp"
@@ -27,6 +39,8 @@
 
 namespace swarm::initiator {
 namespace {
+
+constexpr auto kNodeLivenessPollInterval = std::chrono::milliseconds{500};
 
 std::uint64_t available_ram_bytes() {
 #ifdef _WIN32
@@ -55,100 +69,6 @@ std::uint64_t available_ram_bytes() {
     throw std::runtime_error("Не удалось определить объём доступной оперативной памяти");
 }
 
-EventLoop::Dispatcher make_dispatcher(NodeRegistry& registry) {
-    return [&registry](const Event& event) {
-        if (const auto* req = std::get_if<HttpJoinRequest>(&event)) {
-            HttpResponse resp;
-            const auto body = nlohmann::json::parse(req->body, nullptr, false);
-            if (body.is_discarded() || !body.is_object()) {
-                resp.status = 400;
-                resp.body = nlohmann::json{{"error", {{"code", "bad_json"}}}}.dump();
-            } else {
-                const auto agent_instance_id = body.value("agent_instance_id", "");
-                const auto name = body.value("name", "");
-                const auto rpc_host = body.value("rpc_host", "");
-                const auto memory = body.value("memory_limit_bytes", 0ULL);
-                if (agent_instance_id.empty() || name.empty()) {
-                    resp.status = 400;
-                    resp.body = nlohmann::json{{"error", {{"code", "missing_fields"}}}}.dump();
-                } else {
-                    const auto rec = registry.join(agent_instance_id, name, memory, rpc_host);
-                    const auto gib = rec.memory_limit_bytes / (1024ULL * 1024ULL * 1024ULL);
-                    std::cout << "Подключился узел " << rec.name << ": " << gib << " ГБ" << std::endl;
-                    nlohmann::json reply{
-                        {"swarm_id", registry.swarm_id()},
-                        {"node_id", rec.node_id},
-                        {"heartbeat_interval_ms", 1000},
-                        {"node_timeout_ms", 3000},
-                        {"model_state", std::string{types::to_string(registry.model_state())}},
-                    };
-                    resp.body = reply.dump();
-                }
-            }
-            req->reply(std::move(resp));
-        } else if (const auto* req = std::get_if<HttpHeartbeatRequest>(&event)) {
-            HttpResponse resp;
-
-            const auto body = nlohmann::json::parse(req->body, nullptr, false);
-            if (body.is_discarded() || !body.is_object()) {
-                resp.status = 400;
-                resp.body = nlohmann::json{{"error", {{"code", "bad_json"}}}}.dump();
-                req->reply(std::move(resp));
-                return;
-            }
-
-            const auto node_id_it = body.find("node_id");
-            if (node_id_it == body.end() || !node_id_it->is_string()) {
-                resp.status = 400;
-                resp.body = nlohmann::json{{"error", {{"code", "missing_node_id"}}}}.dump();
-                req->reply(std::move(resp));
-                return;
-            }
-            const auto node_id = node_id_it->get<std::string>();
-            if (node_id.empty()) {
-                resp.status = 400;
-                resp.body = nlohmann::json{{"error", {{"code", "missing_node_id"}}}}.dump();
-                req->reply(std::move(resp));
-                return;
-            }
-
-            const auto existing = registry.find(node_id);
-            if (!existing.has_value()) {
-                resp.status = 404;
-                resp.body = nlohmann::json{{"error", {{"code", "unknown_node"}}}}.dump();
-                req->reply(std::move(resp));
-                return;
-            }
-
-            const auto parsed = parse_heartbeat(body, existing->observed);
-            if (!parsed) {
-                resp.status = 400;
-                resp.body = nlohmann::json{{"error", {{"code", parsed.error().code}}}}.dump();
-                req->reply(std::move(resp));
-                return;
-            }
-
-            const auto result = registry.observe(node_id, *parsed);
-            if (result == ObserveResult::UnknownNode) {
-                // Raced with a concurrent join/leave; extremely unlikely on the io thread.
-                resp.status = 404;
-                resp.body = nlohmann::json{{"error", {{"code", "unknown_node"}}}}.dump();
-                req->reply(std::move(resp));
-                return;
-            }
-            // ObserveResult::Stale: replay/out-of-order was dropped by the registry.
-            // Respond 200 — the connection works, the client just needs to catch up.
-
-            const auto updated = registry.find(node_id);
-            nlohmann::json reply{{"node_state", std::string{types::to_string(updated->state)}},
-                                 {"model_state", std::string{types::to_string(registry.model_state())}},
-                                 {"commands", nlohmann::json::array()}};
-            resp.body = reply.dump();
-            req->reply(std::move(resp));
-        }
-    };
-}
-
 }  // namespace
 
 CLI::App& add_create_command(CLI::App& app, CreateCliArguments& args) {
@@ -163,7 +83,8 @@ CLI::App& add_create_command(CLI::App& app, CreateCliArguments& args) {
 }
 
 int run_create(const CreateCliArguments& args) {
-    const auto result = validate_create_options({args.model, args.memory, args.port}, available_ram_bytes());
+    const auto available = available_ram_bytes();
+    const auto result = validate_create_options({args.model, args.memory, args.port}, available);
     if (const auto* error = std::get_if<std::string>(&result); error != nullptr) {
         std::cerr << *error << '\n';
         return EXIT_FAILURE;
@@ -178,22 +99,117 @@ int run_create(const CreateCliArguments& args) {
     std::clog << "Порт: " << options.port << '\n';
 #endif
 
-#ifdef _WIN32
-    std::cerr << "Режим create пока недоступен на Windows: HTTP-сервер инициатора реализован только для Linux\n";
-    return EXIT_FAILURE;
-#else
-    swarm::initiator::NodeRegistry registry;
-    EventLoop loop{make_dispatcher(registry)};
-    HttpServer server{loop, options.port};
+    // Components need the loop at construction. Install the dispatcher before run().
+    EventLoop::Dispatcher dispatch;
+    EventLoop loop{[&dispatch](const Event& event) { dispatch(event); }};
+    NodeRegistry registry;
+    registry.register_initiator("initiator", boost::asio::ip::host_name(),
+                                {.limit_bytes = options.memory_gib * types::kGib, .available_bytes = available}, {});
+    TimerService timers{loop};
+    autopilot::AutopilotConfig config;
+    config.model_path = options.model_path;
+    engine::Engine engine{loop, config.engine_executable};
+    dispatcher::ChatDispatcher chat{engine};
+    autopilot::Autopilot pilot{
+        std::move(config),
+        {.loop = &loop,
+         .registry = &registry,
+         .dispatcher = &chat,
+         .engine = &engine,
+         .timers = &timers,
+         .on_console_message = [](std::string_view message) { console::write_message(std::cout, message); },
+         .on_shutdown = [&loop] { loop.stop(); }}};
+    http::HttpServer server{loop, options.port, http::default_ui_options()};
     if (!server.bind()) {
         std::cerr << "Порт " << options.port << " занят. Укажите другой параметром --port\n";
         return EXIT_FAILURE;
     }
+    auto dependencies = http::make_default_dependencies();
+    dependencies.chat = std::make_shared<http::DispatcherChatBackend>(chat);
+    std::uint32_t total_layers = 0;
+    try {
+        const auto profile = build_profile(read_gguf_header(options.model_path));
+        total_layers = static_cast<std::uint32_t>(profile.layers.size());
+    } catch (const std::runtime_error&) {
+        // Model validation belongs to deployment. Leave the share unknown until a profile is available.
+    }
+    auto agent = std::make_shared<http::RegistryAgentBackend>(
+        registry,
+        [&](const NodeRecord& node) {
+            const auto memory_gb = static_cast<double>(node.memory_limit_bytes) / types::kGib;
+            console::write_message(std::cout, console::messages::joined(node.name, memory_gb));
+            pilot.on_node_joined(node.node_id);
+        },
+        [&](const NodeRecord& node) {
+            timers.schedule(std::chrono::milliseconds{http::kDefaultLossTimeoutMs}, LeaveTimeout{node.node_id});
+        });
+    dependencies.agent = agent;
+    auto state = std::make_shared<http::RegistryStateProvider>(
+        registry, [&server] { return server.address(); }, dependencies.chat.get(), total_layers,
+        [&pilot] {
+            http::DeploymentSnapshot snapshot;
+            snapshot.state = std::string{types::to_string(pilot.state())};
+            if (pilot.state() == types::SwarmState::Deploying) {
+                snapshot.phase = std::string{types::to_string(pilot.phase())};
+            }
+            snapshot.actual_tok_s = pilot.actual_tok_s();
+            return snapshot;
+        });
+    dependencies.state = state;
+    auto handle_http = http::make_event_dispatcher(std::move(dependencies));
+    dispatch = [&](const Event& event) {
+        if (const auto* command = std::get_if<ConsoleCommand>(&event)) {
+            console::handle_command(*command, pilot, *state, std::cout);
+        } else if (std::holds_alternative<ShutdownRequested>(event)) {
+            if (pilot.state() != types::SwarmState::Disbanding) {
+                loop.stop();
+            }
+        } else if (const auto* join = std::get_if<HttpAgentJoinRequest>(&event);
+                   join && pilot.state() == types::SwarmState::Disbanding) {
+            join->reply(http::make_error_response(409, "disbanded"));
+        } else if (const auto* timeout = std::get_if<LeaveTimeout>(&event)) {
+            if (const auto name = agent->complete_leave(timeout->node_id, std::chrono::steady_clock::now())) {
+                pilot.on_node_left(timeout->node_id);
+                console::write_message(std::cout, console::messages::left(*name));
+                console::print_nodes(std::cout, state->snapshot());
+            } else if (pilot.state() != types::SwarmState::Disbanding && agent->is_leave_allowed(timeout->node_id)) {
+                timers.schedule(std::chrono::milliseconds{http::kDefaultHeartbeatMs}, LeaveTimeout{timeout->node_id});
+            }
+        } else if (const auto* timer = std::get_if<TimerExpired>(&event)) {
+            pilot.on_timer(timer->timer_id, timer->deployment_id);
+        } else if (std::holds_alternative<NodeLivenessCheck>(event)) {
+            const auto swarm_state = pilot.state();
+            if (swarm_state != types::SwarmState::Disbanding && swarm_state != types::SwarmState::Failed) {
+                const auto context = swarm_state == types::SwarmState::Deploying ? AvailabilityContext::Deploying
+                                                                                 : AvailabilityContext::Ready;
+                const auto now = std::chrono::steady_clock::now();
+                std::string first_lost_node;
+                for (const auto& node : registry.snapshot()) {
+                    if (node.role != NodeRole::Neighbor || node.state == types::NodeState::Lost ||
+                        node.state == types::NodeState::Left || agent->is_leave_allowed(node.node_id) ||
+                        !registry.is_stale(node.node_id, now, context)) {
+                        continue;
+                    }
+                    if (registry.mark_lost(node.node_id) && first_lost_node.empty()) {
+                        first_lost_node = node.node_id;
+                    }
+                }
+                if (!first_lost_node.empty()) {
+                    pilot.on_node_lost(first_lost_node);
+                }
+                timers.schedule(kNodeLivenessPollInterval, NodeLivenessCheck{});
+            }
+        } else {
+            handle_http(event);
+        }
+    };
+    timers.schedule(kNodeLivenessPollInterval, NodeLivenessCheck{});
     std::cout << "Рой создан. Адрес: " << server.address() << std::endl;
+    console::ConsoleReader reader{loop};
+    reader.start();
     loop.run();
 
     return EXIT_SUCCESS;
-#endif
 }
 
 }  // namespace swarm::initiator

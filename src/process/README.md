@@ -26,6 +26,8 @@ const auto oom_kills = metrics.memory_events.at("oom_kill");
 
 `read_limits()` читает ограничения самой группы. `read_metrics()` дополнительно возвращает `memory.current`, `memory.peak`, счётчики `memory.events` и `memory.stat`, обе строки `memory.pressure`, счётчики `cpu.stat` и `pids.max`. Значение `max` представлено как `std::nullopt`. Ошибка чтения обязательного показателя содержит имя файла.
 
+`reset_memory_peak()` сбрасывает `memory.peak` к текущему потреблению. Инициатор вызывает его перед запуском движка для нового deployment, чтобы пик в Verify не включал предыдущие попытки.
+
 ## Дочерние процессы
 
 Подключите CMake-цель `swarm::process` и заголовок `process/process.hpp`.

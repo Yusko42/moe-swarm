@@ -65,7 +65,7 @@ void check_rpc(const RpcShare& share, const RpcNode& node, Bytes output, const S
     const Bytes payload = share.weights_bytes + share.kv_bytes + output;
     const Bytes process = static_cast<Bytes>(share.rpc_mem_mib) * kMiB;
     EXPECT_GT(share.layers, 0);
-    EXPECT_EQ(node.state, NodeState::Assigned);
+    EXPECT_TRUE(eligible_for_layers(node.state));
     EXPECT_GE(process, payload + compute + 256 * kMiB);
     EXPECT_GE(process, payload + compute + settings.rpc_engine_base_bytes);
     EXPECT_LE(payload + compute + settings.rpc_engine_base_bytes + settings.rpc_swarm_bytes +
@@ -101,7 +101,7 @@ void check_placement(const ModelProfile& model, const NodeSet& nodes, const Sett
         const auto& share = placement.rpc[i];
         // Searching only the remaining suffix also verifies device order and uniqueness.
         node = std::find_if(node, nodes.rpc.end(), [&](const RpcNode& candidate) {
-            return candidate.node_id == share.node_id && candidate.state == NodeState::Assigned;
+            return candidate.node_id == share.node_id && eligible_for_layers(candidate.state);
         });
         ASSERT_NE(node, nodes.rpc.end());
         const std::size_t end = begin + share.layers;
@@ -161,7 +161,7 @@ TEST(PlannerTest, GivesEveryEligibleNeighborAtLeastOneLayer) {
 TEST(PlannerTest, FiltersUnavailableAndUndersizedRpcNodes) {
     const auto model = uniform_model(4);
     const NodeSet nodes{.initiator_memory_limit_bytes = kMargin + 20 * kMiB,
-                        .rpc = {neighbor(5, types::kGib, NodeState::Idle), neighbor(6, types::kGib, NodeState::Lost),
+                        .rpc = {neighbor(5, types::kGib, NodeState::Leaving), neighbor(6, types::kGib, NodeState::Lost),
                                 neighbor(7, kMargin + 9 * kMiB), neighbor(8, kMargin + 20 * kMiB)}};
     const auto settings = minimal_reserves();
     const auto actual = plan(model, nodes, settings);
@@ -169,6 +169,23 @@ TEST(PlannerTest, FiltersUnavailableAndUndersizedRpcNodes) {
     ASSERT_EQ(actual->rpc.size(), 1);
     EXPECT_EQ(actual->rpc.front().node_id, nodes.rpc.back().node_id);
     EXPECT_EQ(actual->cpu_layers, 2);
+    check_placement(model, nodes, settings, *actual, {.initiator = 0, .output = 0});
+}
+
+// FT-1 p.6.1: before the first deployment no node is Assigned yet, so an Idle
+// neighbor must still receive layers. Regression guard for the Assigned-only
+// filter that made every /start collapse to a CPU-only placement.
+TEST(PlannerTest, IdleNeighborParticipatesInFirstPlacement) {
+    const auto model = uniform_model(4);
+    const NodeSet nodes{.initiator_memory_limit_bytes = kMargin + 20 * kMiB,
+                        .rpc = {neighbor(5, kMargin + 20 * kMiB, NodeState::Idle)}};
+    const auto settings = minimal_reserves();
+    const auto actual = plan(model, nodes, settings);
+    ASSERT_TRUE(actual);
+    ASSERT_EQ(actual->rpc.size(), 1);
+    EXPECT_EQ(actual->rpc.front().node_id, nodes.rpc.front().node_id);
+    EXPECT_EQ(actual->cpu_layers + actual->n_gpu_layers, 4);
+    EXPECT_GT(actual->rpc.front().layers, 0);
     check_placement(model, nodes, settings, *actual, {.initiator = 0, .output = 0});
 }
 

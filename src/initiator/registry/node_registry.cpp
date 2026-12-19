@@ -21,7 +21,8 @@ NodeRecord NodeRegistry::join(const std::string& agent_instance_id, const std::s
                               MemoryBudget memory, NodeCaps caps, const std::string& rpc_host) {
     std::lock_guard lock{mu_};
 
-    if (const auto it = agent_to_node_.find(agent_instance_id); it != agent_to_node_.end()) {
+    if (const auto it = agent_to_node_.find(agent_instance_id);
+        it != agent_to_node_.end() && by_node_id_.at(it->second).state != NodeState::Left) {
         auto& existing = by_node_id_.at(it->second);
         // A repeat join is evidence that the node is still alive; keep the
         // original identity but refresh last_seen.
@@ -41,7 +42,7 @@ NodeRecord NodeRegistry::join(const std::string& agent_instance_id, const std::s
     rec.observed.last_seen = clock_();
 
     by_node_id_.emplace(rec.node_id, rec);
-    agent_to_node_.emplace(agent_instance_id, rec.node_id);
+    agent_to_node_.insert_or_assign(agent_instance_id, rec.node_id);
     return rec;
 }
 
@@ -73,6 +74,15 @@ std::vector<NodeRecord> NodeRegistry::snapshot() const {
 }
 
 bool NodeRegistry::set_desired(const std::string& node_id, DesiredState desired) {
+    if (desired.action == types::Action::RpcRunning) {
+        if (!desired.rpc.has_value() || desired.rpc->mem_limit_bytes == 0U || desired.rpc->rpc_mem_mib == 0U ||
+            desired.rpc->threads == 0U || desired.rpc->deadline <= std::chrono::milliseconds::zero()) {
+            return false;
+        }
+    } else if (desired.rpc.has_value()) {
+        return false;
+    }
+
     std::lock_guard lock{mu_};
     const auto it = by_node_id_.find(node_id);
     if (it == by_node_id_.end()) {
@@ -82,7 +92,7 @@ bool NodeRegistry::set_desired(const std::string& node_id, DesiredState desired)
     return true;
 }
 
-ObserveResult NodeRegistry::observe(const std::string& node_id, ObservedState observed) {
+ObserveResult NodeRegistry::observe(const std::string& node_id, const ObservedState& observed) {
     std::lock_guard lock{mu_};
     const auto it = by_node_id_.find(node_id);
     if (it == by_node_id_.end()) {
@@ -113,6 +123,23 @@ ObserveResult NodeRegistry::observe(const std::string& node_id, ObservedState ob
     const bool version_mismatch =
         node.desired.deployment_id != kNoDeployment && node.observed.deployment_id != node.desired.deployment_id;
     return version_mismatch ? ObserveResult::VersionMismatch : ObserveResult::Ok;
+}
+
+bool NodeRegistry::update_memory_telemetry(const std::string& node_id, std::uint64_t deployment_id,
+                                           MemoryTelemetry telemetry) {
+    std::lock_guard lock{mu_};
+    const auto it = by_node_id_.find(node_id);
+    if (it == by_node_id_.end() || it->second.role != NodeRole::Initiator || deployment_id == kNoDeployment ||
+        it->second.desired.deployment_id > deployment_id) {
+        return false;
+    }
+
+    auto& observed = it->second.observed;
+    observed.memory_deployment_id = deployment_id;
+    observed.memory_current_bytes = telemetry.current_bytes;
+    observed.memory_limit_bytes = telemetry.limit_bytes;
+    observed.memory_peak_bytes = telemetry.peak_bytes;
+    return true;
 }
 
 bool NodeRegistry::mark_left(const std::string& node_id) {
@@ -170,10 +197,7 @@ bool NodeRegistry::placement_mismatch(const std::string& node_id) const {
         return false;
     }
 
-    const auto desired_count = rec.desired.layers->count();
-    const auto verified_count = rec.verified_layers->range.count();
-    const auto diff = desired_count > verified_count ? desired_count - verified_count : verified_count - desired_count;
-    return diff > kPlacementMismatchLayerThreshold;
+    return *rec.desired.layers != rec.verified_layers->range;
 }
 
 std::optional<double> NodeRegistry::work_share(const std::string& node_id, std::uint32_t total_layers) const {

@@ -1260,8 +1260,7 @@ void Autopilot::Impl::handle_engine_exited(types::DeploymentId deployment_id, ty
         // must not abort the deployment. Other phases with a running engine
         // (LoadingWeights/Warmup/Verify) can fail fast; their own callbacks
         // ignore late completions after the state returns to Idle.
-        if (current.phase != types::DeployPhase::LoadingWeights &&
-            current.phase != types::DeployPhase::Warmup &&
+        if (current.phase != types::DeployPhase::LoadingWeights && current.phase != types::DeployPhase::Warmup &&
             current.phase != types::DeployPhase::Verify) {
             return;
         }
@@ -1270,7 +1269,7 @@ void Autopilot::Impl::handle_engine_exited(types::DeploymentId deployment_id, ty
     }
 
     const auto reason = code == types::ErrorCode::EngineOom ? "Движок остановлен из-за нехватки памяти"
-                                                             : "Движок неожиданно завершился";
+                                                            : "Движок неожиданно завершился";
     abort_deployment(code, reason);
 }
 

@@ -286,11 +286,15 @@ TEST(EngineLifecycle, UnexpectedExitPostsProcessExitedEvent) {
     loop.run();
 
     EXPECT_FALSE(timed_out);
-    ASSERT_TRUE(observed.has_value());
-    EXPECT_GT(observed->pid, 0);
-    EXPECT_EQ(observed->exit_code, -SIGKILL);
-    EXPECT_EQ(observed->deployment_id, 42U);
-    EXPECT_EQ(observed->error_code, types::ErrorCode::EngineOom);
+    if (!observed.has_value()) {
+        ADD_FAILURE() << "ProcessExited event was not delivered";
+        return;
+    }
+    const auto& event = *observed;
+    EXPECT_GT(event.pid, 0);
+    EXPECT_EQ(event.exit_code, -SIGKILL);
+    EXPECT_EQ(event.deployment_id, 42U);
+    EXPECT_EQ(event.error_code, types::ErrorCode::EngineOom);
 }
 
 }  // namespace

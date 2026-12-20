@@ -22,6 +22,7 @@ foreach(scenario IN ITEMS
         rebuild-updates
         same-timestamp-update
         stale-assets-removed
+        copy-failure-keeps-old
         install
         require-ui-missing
         require-ui-optional)

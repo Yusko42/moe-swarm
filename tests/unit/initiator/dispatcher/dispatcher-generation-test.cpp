@@ -19,7 +19,9 @@ namespace {
 
 TEST(DispatcherGenerationTest, StreamsStartedTokensAndDone) {
     Harness harness;
-    harness.dispatcher.set_model_status(ready_status());
+    auto model = ready_status();
+    model.predicted_tok_s = 137.56;
+    harness.dispatcher.set_model_status(model);
 
     const auto submitted = harness.dispatcher.submit(make_request(uuid_for(1)));
     ASSERT_EQ(submitted.status, SubmitStatus::Accepted);
@@ -37,8 +39,8 @@ TEST(DispatcherGenerationTest, StreamsStartedTokensAndDone) {
                                .reason = types::DoneReason::Eos,
                                .output_tokens = 2,
                                .context_tokens = 14,
-                               .predicted_tok_s = 4.0,
-                               .timings = std::nullopt,
+                               .predicted_tok_s = 7.19,
+                               .timings = nlohmann::json{{"predicted_per_second", 7.19}},
                                .generation_epoch = 0,
                            });
 
@@ -53,15 +55,33 @@ TEST(DispatcherGenerationTest, StreamsStartedTokensAndDone) {
     EXPECT_EQ(done.at("reason"), "eos");
     EXPECT_EQ(done.at("output_tokens"), 2U);
     EXPECT_EQ(done.at("context_tokens"), 14U);
-    EXPECT_DOUBLE_EQ(done.at("predicted_tok_s").get<double>(), 4.0);
+    EXPECT_DOUBLE_EQ(done.at("predicted_tok_s").get<double>(), 137.56);
+    EXPECT_DOUBLE_EQ(done.at("timings").at("predicted_per_second").get<double>(), 7.19);
 
     const auto snapshot = harness.dispatcher.snapshot();
     EXPECT_EQ(snapshot.active, 0U);
     EXPECT_EQ(snapshot.waiting, 0U);
     ASSERT_TRUE(snapshot.last_answer_tok_s.has_value());
-    EXPECT_DOUBLE_EQ(snapshot.last_answer_tok_s.value_or(0.0), 4.0);
+    EXPECT_DOUBLE_EQ(snapshot.last_answer_tok_s.value_or(0.0), 7.19);
     ASSERT_EQ(harness.engine.starts.size(), 1U);
     EXPECT_TRUE(harness.engine.starts[0].payload_weak.expired());
+}
+
+TEST(DispatcherGenerationTest, LateCompletionSkipsForecastFromNewDeployment) {
+    Harness harness;
+    harness.dispatcher.set_model_status(ready_status(7));
+    const auto submitted = harness.dispatcher.submit(make_request(uuid_for(1)));
+    auto sink = std::make_shared<RecordingSink>();
+    ASSERT_EQ(harness.dispatcher.attach(submitted.request_id, sink, 1), AttachStatus::Ok);
+    harness.engine.started(0, 4, 7);
+
+    harness.dispatcher.set_model_status(ready_status(8));
+    harness.engine.done(0, GenerationDone{.predicted_tok_s = 7.19, .timings = std::nullopt});
+
+    ASSERT_FALSE(sink->events.empty());
+    ASSERT_EQ(sink->events.back().event, event_names::kDone);
+    const auto done = nlohmann::json::parse(sink->events.back().data);
+    EXPECT_DOUBLE_EQ(done.at("predicted_tok_s").get<double>(), 0.0);
 }
 
 TEST(DispatcherGenerationTest, PublicTokenWithCurrentEpochIsDelivered) {

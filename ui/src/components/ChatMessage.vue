@@ -7,6 +7,12 @@ const sender = computed(() => (props.message.role === 'user' ? props.username : 
 const initial = computed(() => Array.from(sender.value)[0]?.toLocaleUpperCase());
 
 const number = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 1 });
+const speedLabel = computed(() => {
+  const speed = props.message.speed;
+  if (!speed) return '';
+  const actual = `${number.format(speed.actual)} т/с`;
+  return speed.predicted > 0 ? `${actual}, прогноз ${number.format(speed.predicted)} т/с` : actual;
+});
 </script>
 
 <template>
@@ -20,11 +26,8 @@ const number = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 1 });
         {{ message.text }}<span v-if="message.generating" class="caret" aria-hidden="true"></span>
       </p>
     </div>
-    <footer v-if="message.speed || message.note" class="message__footer">
-      <p v-if="message.speed">
-        {{ number.format(message.speed.actual) }} т/с, прогноз
-        {{ number.format(message.speed.predicted) }} т/с
-      </p>
+    <footer v-if="speedLabel || message.note" class="message__footer">
+      <p v-if="speedLabel">{{ speedLabel }}</p>
       <p v-if="message.note" class="message__note">{{ message.note }}</p>
     </footer>
   </article>

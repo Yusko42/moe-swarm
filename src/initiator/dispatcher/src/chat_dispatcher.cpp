@@ -357,12 +357,14 @@ struct ChatDispatcher::Impl {
             return;
         }
 
+        // The engine reports measured throughput. Only the matching deployment supplies a forecast.
+        const auto forecast = record->deployment_id == model.deployment_id ? model.predicted_tok_s : 0.0;
         ++record->event_id;
         emit(*record, done_event(record->event_id, DoneData{
                                                        .reason = done.reason,
                                                        .output_tokens = done.output_tokens,
                                                        .context_tokens = done.context_tokens,
-                                                       .predicted_tok_s = done.predicted_tok_s,
+                                                       .predicted_tok_s = forecast,
                                                        .timings = std::move(done.timings),
                                                    }));
         last_answer_tok_s = done.predicted_tok_s;

@@ -83,7 +83,7 @@ TEST(DispatcherRecoveryTest, RestartActiveRetriesWithOriginalPayload) {
     EXPECT_EQ(harness.dispatcher.snapshot().model.availability, ModelAvailability::RebuildPending);
     EXPECT_EQ(harness.dispatcher.snapshot().active, 1U);
 
-    harness.dispatcher.on_rebuild_ready(8, 6.0);
+    harness.dispatcher.on_rebuild_ready(8, 0.0);
 
     ASSERT_EQ(harness.engine.starts.size(), 2U);
     EXPECT_EQ(harness.engine.starts[1].request.attempt, 2);
@@ -117,6 +117,9 @@ TEST(DispatcherRecoveryTest, RestartActiveRetriesWithOriginalPayload) {
     EXPECT_EQ(names[5], event_names::kStarted);
     EXPECT_EQ(names[6], event_names::kToken);
     EXPECT_EQ(names[7], event_names::kDone);
+
+    const auto done = nlohmann::json::parse(sink->events[7].data);
+    EXPECT_DOUBLE_EQ(done.at("predicted_tok_s").get<double>(), 0.0);
 
     const auto started = nlohmann::json::parse(sink->events[5].data);
     EXPECT_EQ(started.at("attempt"), 2);

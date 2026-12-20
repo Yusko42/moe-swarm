@@ -27,14 +27,14 @@ void RpcProcess::start(const AgentConfig& config, const Desired& desired) {
     if (launcher.empty()) {
         launcher = std::filesystem::read_symlink("/proc/self/exe").parent_path() / "swarm-agent-rpc-launcher";
     }
+    // The pinned ggml-rpc-server has no memory flag. The agent checks the
+    // RPC budget before launch and the child inherits the node's cgroup.
     std::vector<std::string> args{config.rpc_output.string(),
                                   config.rpc_executable.string(),
                                   "-H",
                                   config.rpc_listen.host,
                                   "-p",
                                   std::to_string(config.rpc_listen.port),
-                                  "-m",
-                                  std::to_string(desired.rpc_mem_mib),
                                   "-t",
                                   std::to_string(desired.threads)};
     // Политика Engine в process выставляет +500 в дочернем процессе до exec; она нужна и RPC.

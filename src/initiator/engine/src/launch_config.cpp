@@ -18,13 +18,16 @@ void append_joined(std::vector<std::string>& args, const std::vector<std::string
     args.emplace_back(std::move(combined));
 }
 
-void append_joined_numbers(std::vector<std::string>& args, const std::vector<std::uint16_t>& items) {
+void append_joined_numbers(std::vector<std::string>& args, const std::vector<std::uint16_t>& items,
+                           bool add_output_layer = false) {
     std::string combined;
     for (std::size_t i = 0; i < items.size(); ++i) {
         if (i > 0) {
             combined += ',';
         }
-        combined += std::to_string(items[i]);
+        const std::uint32_t value =
+            static_cast<std::uint32_t>(items[i]) + (add_output_layer && i + 1 == items.size() ? 1U : 0U);
+        combined += std::to_string(value);
     }
     args.emplace_back(std::move(combined));
 }
@@ -60,10 +63,11 @@ std::vector<std::string> build_args(const LaunchConfig& config, const std::files
     args.emplace_back("layer");
     if (!config.tensor_split.empty()) {
         args.emplace_back("--tensor-split");
-        append_joined_numbers(args, config.tensor_split);
+        append_joined_numbers(args, config.tensor_split, config.n_gpu_layers > 0);
     }
     args.emplace_back("-ngl");
-    args.emplace_back(std::to_string(config.n_gpu_layers));
+    args.emplace_back(
+        std::to_string(static_cast<std::uint32_t>(config.n_gpu_layers) + (config.n_gpu_layers > 0 ? 1U : 0U)));
     // --main-gpu (n_gpu_layers > 0).
     if (config.n_gpu_layers > 0) {
         args.emplace_back("--main-gpu");
@@ -140,6 +144,10 @@ std::vector<std::string> build_args(const LaunchConfig& config, const std::files
     }
     if (config.metrics) {
         args.emplace_back("--metrics");
+    }
+    if (config.placement_diagnostics) {
+        args.emplace_back("-lv");
+        args.emplace_back("5");
     }
     if (config.reasoning.has_value()) {
         args.emplace_back("--reasoning");

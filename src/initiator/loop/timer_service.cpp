@@ -23,6 +23,9 @@ TimerService::~TimerService() = default;
 std::uint64_t TimerService::schedule(std::chrono::steady_clock::duration delay, Event event) {
     auto ctx = ctx_;  // strong ref: safe even if ~TimerService races schedule()
     const auto id = ctx->next_id++;
+    if (auto* expired = std::get_if<TimerExpired>(&event)) {
+        expired->timer_id = id;
+    }
     auto timer = std::make_shared<boost::asio::steady_timer>(ctx->loop->ioc(), delay);
     std::weak_ptr<Context> weak_ctx = ctx;
     timer->async_wait([weak_ctx, id, e = std::move(event)](const boost::system::error_code& ec) mutable {

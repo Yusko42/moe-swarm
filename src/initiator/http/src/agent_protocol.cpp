@@ -1,5 +1,6 @@
 #include "http/agent_protocol.hpp"
 
+#include <algorithm>
 #include <charconv>
 #include <cmath>
 #include <cstddef>
@@ -292,7 +293,10 @@ using nlohmann::json;
         return false;
     }
     const auto& memory = *memory_it;
-    return get_optional_uint_field(memory, "used_bytes", out.memory_used_bytes) &&
+    return get_optional_uint_field(memory, "available_bytes", out.memory_available_bytes) &&
+           (!out.memory_available_bytes ||
+            (*out.memory_available_bytes > 0 && *out.memory_available_bytes <= INT64_MAX)) &&
+           get_optional_uint_field(memory, "used_bytes", out.memory_used_bytes) &&
            get_optional_uint_field(memory, "limit_bytes", out.memory_limit_bytes) &&
            get_optional_uint_field(memory, "peak_bytes", out.memory_peak_bytes);
 }
@@ -309,7 +313,12 @@ using nlohmann::json;
     if (!get_optional_uint32_field(measurements, "rtt_us", out.rtt_us)) {
         return false;
     }
-    if (!get_optional_uint_field(measurements, "bandwidth_Bps", out.bandwidth_bps)) {
+    if (!get_optional_uint_field(measurements, "bandwidth_Bps", out.bandwidth_bps) ||
+        out.bandwidth_bps.value_or(0) > INT64_MAX || out.rtt_us.value_or(0) > INT32_MAX) {
+        return false;
+    }
+    if (!get_optional_uint_field(measurements, "mem_bw_Bps", out.mem_bw_Bps) || out.mem_bw_Bps == 0 ||
+        out.mem_bw_Bps.value_or(0) > INT64_MAX) {
         return false;
     }
     if (const auto cpu_it = measurements.find("cpu_score"); cpu_it != measurements.end()) {
@@ -334,7 +343,15 @@ using nlohmann::json;
         !parse_heartbeat_measurements(body, out)) {
         return false;
     }
+    if ((out.memory_available_bytes.has_value() || out.progress_pct.has_value() ||
+         out.rpc_memory_current_bytes.has_value() || out.memory_used_bytes.has_value() ||
+         out.memory_limit_bytes.has_value() || out.memory_peak_bytes.has_value()) &&
+        !out.deployment_id.has_value()) {
+        return false;
+    }
     if (const auto error_it = body.find("last_error"); error_it != body.end()) {
+        out.last_error_present = true;
+
         if (error_it->is_null()) {
             out.last_error.reset();
         } else if (error_it->is_string()) {
@@ -410,18 +427,15 @@ tl::expected<LeaveRequest, AgentParseError> parse_leave_request(std::string_view
 }
 
 nlohmann::json to_json(const DesiredAction& desired) {
-    nlohmann::json result{{"action", desired.action}, {"deployment_id", desired.deployment_id}};
-    if (desired.mem_limit_bytes.has_value()) {
-        result["mem_limit_bytes"] = *desired.mem_limit_bytes;
-    }
-    if (desired.rpc_mem_mib.has_value()) {
-        result["rpc_mem_mib"] = *desired.rpc_mem_mib;
-    }
-    if (desired.threads.has_value()) {
-        result["threads"] = *desired.threads;
-    }
-    if (desired.deadline_ms.has_value()) {
-        result["deadline_ms"] = *desired.deadline_ms;
+    nlohmann::json result{
+        {"action", std::string{types::to_string(desired.action)}},
+        {"deployment_id", desired.deployment_id},
+    };
+    if (desired.action == types::Action::RpcRunning && desired.rpc.has_value()) {
+        result["mem_limit_bytes"] = desired.rpc->mem_limit_bytes;
+        result["rpc_mem_mib"] = desired.rpc->rpc_mem_mib;
+        result["threads"] = desired.rpc->threads;
+        result["deadline_ms"] = desired.rpc->deadline.count();
     }
     return result;
 }

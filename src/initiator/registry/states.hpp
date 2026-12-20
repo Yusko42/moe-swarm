@@ -3,7 +3,9 @@
 #include <chrono>
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <string_view>
+#include <vector>
 
 #include "types/types.hpp"
 
@@ -38,8 +40,7 @@ enum class NodeRole : std::uint8_t {
     return std::nullopt;
 }
 
-// OperationPhase of a network operation with a node, for adaptive timeouts.
-// Not deploy_phase of §5.1 (autopilot).
+// Network operations use separate timeouts from autopilot deployment phases.
 enum class OperationPhase : std::uint8_t {
     Join,
     Heartbeat,
@@ -125,9 +126,7 @@ struct LayerRange {
 inline constexpr std::uint64_t kNoDeployment = 0;
 
 // Placement verification result recorded after model load (autopilot).
-// Bound to a deployment_id: a verification from one deployment is not valid
-// for another (§5.1: verification runs on every attempt, deployment_id is
-// incremented each time).
+// Each attempt increments deployment_id and requires a fresh verification.
 struct VerifiedLayers {
     std::uint64_t deployment_id = kNoDeployment;
     LayerRange range;
@@ -135,24 +134,38 @@ struct VerifiedLayers {
     friend constexpr bool operator==(const VerifiedLayers&, const VerifiedLayers&) = default;
 };
 
-// Agent-reported measurements (architecture §7.4). Zero means "not measured".
-// The "work share" column of FT-2.3 is derived from verified_layers via
-// NodeRegistry::work_share(), not stored here.
+// Agent-reported measurements. Zero means "not measured".
+// NodeRegistry::work_share() derives the work share from verified_layers.
 struct Measurements {
     std::uint32_t rtt_us = 0;
     std::uint64_t bandwidth_bps = 0;
     double cpu_score = 0.0;
+    std::uint64_t available_bytes = 0;
+    std::uint64_t mem_bw_Bps = 0;
+    [[nodiscard]] bool complete() const { return cpu_score > 0 && available_bytes && mem_bw_Bps; }
+    std::chrono::steady_clock::time_point completed_at{};
 };
 
-// Static, reported at registration (§6.1 caps).
+// Static capabilities reported in the caps field at registration.
 struct NodeCaps {
     unsigned int cores = 0;
     std::uint64_t memory_bandwidth_bps = 0;
 };
 
+struct RpcLaunchParameters {
+    types::Bytes mem_limit_bytes = 0;
+    std::uint32_t rpc_mem_mib = 0;
+    std::uint32_t threads = 0;
+    std::chrono::milliseconds deadline{0};
+
+    friend bool operator==(const RpcLaunchParameters&, const RpcLaunchParameters&) = default;
+};
+
 struct DesiredState {
     std::uint64_t deployment_id = kNoDeployment;
     std::optional<LayerRange> layers;
+    types::Action action = types::Action::Measure;
+    std::optional<RpcLaunchParameters> rpc;
 };
 
 struct ObservedState {
@@ -160,7 +173,20 @@ struct ObservedState {
     RpcState rpc_state = RpcState::Stopped;
     std::uint16_t rpc_port = 0;
     std::uint64_t seq = 0;
+
     Measurements measurements;
+
+    std::optional<int> progress_pct;
+    std::optional<std::uint64_t> rpc_memory_current_bytes;
+    std::optional<std::string> last_error;
+
+    // Cgroup memory telemetry from the heartbeat. Values are valid only for
+    // memory_deployment_id; a new deployment must report fresh metrics.
+    std::optional<std::uint64_t> memory_current_bytes;
+    std::optional<std::uint64_t> memory_limit_bytes;
+    std::optional<std::uint64_t> memory_peak_bytes;
+    std::uint64_t memory_deployment_id = kNoDeployment;
+
     std::chrono::steady_clock::time_point last_seen{};
 };
 
@@ -180,6 +206,7 @@ enum class ObserveResult : std::uint8_t {
     Ok,
     VersionMismatch,
     UnknownNode,
+    Invalid,
     Stale,  // seq <= last known seq
 };
 

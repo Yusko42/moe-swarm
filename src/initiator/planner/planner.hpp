@@ -24,11 +24,20 @@ struct RpcShare {
 
 struct Placement {
     std::uint16_t n_layers_total = 0;
+    // Number of repeating block layers offloaded to RPC devices. Launch
+    // arguments add the output layer unit on top (llama.cpp counts the output
+    // layer in -ngl; see build_args()).
     std::uint16_t n_gpu_layers = 0;
     std::uint16_t cpu_layers = 0;
     std::vector<RpcShare> rpc;
+    // Repeating block layer shares per RPC device. Launch arguments increment
+    // the last weight by one for the output-layer unit.
     std::vector<std::uint32_t> tensor_split;
-    std::uint16_t main_gpu = 0;               // Index into rpc. Ignored for a CPU-only plan.
+    std::uint16_t main_gpu = 0;  // Index into rpc. Ignored for a CPU-only plan.
+    // RPC node that hosts the output layer. nullopt means the initiator (CPU).
+    // In llama.cpp with -ngl > 0 the output layer always goes to the last RPC
+    // device of the split.
+    std::optional<types::NodeId> output_node_id;
     types::Bytes initiator_budget_bytes = 0;  // Available for block and pinned weights after KV and reserves.
     types::Bytes pinned_bytes = 0;            // All nonblock tensors reserved on the initiator.
     double predicted_tok_s = 0;               // Zero when the estimate is unavailable.
@@ -45,13 +54,32 @@ struct RpcNode {
     types::RttUs rtt_us = 0;
     std::uint32_t cpu_cores = 0;
     types::BandwidthBps mem_bw_Bps = 0;
+    types::CpuScore cpu_score = 0;
 };
 
 struct NodeSet {
     types::Bytes initiator_memory_limit_bytes = 0;
-    std::vector<RpcNode> rpc;  // In engine device order. Only assigned neighbors are eligible.
+    std::vector<RpcNode> rpc;  // In engine device order. Idle and assigned neighbors are eligible.
     types::BandwidthBps initiator_mem_bw_Bps = 0;
 };
+
+// Which nodes may receive layers. FT-1 p.6.1 / FT-4 p.3.5 (v0.6): every
+// connected, available node takes part; reserve nodes are not used.
+// NodeState::Assigned means "already holds verified layers" and is only
+// reachable after a successful deployment, so it must not gate the first
+// placement or a rebuild.
+// Excluded: Joining / Measuring (not measured yet), Leaving / Left (FT-6),
+// Lost (FT-1 p.6.2, p.6.6), Rejected (incompatible).
+// Consumers (autopilot, tests) must use this predicate instead of copying it.
+[[nodiscard]] constexpr bool eligible_for_layers(types::NodeState state) {
+    switch (state) {
+        case types::NodeState::Idle:
+        case types::NodeState::Assigned:
+            return true;
+        default:
+            return false;
+    }
+}
 
 struct ComputeReserve {
     types::Bytes initiator_bytes;  // Includes the initiator's input buffer.

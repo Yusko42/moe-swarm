@@ -71,13 +71,15 @@ struct NodeRecord {
     std::optional<VerifiedLayers> verified_layers;
 };
 
-// A node whose verified layer count differs from the desired count by more
-// than this threshold is considered mis-placed. See FT-2 / autopilot contract.
-inline constexpr std::uint32_t kPlacementMismatchLayerThreshold = 1;
-
 struct MemoryBudget {
     std::uint64_t limit_bytes = 0;
     std::uint64_t available_bytes = 0;
+};
+
+struct MemoryTelemetry {
+    std::uint64_t current_bytes = 0;
+    std::uint64_t limit_bytes = 0;
+    std::uint64_t peak_bytes = 0;
 };
 
 class NodeRegistry {
@@ -107,7 +109,9 @@ class NodeRegistry {
 
     // Desired / observed reconciliation.
     bool set_desired(const std::string& node_id, DesiredState desired);
-    ObserveResult observe(const std::string& node_id, ObservedState observed);
+    ObserveResult observe(const std::string& node_id, const ObservedState& observed);
+    // Store local cgroup telemetry for the initiator and bind it to one deployment.
+    bool update_memory_telemetry(const std::string& node_id, std::uint64_t deployment_id, MemoryTelemetry telemetry);
 
     // Node explicitly leaving the swarm (FT-2.3.1 "Выход").
     bool mark_left(const std::string& node_id);

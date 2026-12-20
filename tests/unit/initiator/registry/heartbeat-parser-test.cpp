@@ -25,6 +25,16 @@ ObservedState make_previous() {
 
 json parse(const char* text) { return json::parse(text, nullptr, false); }
 
+TEST(HeartbeatParser, ResetsMeasurementsOnNewDeploymentAndRejectsInvalidCpu) {
+    const auto fresh =
+        parse_heartbeat(parse(R"({"rpc":{"deployment_id":2},"memory":{"available_bytes":123}})"), make_previous());
+    ASSERT_TRUE(fresh);
+    EXPECT_EQ(fresh->measurements.available_bytes, 123U);
+    EXPECT_EQ(fresh->measurements.cpu_score, 0);
+    EXPECT_EQ(fresh->measurements.bandwidth_bps, 0U);
+    EXPECT_FALSE(parse_heartbeat(parse(R"({"measurements":{"cpu_score":-1}})"), make_previous()));
+}
+
 TEST(HeartbeatParser, PreservesPreviousWhenBodyOmitsFields) {
     const auto previous = make_previous();
     const auto result = parse_heartbeat(parse(R"({})"), previous);
@@ -160,6 +170,38 @@ TEST(HeartbeatParser, RejectsNonObjectBody) {
     const auto result = parse_heartbeat(parse(R"([])"), make_previous());
     ASSERT_FALSE(result.has_value());
     EXPECT_EQ(result.error().code, "bad_json");
+}
+
+TEST(HeartbeatParser, ParsesMemoryMetricsForReportedDeployment) {
+    const auto result = parse_heartbeat(
+        parse(R"({"seq":1,"rpc":{"deployment_id":7},"memory":{"used_bytes":100,"limit_bytes":200,"peak_bytes":150}})"),
+        ObservedState{});
+    ASSERT_TRUE(result.has_value());
+    EXPECT_EQ(result->memory_current_bytes, 100U);
+    EXPECT_EQ(result->memory_limit_bytes, 200U);
+    EXPECT_EQ(result->memory_peak_bytes, 150U);
+    EXPECT_EQ(result->memory_deployment_id, 7U);
+}
+
+TEST(HeartbeatParser, RejectsMemoryMetricsWithoutDeploymentId) {
+    const auto result = parse_heartbeat(parse(R"({"seq":1,"memory":{"peak_bytes":150}})"), ObservedState{});
+    ASSERT_FALSE(result.has_value());
+    EXPECT_EQ(result.error().code, "missing_memory_deployment_id");
+}
+
+TEST(HeartbeatParser, ClearsPreviousMemoryMetricsWhenDeploymentChanges) {
+    auto previous = make_previous();
+    previous.memory_deployment_id = 1;
+    previous.memory_current_bytes = 100U;
+    previous.memory_limit_bytes = 200U;
+    previous.memory_peak_bytes = 150U;
+
+    const auto result = parse_heartbeat(parse(R"({"rpc":{"deployment_id":2},"memory":{"used_bytes":120}})"), previous);
+    ASSERT_TRUE(result.has_value());
+    EXPECT_EQ(result->memory_deployment_id, 2U);
+    EXPECT_EQ(result->memory_current_bytes, 120U);
+    EXPECT_FALSE(result->memory_limit_bytes.has_value());
+    EXPECT_FALSE(result->memory_peak_bytes.has_value());
 }
 
 }  // namespace

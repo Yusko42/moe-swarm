@@ -1,57 +1,127 @@
-# Модуль swarm::initiator::autopilot
+# Модуль `swarm::initiator::autopilot`
 
 ## Ответственность
-Центральный координатор развёртывания модели на инициаторе.
-Держит машину состояний роя (`idle → deploying → ready → disbanding`),
-гоняет семь фаз развёртывания (§5.1), инкрементирует монотонный
-`deployment_id`, запускает перестройку при изменении состава,
-сверяет фактическую раскладку с планом и возвращает рой в `idle`
-при любой ошибке развёртывания (никогда не в `failed` — это зарезервировано
-для фатальных ошибок инициатора).
+
+`Autopilot` — центральный координатор развёртывания модели на инициаторе. Он:
+
+- поддерживает машину состояний роя (`idle → deploying → ready → disbanding`);
+- последовательно выполняет семь фаз развёртывания (§5.1);
+- назначает каждой попытке монотонный `deployment_id`;
+- запускает перестройку при изменении состава роя;
+- управляет подготовкой и освобождением удалённых RPC через desired/observed state в `NodeRegistry`;
+- сверяет фактическую раскладку с планом после загрузки модели;
+- при ошибке развёртывания останавливает backend, инициирует очистку удалённых RPC и возвращает рой в `idle`.
+
+Состояние `failed` не используется для штатных ошибок развёртывания. Оно зарезервировано для фатальных ошибок самого инициатора.
 
 ## Статус
-**Частично реализовано** (#19916): скелет модуля, типы,
-зависимости, smoke-тест. Реальная логика фаз, таймеров, интеграции
-с `planner`/`engine`/`dispatcher` появятся позже. Данного состояния должно хватать для параллельной разработки.
 
-Публичный контракт (`Autopilot`, `AutopilotConfig`, `DeployContext`,
-`Dependencies`) **заморожен** и может использоваться параллельными
-задачами (`console/`, wiring в `main.cpp`, `/status`).
+**Основная реализация Autopilot готова** (#19916): реализованы машина состояний, семь фаз, таймеры, интеграция с `planner`/`engine`/`dispatcher`, перестройка при изменении состава, роспуск и проверка раскладки через `PlacementProbe`. Очистка удалённых RPC публикует `rpc_stopped` для узлов с незавершённым `rpc_running`, выделенными слоями или активным RPC.
+
+**Фактическая раскладка подключена:** `swarm create` (`src/initiator/create_command.cpp`) передаёт в `Autopilot` реальный `EnginePlacementProbe`, который берёт фактические диапазоны из диагностики `llama-server` (`-lv 5`, потоковый парсер `engine/placement_diagnostics.hpp`) и сопоставляет RPC-устройства с узлами `NodeRegistry` по endpoint. Фаза `Measure` по-прежнему использует уже доступные метрики `NodeRegistry` и не запускает удалённую команду `measure`.
+
+Публичный контракт (`Autopilot`, `AutopilotConfig`, `DeployContext`, `Dependencies`) используется интеграционным кодом приложения. `PlacementProbe` возвращает `PlacementProbeResult` с `deployment_id`, чтобы устаревшие диагностические данные не могли подтвердить новую попытку.
+
+## Проверка фактической раскладки
+
+`Autopilot` не вычисляет фактическое размещение слоёв самостоятельно. Получение диагностических данных — ответственность адаптера Engine/интеграционного слоя, а сопоставление наблюдаемой раскладки с планом выполняет фаза `Verify`.
+
+### Контракт `PlacementProbe`
+
+`PlacementProbe` — callback из `Autopilot::Dependencies`. Он должен вернуть `std::optional<PlacementProbeResult>`, содержащий:
+
+- `deployment_id` — идентификатор попытки, для которой собраны данные;
+- `nodes` — фактически наблюдённые диапазоны слоёв для всех узлов запланированной раскладки.
+
+Каждый элемент `nodes` содержит внутренний `node_id` реестра и `LayerRange`. Данные должны происходить из диагностики реально запущенного backend (например, из логов загрузки и сведений о RPC-буферах), а не восстанавливаться из планового `Placement`. Результат с другим `deployment_id` считается устаревшим.
+
+Реализованный адаптер — `EnginePlacementProbe` (`autopilot/engine_placement_probe.hpp`):
+
+- читает `Engine::placement_observation()` (потоковый разбор `-lv 5` строк `using device ...` и `load_tensors: layer ... assigned to device ...`);
+- сопоставляет устройства RPC с соседями реестра по endpoint (`rpc_host:port`, порт по умолчанию 50052), а `CPU` — с инициатором;
+- не использует плановые диапазоны, только проверяет полноту/непротиворечивость фактических назначений;
+- возвращает `output_node_id` — внутренний id узла фактического размещения выходного слоя (`observation.output_layer_device` сопоставляется по тому же правилу);
+- различает `Pending`/`Ready`/`Failed` (`probe_status()`/`failure_reason()`) для быстрого отказа `Verify`;
+- fail-closed: нет данных, неполный набор, ошибка парсера, неизвестный/неоднозначный endpoint, отсутствие выходного слоя, неконтигуальные или пересекающиеся диапазоны → `std::nullopt`;
+- узлы без слоёв не включаются; выходной слой (`layer == n_layers_total`) фиксируется отдельно и в диапазоны блоков не входит.
+
+Возможные источники диагностических данных:
+
+- логи загрузки модели (основной подтверждённый источник `[Э-03c]`);
+- размеры RPC-буферов;
+- доступные метрики памяти узлов.
+
+Heartbeat агента сам по себе не является источником фактических диапазонов слоёв: протокол heartbeat не передаёт эту информацию.
+
+Телеметрия памяти соседей поступает из heartbeat и связана с наблюдаемым `rpc.deployment_id`. Телеметрия инициатора снимается локально из cgroup процесса `swarm`; перед запуском Engine пик памяти сбрасывается, чтобы данные относились к текущей попытке развёртывания.
+
+### Правила `Verify`
+
+1. Результат проверки должен относиться к текущему `deployment_id`.
+2. Проверяются все узлы, участвующие в запланированной раскладке; `mark_verified` записывается и для инициатора, если у него есть слои.
+3. Проверяется структура результата: дубликаты/лишние/неизвестные узлы, пустые диапазоны, выход за `[0, n_layers_total)`, пересечения, разрывы и неполное покрытие всех слоёв.
+4. Фактическое размещение сопоставляется с планом по диагностическим данным Engine и доступным метрикам памяти.
+5. Диапазон каждого узла должен точно совпадать с планом.
+6. Фактический узел выходного слоя (`PlacementProbeResult::output_node_id`) должен совпадать с плановым (`planned_output_node_id()`: последний RPC при выгрузке, инициатор для CPU-only).
+7. Любое расхождение диапазона или выходного слоя означает `PlacementMismatch` (`placement_mismatch`).
+8. Отсутствующий, неполный или устаревший результат не считается успешным совпадением. Если диагностика в состоянии `Pending` (логи ещё дочитываются), `Verify` ограниченно опрашивает `PlacementProbe` до дедлайна фазы; при отсутствии результата выставляется `PlacementMismatch`, при истечении таймера фазы — `ProbeTimeout`. При детерминированном `Failed` (`parse_error`, диагностика выключена, движок не запущен, ошибка маппинга) `Verify` завершается сразу с `PlacementMismatch` без ожидания тайм-аута.
+9. При ошибке `Verify` развёртывание отменяется: локальный backend останавливается, удалённые RPC получают `rpc_stopped`, состояние роя возвращается в `idle`.
+10. Только после успешной сверки выполняется пробная генерация на 256 токенов, сохраняется `actual_tok_s`, и уже после неё проверяется потребление RAM: локальный cgroup инициатора читается после генерации, а для соседей требуется heartbeat, полученный после `GenerationDone` (`observed.seq` строго больше зафиксированного в момент завершения генерации) с телеметрией текущего `deployment_id`; при отсутствии/устаревании — `CgroupUnavailable`, при превышении — `InsufficientMemory`, не `Ready`.
+
+Выходной слой (`layer == n_layers_total`) не входит в диапазоны блоков и проверяется отдельным полем `output_node_id` по фактическому `output_layer_device` из диагностики `[Э-03c]`.
 
 ## Контракт
 
 ### Заголовки
-Публичные заголовки в `include/autopilot/`, реализации в `src/`.
-Подключаются как `#include "autopilot/<header>.hpp"`.
+
+Публичные заголовки находятся в `include/autopilot/`, реализации — в `src/`. Подключение выполняется через `#include "autopilot/<header>.hpp"`.
 
 | Заголовок | Назначение |
 |---|---|
-| `autopilot/autopilot_config.hpp` | `AutopilotConfig`, `PhaseTimeouts` — статическая конфигурация и таймауты фаз. |
+| `autopilot/autopilot_config.hpp` | `AutopilotConfig`, `PhaseTimeouts` — статическая конфигурация и тайм-ауты фаз. |
 | `autopilot/deploy_context.hpp` | `DeployContext` — снимок текущей попытки развёртывания. |
-| `autopilot/autopilot.hpp` | `Autopilot` — публичный интерфейс, `Dependencies`, `ConsoleCallback`. |
+| `autopilot/autopilot.hpp` | `Autopilot`, `Dependencies`, `ConsoleCallback`, `PlacementProbe`, `PlacementProbeResult`, `ObservedLayers`. |
+| `autopilot/engine_placement_probe.hpp` | `EnginePlacementProbe` — адаптер `Engine::placement_observation()` + `NodeRegistry` → `PlacementProbeResult`. |
 
-### Интеграция с console
-Autopilot **не пишет в `std::cout` напрямую**. Для вывода сообщений он использует callback `on_console_message`, переданный в `Dependencies`. Разработчик `console` должен привязать этот callback к выводу в терминал.
+### Интеграция с `console`
 
-| Команда console | Действие console | Вызов autopilot |
+`Autopilot` не пишет в `std::cout` напрямую. Сообщения передаются через `Dependencies::on_console_message`. Владелец приложения связывает callback с `ConsoleWriter` или другим механизмом вывода в терминал.
+
+| Команда console | Действие console / dispatcher | Вызов Autopilot |
 |---|---|---|
-| `/start` | Опубликовать `ConsoleCommand{"/start"}` | `autopilot.on_start()` |
-| `/disband` | Опубликовать `ConsoleCommand{"/disband"}` | `autopilot.on_disband()` |
-| `/status` | Опубликовать `ConsoleCommand{"/status"}` | Чтение `autopilot.state()`, `phase()`, `deployment_id()` + данные из `registry` и `dispatcher`. |
+| `/start` | Опубликовать событие команды и обработать его в `EventLoop` | `autopilot.on_start()` |
+| `/disband` | Опубликовать событие команды и обработать его в `EventLoop` | `autopilot.on_disband()` |
+| `/status` | Прочитать состояние Autopilot, Registry и Dispatcher | `state()`, `phase()`, `deployment_id()`, `actual_tok_s()`, `last_error_code()` и соответствующие snapshots компонентов |
 
-> **Важно для `/status`**: Поля `eta_ms`, `progress_pct` и `actual_tok_s` в текущей версии `StateProvider` являются **заглушками** (возвращают `nullopt` или `0`). Их реальное вычисление и агрегация будут добавлены по мере реализации фаз `measure` и `verify`.
+`Autopilot` не зависит от реализации `console`: он получает только callback для исходящих сообщений и вызывается интеграционным кодом при обработке событий.
 
 ### Типы
 
 | Тип | Описание |
 |---|---|
-| `PhaseTimeouts` | Предельные сроки фаз (§5.1, §8). Все — `steady_clock::milliseconds`. |
-| `AutopilotConfig` | Путь к модели, путь к `llama-server`, порт движка, таймауты. |
-| `DeployContext` | `deployment_id`, текущая фаза, время начала фазы, опциональный `Placement`, id таймера, флаг `baseline_done`. |
-| `Autopilot::Dependencies` | Сырые указатели на компоненты + `ConsoleCallback`. Владелец обязан гарантировать, что они переживут `Autopilot`. |
-| `types::SwarmState` | `Idle / Deploying / Ready / Disbanding / Failed` — состояние роя (§7.3). |
-| `types::DeployPhase` | `Baseline / Measure / Plan / RpcStart / LoadingWeights / Warmup / Verify` — текущая фаза (§7.3). |
-| `types::DeploymentId` | `uint64_t`, монотонный токен разграничения версий (§7.2). |
+| `PhaseTimeouts` | Предельные сроки фаз. Все значения — `std::chrono::milliseconds`; отсчёт ведётся по `steady_clock`. |
+| `AutopilotConfig` | Путь к модели, путь к исполняемому файлу Engine, порт Engine и тайм-ауты. |
+| `DeployContext` | `deployment_id`, текущая фаза, время начала и тайм-аут фазы, опциональный `Placement`, id таймера, флаг `baseline_done`, фактическая скорость `actual_tok_s`. |
+| `Autopilot::Dependencies` | Указатели на `EventLoop`, `NodeRegistry`, `ChatDispatcher`, `Engine`, `TimerService`, а также callbacks вывода, проверки раскладки и завершения приложения. Владелец гарантирует время жизни компонентов. |
+| `ObservedLayers` | Внутренний ID узла Registry и фактически наблюдённый `LayerRange`. |
+| `PlacementProbeResult` | `deployment_id`, список `ObservedLayers` и `output_node_id` — внутренний id узла выходного слоя. |
+| `types::SwarmState` | `Idle / Deploying / Ready / Disbanding / Failed` — состояние роя. |
+| `types::DeployPhase` | `Baseline / Measure / Plan / RpcStart / LoadingWeights / Warmup / Verify` — текущая фаза. |
+| `types::DeploymentId` | `uint64_t`, монотонный идентификатор попытки развёртывания. |
+
+### Тайм-ауты по умолчанию
+
+| Фаза | Значение по умолчанию | Примечание |
+|---|---:|---|
+| `Baseline` | 300 с | Однократный базовый замер S1. |
+| `Measure` | 10 с | Ожидание свежих результатов от доступных соседей. По дедлайну в Plan передаются только ответившие узлы. |
+| `Plan` | 100 мс | Построение раскладки. |
+| `RpcStart` | 15 с | Ожидание подготовки назначенных RPC и освобождения исключённых RPC. |
+| `LoadingWeights` | 300 с | Начальное значение; фактический дедлайн может уточняться по размеру модели и доступной полосе. |
+| `Warmup` | 60 с | Прогрев модели. |
+| `Verify` | 60 с | Проверка раскладки и пробная генерация. |
+
+Значения настраиваются через `AutopilotConfig::timeouts`. Все дедлайны используют монотонные часы (`steady_clock`), а не системное wall-clock время.
 
 ### Функции
 
@@ -62,204 +132,158 @@ Autopilot(AutopilotConfig config, Dependencies deps);
 void on_start();
 void on_disband();
 
-// Composition changes (internal string IDs like "n1", "n2").
+// Composition changes (internal registry IDs such as "n1", "n2").
 void on_node_joined(std::string_view node_id);
 void on_node_left(std::string_view node_id);
 void on_node_lost(std::string_view node_id);
 
+// Unexpected engine exit (ProcessExited event, fenced by deployment_id).
+void on_engine_exited(types::DeploymentId deployment_id, types::ErrorCode code);
+
 // TimerService callback.
 void on_timer(std::uint64_t timer_id, types::DeploymentId deployment_id);
 
-// Observers.
+// Read-only observers.
 types::SwarmState state() const noexcept;
 types::DeployPhase phase() const noexcept;
 types::DeploymentId deployment_id() const noexcept;
+std::optional<double> actual_tok_s() const noexcept;
+std::optional<types::ErrorCode> last_error_code() const noexcept;
 ```
 
+`on_node_*` принимает внутренний строковый ID `NodeRegistry` (`n1`, `n2`, ...), а не внешний UUID. Преобразование UUID ↔ внутренний ID выполняется интеграционным слоем (`RegistryAgentBackend`).
 
 ### Правила автопилота
 
-- **Oдин владeлец сoстояния.︉** `Autopilot` мутируется только на іo-пοтоке
-  `EventLoop`. Bce публичные мeтоды вызываются cтpοгο из диcпетчера
-  `EventLoop` — никаких мьютекcοв внутpи.⁢
-- **Ceмь фaз по порядку.︌** `Baseline → Measure → Plan → RpcStart →
-  LoadingWeights → Warmup → Verify`.︌ Пepexoд к cледующeй фазе — по
-  успeшному завершeнию текущей или пo таймеру `TimerService`.︈
-- **Монотонный `deployment_id`.⁮** Инкpeментиpуeтся нa каждοй попыткe
-  развёртывания (включая перестройки). Узлы c нecoвпaдaющим
-  `deployment_id` нeмeдленно ocтaнавливают cвoй RΡС (§5.1).
-- **Старый и новый экзeмпляpы мοдeли не cocуществуют** (§3.1). Перед
-  запуском нового `engine.stop()` должен завершиться.
-- **S1 — one-shot.** Базовый замер «скοрοсть oдногο ПК» выполняется
-  oдин paз на poй,⁢ результaт кэшируeтся в `NodeRegistry::set_base_measurement`.︂
-  Флаг `DeployContext::baseline_done` защищaeт oт пοвтοpнοгο запуска.︅
-- **Ошибки → `Idle`,‍ не `Failed`.︄** Любая ошибка развёртывaния
-  (нехватка памяти, таймаут фазы, `placement_mismatch`, потеря узла)
-  ocтанавливaeт модeль и вoзвpaщaeт poй в `Idle` в ожидании `/start`.︎
-  `Failed` зарезepвирοван для фатaльныx οшибок инициaтoра (сбой
-  `io_context`, потеря cgroup) — в ΜVΡ не дοстижимο штaтными путями.⁬
-- **Пepecтpοйкa при изменeнии сoстaвa.︋** `on_node_joined/left/lost` в
-  состоянии `Ready` запускает перестройку: `dispatcher.begin_rebuild`
-  с `DrainActive` (ecли есть активный ответ) или `RestartActive`
-  (пpи пoтере узлa вo время οтвeтa).⁯ Пepecтройкa = нοвое paзвёртываниe
-  с инкрементом `deployment_id`.︈
-- **Сверка раскладки.** После `LoadingWeights` autopilot вызывает
-  `registry.mark_verified(node_id, deployment_id, range)` для каждого
-  узла. `registry.placement_mismatch(node_id)` возвращает `true`,⁤ если
-  pacxoждeние > 1 слοя (§4.6) — развёртывание отменяется, рой → `Idle`.
-- **Роспуск.** `on_disband()` → `engine.stop()` → `dispatcher.stop_all`
-  с кодом `Disbanded` → `registry.set_desired(node, {.action=disband})`
-  для каждοго сoседа → οжидaние пοдтверждений ≤ 3 c → `exit(0)`.
-  Ηeдoступный coceд не блoкируeт pocпуск (§5.2, ФТ-3).
+- **Один владелец состояния.** `Autopilot` мутируется только в io-потоке `EventLoop`. Все публичные методы вызываются строго из этого потока; внутренних мьютексов нет.
+- **Семь фаз по порядку.** `Baseline → Measure → Plan → RpcStart → LoadingWeights → Warmup → Verify`. Переход к следующей фазе происходит после успешного завершения текущей либо по тайм-ауту `TimerService`.
+- **Монотонный `deployment_id`.** Идентификатор увеличивается при каждой новой попытке, включая перестройки. События, callbacks и телеметрия старой попытки не должны подтверждать новую.
+- **Старый и новый backend не сосуществуют.** Перед запуском нового экземпляра Engine предыдущий должен полностью остановиться. Узлы новой раскладки получают `action = rpc_running` с новым `deployment_id`, диапазоном слоёв и параметрами запуска RPC. Узлы, исключённые из новой раскладки, получают `action = rpc_stopped`, адресованный deployment, который они подготавливали или на котором работали.
+- **Параметры запуска RPC.** Autopilot передаёт `mem_limit_bytes` из лимита памяти узла, `rpc_mem_mib` из результата Planner, `threads` из `caps.cores` и `deadline_ms` из динамической оценки загрузки модели. Если оценка недоступна, используется `timeouts.loading_weights`. Выбор `caps.cores` как значения `threads` — текущая политика верхней границы CPU, а не отдельное правило архитектурного wire-контракта.
+- **Подтверждение остановки RPC.** Для доступного исключённого узла переход к `LoadingWeights` разрешён только после свежего heartbeat (seq больше сохранённого при публикации `rpc_stopped`) с тем же `deployment_id` и observed `rpc_state = stopped` или `absent`. Для временно недоступных узлов желаемое действие сохраняется и не блокирует перестройку.
+- **S1 — one-shot.** Базовый замер «скорость одного ПК» выполняется один раз за время жизни роя. Результат кэшируется через `NodeRegistry::set_base_measurement`. Если потеря узла прерывает `Baseline`, кэшируется состояние «не измерено» (`gen_tps == 0`); последующие перестройки и `/start` не запускают S1 повторно.
+- **Measure.** Autopilot публикует `desired.action = measure` с текущим `deployment_id` и проверяет Registry каждые 100 мс. Для готовности нужны положительные `measurements.cpu_score`, `measurements.mem_bw_Bps` и `memory.available_bytes` без ошибки. При расчёте прогноза планировщик использует свежую полосу памяти соседа. RTT измеряется на агенте. Полоса передачи весов появляется позже и не блокирует планирование.
+- **Ошибки → `Idle`, не `Failed`.** Ошибка развёртывания (нехватка памяти, тайм-аут, `placement_mismatch`, ошибка Engine или потеря узла) останавливает backend, инициирует освобождение удалённых RPC и возвращает рой в `Idle`. `Failed` зарезервирован для фатальных ошибок инициатора.
+- **Перестройка при изменении состава.** События `on_node_joined/left/lost` обрабатываются с учётом текущего состояния. В `Ready` изменение состава инициирует новое развёртывание с новым `deployment_id`; политика Dispatcher определяет, нужно ли дренировать или перезапустить активный ответ.
+- **Сверка раскладки.** После `Warmup` требуется результат `PlacementProbe` для каждого узла плана и фактический узел выходного слоя. Отсутствие источника, неполный набор, устаревший `deployment_id`, структурные ошибки, несовпадение диапазонов или выходного слоя отменяет развёртывание (`PlacementMismatch`); детерминированная ошибка диагностики завершает `Verify` сразу. После сверки выполняется пробная генерация на 256 токенов; значение `GenerationDone::predicted_tok_s` сохраняется в `DeployContext::actual_tok_s` только после проверки памяти, включая свежий heartbeat соседей после генерации.
+- **Очистка при ошибке.** При отмене Autopilot сначала прекращает активные генерации и дожидается остановки локального Engine. Затем публикует `rpc_stopped` для узлов с незавершённым `rpc_running`, выделенными слоями или активным RPC. Для работающего RPC используется наблюдаемый `deployment_id`; если RPC ещё не запущен — ID незавершённого `rpc_running`. Это предотвращает ситуацию, когда удалённый RPC остаётся запущенным после возврата роя в `Idle`.
+- **Роспуск.** `on_disband()` переводит рой в `Disbanding`, отменяет активную генерацию и останавливает Engine. Затем доступным соседям публикуется `action = disband`. Подтверждение определяется по свежему observed heartbeat с остановленным RPC; ожидание ограничено 3000 мс, потерянные/устаревшие узлы не блокируют завершение. После этого вызывается `Dependencies::on_shutdown`; владелец приложения должен штатно остановить `EventLoop`.
 
 ### Ошибки
 
 | Ситуация | Код (`types::ErrorCode`) | Реакция |
 |---|---|---|
-| `planner::plan` вернул `InsufficientMemory` | `InsufficientMemory` | «Недостаточно оперативной памяти роя: требуется {N} ГБ, предоставлено {M} ГБ», рой → `Idle` |
-| Таймаут фазы | `DeployTimeout` | Остановка модели, рой → `Idle` |
-| `placement_mismatch` после загрузки | `PlacementMismatch` | Остановка модели, рой → `Idle` |
-| Пробный запрос без ответа | `ProbeTimeout` | «Модель не отвечает: узел {имя}», рой → `Idle` |
-| Потеря узла при deploying | `EngineCrashed` | Исключение узла, повтор `measure → … → verify` |
-| Потеря узла при ready (ответ) | — | `dispatcher.begin_rebuild(RestartActive)`, `attempt=2` |
-| Повторная потеря на `attempt=2` | `RecoveryFailed` | Остановка модели, очередь отклонена, рой → `Idle` |
-| Движок убит OOM | `EngineOom` | Остановка модели, рой → `Idle` |
+| `planner::plan` сообщает о нехватке памяти | `InsufficientMemory` | Сообщение о требуемой и доступной памяти, остановка backend, очистка RPC, рой → `Idle`. |
+| Тайм-аут фазы | `DeployTimeout` (для `Verify` — `ProbeTimeout`) | Остановка backend, очистка RPC, рой → `Idle`. |
+| Нет или невалиден результат `PlacementProbe` | `PlacementMismatch` | Отмена развёртывания и очистка RPC. |
+| Пробная генерация не вернула токены | `ProbeTimeout` | Остановка backend, очистка RPC, рой → `Idle`. |
+| Ошибка запуска/работы Engine | Код, преобразованный из `EngineError` | Остановка/очистка backend, рой → `Idle`. |
+| Потеря узла во время развёртывания | Зависит от фазы и возможности продолжить | Узел исключается из текущего состава; развёртывание/перестройка выполняется заново либо завершается ошибкой. |
+| Ошибка повторного восстановления активного ответа | `RecoveryFailed` | Остановка backend, отклонение/завершение восстановления, рой → `Idle`. |
 
 ### Зависимости
 
 | Зависимость | Назначение |
 |---|---|
-| `swarm::types` | `SwarmState`, `DeployPhase`, `DeploymentId`, `NodeId`. |
-| `swarm::registry` | `NodeRegistry` — узлы, desired/observed, `set_model_state`, кэш S1. |
-| `swarm::dispatcher` | `ChatDispatcher` — `set_model_status`, `begin_rebuild`, `on_rebuild_ready/failed`, `stop_all`. |
-| `swarm::engine` | `Engine` — `start`, `wait_ready`, `stop`, `probe`. |
-| `swarm::planner` | `planner::plan` — чистая функция раскладки. |
-| `loop/event_loop.hpp`, `loop/timer_service.hpp` | `EventLoop` (io-поток), `TimerService` (таймеры фаз). |
+| `swarm::types` | `SwarmState`, `DeployPhase`, `DeploymentId`, `ErrorCode`, `NodeId`. |
+| `swarm::registry` | `NodeRegistry` — состав узлов, desired/observed state, метрики, модельное состояние и кэш S1. |
+| `swarm::dispatcher` | `ChatDispatcher` — статус модели, управление активным ответом, перестройка и остановка генераций. |
+| `swarm::engine` | `Engine` — запуск, ожидание готовности, остановка, прогрев, probe и генерация. |
+| `swarm::planner` | `planner::plan` — построение раскладки по доступным характеристикам узлов. |
+| `PlacementProbe` | Обязательный callback фактической раскладки для фазы `Verify`; `placement_probe_status`/`placement_probe_failure_reason` — опциональные callbacks статуса для быстрого отказа. |
+| `EventLoop` | Единственный поток исполнения публичных методов и callbacks Autopilot. |
+| `TimerService` | Таймеры фаз и ограниченного ожидания подтверждений роспуска. |
 
 ### Инварианты
 
-- Все публичныe мeтоды вызываются cтpοгο на io-пοтoкe `EventLoop`.⁬
-- Cтарый и нoвый экзeмпляpы мοдeли не cocуществуют (§3.1).
-- `deployment_id` мοнотоннo возрастает нa каждoй пοпыткe.⁢
-- Все предельные сроки — на `steady_clock`.⁠
-- Ошибка развёртывания → `Idle`,⁠ не `Failed`.︇
-- Pacxoждение pacкладки > 1 cлоя ⇒ `placement_mismatch`,⁣ рой → `Idle` (§4.6).
+- Все публичные методы вызываются строго на io-потоке `EventLoop`.
+- Старый и новый экземпляры локального Engine не работают одновременно.
+- `deployment_id` монотонно возрастает при каждой попытке.
+- Все предельные сроки измеряются через `steady_clock`.
+- Ошибка развёртывания приводит к `Idle`, а не к `Failed`.
+- Любое расхождение фактического диапазона слоёв с планом означает `PlacementMismatch`.
+- Публикация `rpc_stopped` не равна фактической остановке удалённого процесса: завершение подтверждается свежим observed state.
 
 ## Известные ограничения (MVP)
-1. **Идентификаторы узлов**: `on_node_*` принимает `std::string_view` (внутpeнний ΙD peecтра,⁭ например `"n1"`),︌ а не `types::NodeId` (UUID). Преобразoвaние UUID ↔ внутренний ΙD инкапсулиpoвано в `RegistryAgentBackend`. Этo временнοe peшeниe дo унификaции типοв ΙD.‍
-2. **DеѕіrеdЅtate и actіon**: B текущей cтруктуре `DesiredState` (модуль `registry`) отсутствует поле `action`.︂ Вызов `set_desired` с командой `disband` или `rpc_running` будет дoбавлен пocле coглacовaния οбщeгo кοнтрактa мeжду `Autopilot`,︈ `Registry` и `HTTP`.⁮
-3. **Метрики для /status**: Прогресс загрузки, ЕТА и фактическая скoрoсть пoкa вoзвpaщaют знaчения по умοлчaнию.⁬ Иcтoчники данныx будут подключeны позже.︋
 
-## Интегpaция c cоnsole
+1. **Идентификаторы узлов.** `on_node_*` принимает `std::string_view` — внутренний ID реестра (`"n1"`, `"n2"`, ...), а не `types::NodeId`/UUID. Преобразование выполняется в `RegistryAgentBackend`; унификация типов ID остаётся отдельной задачей.
+2. **Совместимость агентов.** Агент без `memory.available_bytes` или `measurements.mem_bw_Bps` пропускается по истечении срока Measure. Бюджет планировщика ограничен минимумом доступной памяти и лимита узла.
+3. **Фактическая раскладка.** `PlacementProbe` должен быть подключён владеющим приложением. Автоматический сбор диапазонов слоёв от Engine/агентов в Autopilot не входит.
+4. **Метрики `/status`.** Autopilot предоставляет `actual_tok_s()` после успешной пробной генерации (сейчас туда записывается `GenerationDone::predicted_tok_s) и `last_error_code()` после ошибки. Прогресс загрузки и ETA не вычисляются самим модулем и требуют отдельного источника данных/агрегации.
+5. **Агент.** Исполнение `rpc_running`, `rpc_stopped`, `disband` и самостоятельная очистка при потере связи реализованы в `neighbor/agent`; совместимость внешнего контракта проверяется на уровне `Action` и observed heartbeat.
 
-`console/` — мοдуль чтения stdіn,︃ пapcингa комaнд и публикaции сοбытий
-в `EventLoop`.︇ Αвтопилoт не знaeт o cοnsοlе напрямую: console публикует
-`ConsoleCommand{line}`,⁤ а диспетчер `EventLoop` вызывает соответствующий
-метод `Autopilot`.︆
+## Интеграция с `console`
 
-### События (из `loop/event.hpp`)
+`console/` отвечает за чтение `stdin`, разбор пользовательских команд и передачу событий в `EventLoop`. Autopilot не зависит от `console` напрямую: интеграционный слой вызывает его методы при обработке соответствующих событий. Исходящие сообщения Autopilot передаются через `Dependencies::on_console_message`.
 
-```cpp
-struct ConsoleCommand {
-    std::string line;   // сырая строка из stdin, без \n
-};
-```
+### События
 
-### Οбработчик в диcпeтчepe ΕvеntLооp
+Фактический тип события команды определяется `loop/event.hpp`. На уровне интеграции обработка должна сводиться к вызовам:
 
 ```cpp
-// create_command.cpp или отдельный dispatcher
-EventLoop::Dispatcher make_event_dispatcher(
-    Autopilot& autopilot,
-    NodeRegistry& registry,
-    ChatDispatcher& dispatcher,
-    /* ... */) {
-    return [&](const Event& event) {
-        std::visit(swarm::util::overloaded{
-            [&](const ConsoleCommand& cmd) {
-                if (cmd.line == "/start") {
-                    autopilot.on_start();
-                } else if (cmd.line == "/disband") {
-                    autopilot.on_disband();
-                } else if (cmd.line == "/status") {
-                    print_status(autopilot, registry, dispatcher);
-                } else {
-                    std::cout << "Неизвестная команда: " << cmd.line << "\n";
-                }
-            },
-            [&](const TimerExpired& t) {
-                autopilot.on_timer(t.timer_id);
-            },
-            // ... остальные события HTTP, registry, engine
-            [](const auto&) { /* ignore */ }
-        }, event);
-    };
+if (command == "/start") {
+    autopilot.on_start();
+} else if (command == "/disband") {
+    autopilot.on_disband();
+} else if (command == "/status") {
+    print_status(autopilot, registry, dispatcher);
 }
 ```
 
 ### Wiring в `main.cpp` / `create_command.cpp`
 
+Ниже — схема связей, а не готовый фрагмент для копирования: точные конструкторы и порядок создания зависят от wiring приложения.
+
 ```cpp
-// 1. Создать все компоненты
-EventLoop loop{make_event_dispatcher(/* ... */)};
-TimerService timers{loop};
-NodeRegistry registry;
-Engine engine{loop, engine_exe};
-ChatDispatcher chat_dispatcher{engine};
-AutopilotConfig autopilot_config;
-autopilot_config.model_path = opts.model_path;
-autopilot_config.engine_executable = "llama-server";
-autopilot_config.engine_port = 8081;
-Autopilot autopilot{autopilot_config,
-    {&loop, &registry, &chat_dispatcher, &engine, &timers}};
+AutopilotConfig config;
+config.model_path = opts.model_path;
+config.engine_executable = "llama-server";
+config.engine_port = 8081;
 
-// 2. Зарегистрировать autopilot в диспетчере (см. пример выше)
+Autopilot::Dependencies dependencies;
+dependencies.loop = &loop;
+dependencies.registry = &registry;
+dependencies.dispatcher = &chat_dispatcher;
+dependencies.engine = &engine;
+dependencies.timers = &timers;
+dependencies.on_console_message = console_writer_callback;
+dependencies.placement_probe = placement_probe;
+dependencies.on_shutdown = shutdown_callback;
 
-// 3. Запустить console reader (параллельная задача)
-ConsoleReader console{loop};
-console.start();
-
-// 4. Запустить HTTP-сервер
-HttpServer http{loop, opts.port};
-http.bind();
-
-// 5. Run
-loop.run();
+Autopilot autopilot{config, std::move(dependencies)};
 ```
 
-### Чтο соnѕοle дoлжен дeлать
+Все зависимости должны жить дольше `Autopilot`. Создание, запуск и остановка компонентов должны выполняться в согласованном жизненном цикле приложения.
 
-| Команда | Действие console | Вызов autopilot |
+### Что должен делать `console`
+
+| Команда / событие | Действие интеграционного слоя | Вызов Autopilot |
 |---|---|---|
-| `/start` | Опубликовать `ConsoleCommand{"/start"}` | `autopilot.on_start()` |
-| `/status` | Опубликовать `ConsoleCommand{"/status"}` | — (читает `autopilot.state()`, `phase()`, `deployment_id()`, `registry.snapshot()`, `dispatcher.snapshot()`) |
-| `/disband` | Опубликовать `ConsoleCommand{"/disband"}` | `autopilot.on_disband()` |
-| EOF stdin | Опубликовать `ShutdownRequested{}` | — (EventLoop::stop) |
-| Неизвестная команда | Опубликовать `ConsoleCommand{line}` | — (диспетчер печатает ошибку) |
+| `/start` | Передать команду в обработчик EventLoop | `on_start()` |
+| `/status` | Собрать состояние Autopilot, Registry и Dispatcher | Только read-only observers и snapshots |
+| `/disband` | Передать команду в обработчик EventLoop | `on_disband()` |
+| EOF stdin | Запросить штатное завершение приложения | По политике lifecycle приложения; не подменять им `on_disband()` без согласования требований |
+| Неизвестная команда | Вывести сообщение об ошибке | Не вызывает Autopilot |
 
-### Что аutοріlοt публикует в кoнcоль (через `std::cout` или отдельный `ConsoleWriter`)
+### Что Autopilot передаёт в console
 
-Сообщения дослoвнο пο ФΤ (§5.3):
+Тексты уведомлений формируются Autopilot и передаются через `on_console_message`. Callback должен безопасно доставить строку в подсистему вывода; сам Autopilot не обращается к `std::cout`.
 
-| Событие | Сообщение |
+К основным сообщениям относятся:
+
+| Событие | Смысл сообщения |
 |---|---|
-| `/start` начался | «Замер скорости одного ПК» |
-| S1 готов | «Один ПК: {S1} т/с» (+ «Режим одного ПК: RAM + SSD (mmap)» при mmap) |
-| Модель готова | «Модель готова. Скорость генерации {S} т/с. Чат: http://{адрес}» |
-| `/start` повторно | «Модель уже запущена» |
-| Потеря узла при deploying | «Узел {имя} недоступен. Размещение начато заново» |
-| Пробный запрос без ответа | «Модель не отвечает: узел {имя}» |
-| Нехватка памяти | «Недостаточно оперативной памяти роя: требуется {N} ГБ, предоставлено {M} ГБ» |
-| `/disband` | «Рой расформирован» (+ «Узел {имя} недоступен, о роспуске не уведомлён») |
-
-**Важно:** autоpilоt **не пишeт в `std::cout` напрямую**. Он возвращает
-стpoки через callback или публикуeт coбытия,︍ котoрые cоnѕole rеаdеr
-выводит. Кoнтpaкт callback'a будет зафикcирoван в позже (роспуск).
+| Начало `/start` | Начался базовый замер одного ПК или новая попытка развёртывания. |
+| Завершение S1 | Результат базового замера и, при необходимости, выбранный режим загрузки. |
+| Модель готова | Развёртывание завершено, доступна пробная скорость генерации. |
+| Повторный `/start` в `Ready` | Модель уже запущена. |
+| Потеря узла | Узел недоступен; состав/раскладка пересчитываются либо развёртывание отменяется. |
+| Нехватка памяти | Требуемая и доступная память роя. |
+| Ошибка проверки/пробной генерации | Причина, по которой развёртывание отменено. |
+| `/disband` | Роспуск завершён; недоступные узлы могут быть отдельно отмечены как не получившие уведомление. |
 
 ## Тесты
 
-| Тест | Что проверяет | Статус |
-|---|---|---|
-| `autopilot-smoke-test.cpp` | Создание, начальные значения (`Idle`, `Baseline`, `deployment_id=0`). | Готово |
+В репозитории имеются unit- и integration-тесты Autopilot. Их актуальный набор находится в каталогах `tests/` соответствующих модулей. Тестирование исправления очистки удалённых RPC в рамках этой документационной актуализации не выполнялось; расширение и отдельный прогон тестов оставлены для следующей задачи.
 
-CMake-цель: `swarm_autopilot`,︂ алиас `swarm::autopilot`.⁤
+CMake-цель модуля: `swarm_autopilot`, алиас `swarm::autopilot`.

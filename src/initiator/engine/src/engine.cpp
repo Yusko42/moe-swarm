@@ -160,6 +160,7 @@ struct GenerationContext {
                 .predicted_tok_s = done.predicted_tok_s,
                 .timings = done.timings,
                 .generation_epoch = generation_epoch,
+                .max_new_tokens_reached = done.max_new_tokens_reached,
             });
         }
     }
@@ -228,13 +229,13 @@ struct GenerationContext {
 }
 
 [[nodiscard]] boost::asio::awaitable<tl::expected<void, EngineError>> stream_generation(
-    net::HttpClient& client, const net::Endpoint& endpoint, const std::string& prompt, types::ContextTokens max_tokens,
+    net::HttpClient& client, const net::Endpoint& endpoint, const std::string& prompt, CompletionBudget budget,
     boost::asio::cancellation_slot cancel_slot, GenerationContext& ctx) {
     net::RequestOptions opts;
     opts.cancel = cancel_slot;
 
     const auto comp_body =
-        nlohmann::json{{"prompt", prompt}, {"stream", true}, {"n_predict", max_tokens}, {"temperature", 0}};
+        nlohmann::json{{"prompt", prompt}, {"stream", true}, {"n_predict", budget.max_tokens}, {"temperature", 0}};
     const auto comp_req = make_json_post("/completion", comp_body);
     auto stream = co_await client.stream(endpoint, comp_req, opts);
 
@@ -277,7 +278,7 @@ struct GenerationContext {
         co_return tl::expected<void, EngineError>{};
     }
 
-    CompletionStream parser;
+    CompletionStream parser{budget};
     while (true) {
         if (ctx.state->cancelled.load()) {
             stream.close();
@@ -942,8 +943,9 @@ std::unique_ptr<dispatcher::GenerationHandle> Engine::start_generation(const dis
                     });
                 }
 
+                const CompletionBudget budget{.remaining_context = remaining, .max_tokens = effective_max};
                 const auto stream_result = co_await stream_generation(impl->http_client, endpoint, prepared->prompt,
-                                                                      effective_max, state->signal.slot(), ctx);
+                                                                      budget, state->signal.slot(), ctx);
 
                 if (state->cancelled.load()) {
                     ctx.emit_done_stopped();

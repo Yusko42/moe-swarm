@@ -29,6 +29,7 @@ type EventData = {
   reset: { attempt: 2; deployment_id: number | string };
   done: {
     reason: 'eos' | 'context_limit' | 'stopped';
+    max_new_tokens_reached?: boolean;
     output_tokens: number;
     context_tokens: number;
     predicted_tok_s: number;

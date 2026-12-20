@@ -60,6 +60,7 @@ struct DoneData {
     types::ContextTokens context_tokens = 0;
     double predicted_tok_s = 0.0;
     std::optional<nlohmann::json> timings;
+    bool max_new_tokens_reached = false;
 };
 
 struct ErrorData {

@@ -27,13 +27,8 @@ std::optional<double> get_double(const nlohmann::json& json, const char* key) {
     return it->get<double>();
 }
 
-DoneInfo parse_done(const nlohmann::json& json) {
+DoneInfo parse_done(const nlohmann::json& json, CompletionBudget budget) {
     DoneInfo info;
-    if (const auto it = json.find("stop_type"); it != json.end() && it->is_string()) {
-        if (it->get_ref<const std::string&>() == "limit") {
-            info.reason = types::DoneReason::ContextLimit;
-        }
-    }
     if (const auto it = json.find("timings"); it != json.end() && it->is_object()) {
         info.timings = *it;
     }
@@ -53,6 +48,17 @@ DoneInfo parse_done(const nlohmann::json& json) {
         }
     }
     info.context_tokens = input + info.output_tokens;
+    if (const auto stop = json.find("stop_type"); stop != json.end() && *stop == "limit") {
+        // With --no-context-shift llama.cpp sets truncated when the slot fills.
+        // Older streams may omit it or report only uncached prompt tokens.
+        const auto truncated = json.find("truncated");
+        if ((truncated != json.end() && *truncated == true) || info.context_tokens >= types::kContextLimit ||
+            info.output_tokens >= budget.remaining_context) {
+            info.reason = types::DoneReason::ContextLimit;
+        } else if (info.output_tokens == budget.max_tokens) {
+            info.max_new_tokens_reached = true;
+        }
+    }
     if (info.timings) {
         if (const auto v = get_double(*info.timings, "predicted_per_second"); v) {
             info.predicted_tok_s = *v;
@@ -92,12 +98,15 @@ ErrorInfo parse_error_response(const nlohmann::json& json) {
 }
 
 struct CompletionStream::Impl {
+    explicit Impl(CompletionBudget limits) : budget(limits) {}
+
+    CompletionBudget budget;
     net::SseParser sse_parser;
     bool done = false;
     bool malformed = false;
 };
 
-CompletionStream::CompletionStream() : impl_(std::make_unique<Impl>()) {}
+CompletionStream::CompletionStream(CompletionBudget budget) : impl_(std::make_unique<Impl>(budget)) {}
 CompletionStream::~CompletionStream() = default;
 CompletionStream::CompletionStream(CompletionStream&&) noexcept = default;
 CompletionStream& CompletionStream::operator=(CompletionStream&&) noexcept = default;
@@ -144,7 +153,7 @@ NextResult CompletionStream::next() {
             return info;
         }
         if (json.value("stop", false)) {
-            DoneInfo info = parse_done(json);
+            DoneInfo info = parse_done(json, impl_->budget);
             impl_->done = true;
             return info;
         }

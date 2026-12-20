@@ -19,6 +19,12 @@ struct TokenText {
     std::string text;
 };
 
+// The server uses stop_type=limit for both ends of this budget.
+struct CompletionBudget {
+    types::ContextTokens remaining_context = types::kContextLimit;
+    types::ContextTokens max_tokens = types::kContextLimit;  // n_predict after clamping
+};
+
 // Terminal event: chunk with stop=true carrying final stats.
 struct DoneInfo {
     types::DoneReason reason = types::DoneReason::Eos;
@@ -26,6 +32,7 @@ struct DoneInfo {
     types::ContextTokens context_tokens = 0;  // input + output
     double predicted_tok_s = 0.0;             // timings.predicted_per_second; 0 = not measured
     std::optional<nlohmann::json> timings;    // verbatim from llama-server
+    bool max_new_tokens_reached = false;
 };
 
 // Error event from a chunk with `error` field. Terminal, like DoneInfo.
@@ -65,7 +72,7 @@ using NextResult = std::variant<NoEvent, TokenText, DoneInfo, ErrorInfo, EngineE
 // Not thread-safe. One instance per HTTP stream.
 class CompletionStream {
    public:
-    CompletionStream();
+    explicit CompletionStream(CompletionBudget budget = {});
     ~CompletionStream();
 
     CompletionStream(const CompletionStream&) = delete;

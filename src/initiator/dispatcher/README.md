@@ -149,8 +149,16 @@ void on_tick(std::chrono::steady_clock::time_point now);
 | `token` | `{"text"}` |
 | `notice` | `{"code"}`, опционально `progress_pct`, `eta_ms` |
 | `reset` | `{"attempt":2,"deployment_id"}` |
-| `done` | `{"reason","output_tokens","context_tokens","predicted_tok_s"}`, опционально `timings` |
+| `done` | `{"reason","output_tokens","context_tokens","predicted_tok_s"}`, опционально `timings` и `max_new_tokens_reached` |
 | `error` | `{"code","message"}`, опционально `input_tokens`, `limit` |
+
+Поле `done.reason` сохраняет три значения. При `eos` диалог можно продолжить.
+Если генерация остановилась по заданному `max_new_tokens` и в окне осталось место,
+сервер дополнительно передаёт `max_new_tokens_reached: true`. При обычном
+завершении это поле отсутствует. При одновременном достижении обоих пределов
+приоритет у `context_limit`. Только в этом случае или при другом исчерпании
+контекста чат предлагает новый диалог. Значение `stopped` означает остановку
+по команде пользователя.
 
 ### Ошибки
 

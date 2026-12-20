@@ -53,6 +53,7 @@ TEST(DispatcherGenerationTest, StreamsStartedTokensAndDone) {
 
     const auto done = nlohmann::json::parse(sink->events[4].data);
     EXPECT_EQ(done.at("reason"), "eos");
+    EXPECT_FALSE(done.contains("max_new_tokens_reached"));
     EXPECT_EQ(done.at("output_tokens"), 2U);
     EXPECT_EQ(done.at("context_tokens"), 14U);
     EXPECT_DOUBLE_EQ(done.at("predicted_tok_s").get<double>(), 137.56);
@@ -65,6 +66,30 @@ TEST(DispatcherGenerationTest, StreamsStartedTokensAndDone) {
     EXPECT_DOUBLE_EQ(snapshot.last_answer_tok_s.value_or(0.0), 7.19);
     ASSERT_EQ(harness.engine.starts.size(), 1U);
     EXPECT_TRUE(harness.engine.starts[0].payload_weak.expired());
+}
+
+TEST(DispatcherGenerationTest, AnswerLimitPreservesDoneReasonAndAddsFlag) {
+    Harness harness;
+    harness.dispatcher.set_model_status(ready_status());
+    const auto submitted = harness.dispatcher.submit(make_request(uuid_for(1)));
+    auto sink = std::make_shared<RecordingSink>();
+    ASSERT_EQ(harness.dispatcher.attach(submitted.request_id, sink, 1), AttachStatus::Ok);
+    harness.engine.started(0, 54, 7);
+    harness.engine.done(0, GenerationDone{
+                               .reason = types::DoneReason::Eos,
+                               .output_tokens = 8,
+                               .context_tokens = 62,
+                               .timings = std::nullopt,
+                               .max_new_tokens_reached = true,
+                           });
+
+    ASSERT_FALSE(sink->events.empty());
+    ASSERT_EQ(sink->events.back().event, event_names::kDone);
+    const auto done = nlohmann::json::parse(sink->events.back().data);
+    EXPECT_EQ(done.at("reason"), "eos");
+    EXPECT_EQ(done.at("max_new_tokens_reached"), true);
+    EXPECT_EQ(done.at("context_tokens"), 62U);
+    EXPECT_EQ(harness.dispatcher.snapshot().active, 0U);
 }
 
 TEST(DispatcherGenerationTest, LateCompletionSkipsForecastFromNewDeployment) {

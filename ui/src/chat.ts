@@ -37,6 +37,7 @@ export const actionLabels = {
 export const ft7Text = {
   queue: (position: number) => `Вы в очереди: ${position}-й`,
   limit: 'Диалог достиг предела. Начните новый диалог',
+  answerLimit: 'Достигнут лимит длины ответа. Можно продолжить диалог',
   tooLong: (tokens: number, limit = CONTEXT_LIMIT) =>
     `Диалог слишком длинный: ${tokens} токенов при пределе ${limit}. Начните новый диалог`,
   queueFull: 'Очередь заполнена. Повторите запрос позже',

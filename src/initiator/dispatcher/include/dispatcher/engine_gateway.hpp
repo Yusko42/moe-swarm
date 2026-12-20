@@ -25,6 +25,7 @@ struct GenerationDone {
     double predicted_tok_s = 0.0;
     std::optional<nlohmann::json> timings;
     std::uint64_t generation_epoch = 0;
+    bool max_new_tokens_reached = false;  // Eos with a response cap and space left in the context
 };
 
 struct GenerationFailure {

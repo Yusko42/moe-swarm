@@ -62,6 +62,9 @@ ChatEvent done_event(std::uint64_t id, const DoneData& data) {
     if (data.timings.has_value()) {
         payload["timings"] = *data.timings;
     }
+    if (data.max_new_tokens_reached && data.reason == types::DoneReason::Eos) {
+        payload["max_new_tokens_reached"] = true;
+    }
     return make_event(id, event_names::kDone, payload);
 }
 

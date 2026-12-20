@@ -50,7 +50,7 @@
 | `EngineStatus` | Снимок состояния процесса: `rpc_state`, `port`, `deployment_id`, `last_error`. |
 | `ProbeResult` | Результат `probe()`: `tok_s`, `output_tokens`, `timings`. |
 | `TokenText` | Фрагмент текста из `/completion`. |
-| `DoneInfo` | Терминальное событие: `reason`, `output_tokens`, `context_tokens`, `predicted_tok_s`, `timings`. |
+| `DoneInfo` | Терминальное событие с полями `reason`, `output_tokens`, `context_tokens`, `predicted_tok_s`, `timings`, `max_new_tokens_reached`. |
 | `ErrorInfo` | Ошибка из SSE-chunk'а: `message`, `input_tokens?`, `limit?`. |
 | `NoEvent` | Парсеру нужно больше байт. |
 | `NextResult` | `variant<NoEvent, TokenText, DoneInfo, ErrorInfo, EngineError>`. |
@@ -165,8 +165,9 @@ RPC-устройстве.
    проверка длины входа на живом сервере, §1.7).
 2. Pre-check: `input_tokens >= kContextLimit` ⇒ `emit_error(ContextExceeded)`
    до `started` (dispatcher получит `TooLong`).
-3. `effective_max = min(requested, kContextLimit - input_tokens)` — кламп
-   до остатка (намеренное, §1.7: упор в предел ⇒ `done: context_limit`).
+3. Движок вычисляет `remaining = kContextLimit - input_tokens` и
+   `effective_max = min(requested, remaining)`. Без `max_new_tokens` он
+   использует весь остаток. Парсер получает оба числа в `CompletionBudget`.
 4. `emit on_started` с `deployment_id` из `config`.
 5. `stream_generation` — `POST /completion` с `stream: true`, чтение SSE-чанков
    через `CompletionStream`, эмиссия `on_token` / `on_done` / `on_error`.
@@ -191,7 +192,8 @@ RPC-устройстве.
 - `done` — `true` после эмита `DoneInfo`/`ErrorInfo`.
 
 **Поля из SSE chunk'а**:
-- `DoneInfo::reason` — из `stop_type`: `"limit"` → `ContextLimit`, всё остальное (`"eos"`, `"stop"`, `"word"`) → `Eos`. `Stopped` из потока не приходит (выставляется `Engine` на cancel).
+- При `stop_type=limit` парсер возвращает `ContextLimit`, если `truncated=true`, сумма токенов достигла 8192 или ответ занял весь остаток окна по предварительному подсчёту. Последняя проверка учитывает кэш промпта, когда `timings.prompt_n` отражает лишь часть входа.
+- Если при `stop_type=limit` ответ достиг `effective_max` и в окне осталось место, парсер возвращает `Eos` с флагом `max_new_tokens_reached=true`. В остальных случаях завершения потока он возвращает `Eos` без флага. Значение `Stopped` выставляет `Engine` при отмене.
 - `DoneInfo::output_tokens` — `tokens_predicted`; при отсутствии — `timings.predicted_n`.
 - `DoneInfo::context_tokens` — `tokens_evaluated + tokens_predicted`; при отсутствии — `timings.prompt_n + timings.predicted_n`.
 - `DoneInfo::predicted_tok_s` — `timings.predicted_per_second`.
@@ -419,8 +421,8 @@ RPC-устройстве.
     игнорируется (соглашение). Передача `ProtocolError` семантически
     неверна, но безвредна.
 
-12. **`max_new_tokens` клампится до остатка** (`min(v, remaining)`).
-    Корректно по §1.7 (упор → `done: context_limit`), не `too_long`.
+12. **Движок ограничивает `max_new_tokens` остатком окна** (`min(v, remaining)`).
+    Когда ответ занимает весь остаток, клиент получает `done` с причиной `context_limit` (§1.7).
 
 ### Дыры в тестах (сценарии из `CONTRACTS.md`, не автоматизированы)
 

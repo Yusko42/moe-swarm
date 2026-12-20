@@ -67,10 +67,64 @@ TEST(CompletionStream, LimitReason) {
     auto* done = std::get_if<DoneInfo>(&r);
     ASSERT_NE(done, nullptr);
     EXPECT_EQ(done->reason, types::DoneReason::ContextLimit);
+    EXPECT_FALSE(done->max_new_tokens_reached);
     EXPECT_EQ(done->output_tokens, 2U);
     EXPECT_EQ(done->context_tokens, 8192U);
     EXPECT_DOUBLE_EQ(done->predicted_tok_s, 5.0);
     EXPECT_TRUE(stream.finish().has_value());
+}
+
+TEST(CompletionStream, ShortAnswerLimitLeavesContextAvailable) {
+    CompletionStream stream{{.remaining_context = 8138, .max_tokens = 8}};
+    ASSERT_TRUE(stream
+                    .feed(sse(R"({"stop":true,"stop_type":"limit","truncated":false,)"
+                              R"("tokens_evaluated":54,"tokens_predicted":8})"))
+                    .has_value());
+
+    const auto result = stream.next();
+    const auto* done = std::get_if<DoneInfo>(&result);
+    ASSERT_NE(done, nullptr);
+    EXPECT_EQ(done->reason, types::DoneReason::Eos);
+    EXPECT_TRUE(done->max_new_tokens_reached);
+    EXPECT_EQ(done->context_tokens, 62U);
+}
+
+TEST(CompletionStream, TruncationTakesPriorityOverAnswerLimit) {
+    CompletionStream stream{{.remaining_context = 9, .max_tokens = 8}};
+    ASSERT_TRUE(stream
+                    .feed(sse(R"({"stop":true,"stop_type":"limit","truncated":true,)"
+                              R"("tokens_evaluated":8183,"tokens_predicted":8})"))
+                    .has_value());
+
+    const auto result = stream.next();
+    const auto* done = std::get_if<DoneInfo>(&result);
+    ASSERT_NE(done, nullptr);
+    EXPECT_EQ(done->reason, types::DoneReason::ContextLimit);
+    EXPECT_FALSE(done->max_new_tokens_reached);
+}
+
+TEST(CompletionStream, LastAvailableTokenFillsContextEvenWithCachedPrompt) {
+    CompletionStream stream{{.remaining_context = 1, .max_tokens = 1}};
+    ASSERT_TRUE(
+        stream.feed(sse(R"({"stop":true,"stop_type":"limit","timings":{"prompt_n":4,"predicted_n":1}})")).has_value());
+
+    const auto result = stream.next();
+    const auto* done = std::get_if<DoneInfo>(&result);
+    ASSERT_NE(done, nullptr);
+    EXPECT_EQ(done->reason, types::DoneReason::ContextLimit);
+    EXPECT_FALSE(done->max_new_tokens_reached);
+}
+
+TEST(CompletionStream, NaturalEosAtAnswerLimitIsNotMarkedAsCutOff) {
+    CompletionStream stream{{.remaining_context = 8138, .max_tokens = 8}};
+    ASSERT_TRUE(
+        stream.feed(sse(R"({"stop":true,"stop_type":"eos","tokens_evaluated":54,"tokens_predicted":8})")).has_value());
+
+    const auto result = stream.next();
+    const auto* done = std::get_if<DoneInfo>(&result);
+    ASSERT_NE(done, nullptr);
+    EXPECT_EQ(done->reason, types::DoneReason::Eos);
+    EXPECT_FALSE(done->max_new_tokens_reached);
 }
 
 TEST(CompletionStream, DoneMarkerAfterStopIsNoOp) {

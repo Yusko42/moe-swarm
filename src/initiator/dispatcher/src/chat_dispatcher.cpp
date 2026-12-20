@@ -366,6 +366,7 @@ struct ChatDispatcher::Impl {
                                                        .context_tokens = done.context_tokens,
                                                        .predicted_tok_s = forecast,
                                                        .timings = std::move(done.timings),
+                                                       .max_new_tokens_reached = done.max_new_tokens_reached,
                                                    }));
         last_answer_tok_s = done.predicted_tok_s;
         const auto state =

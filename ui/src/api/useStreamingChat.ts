@@ -204,6 +204,9 @@ export function useStreamingChat(isLive: () => boolean) {
               if (actual !== undefined) answer.speed = { actual, predicted: event.predicted_tok_s };
               if (event.reason === 'stopped') answer.note = ft7Text.stopped;
               if (event.reason === 'context_limit') answer.note = ft7Text.limit;
+              if (event.reason === 'eos' && event.max_new_tokens_reached) {
+                answer.note = ft7Text.answerLimit;
+              }
               if (answer.text) history = [...messages, { role: 'assistant', content: answer.text }];
             } else if (event.reason === 'stopped') {
               screen.notice = { tone: 'info', text: ft7Text.stopped };

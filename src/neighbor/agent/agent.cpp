@@ -152,13 +152,23 @@ class Agent::Session : public std::enable_shared_from_this<Session> {
     }
 
     void request_leave(bool force) {
-        if (exiting_ || finished_) return;
-        if (force || leave_requested_) {
-            begin_exit(ExitReason::Left, true);
+        if (finished_ || forced_leave_deadline_) return;
+        if (exiting_) {
+            if (*exiting_ == ExitReason::Left) rpc_.stop(true);
             return;
         }
+        if (force || leave_requested_) {
+            // Stop local work now, but let join/leave finish before begin_exit closes the client.
+            forced_leave_deadline_ = Clock::now() + 500ms;
+            measure_stop_.request_stop();
+            action_deadline_.reset();
+            rpc_.stop(true);
+            if (rpc_.active()) observed_.rpc_state = types::RpcState::Stopping;
+        }
+        if (leave_requested_) return;
         leave_requested_ = true;
         observed_.node_state = types::NodeState::Leaving;
+        start_leave();
         notify();
     }
 
@@ -446,6 +456,8 @@ class Agent::Session : public std::enable_shared_from_this<Session> {
             token_ = reply.token;
             registered_ = true;
             accept(reply);
+            // The console can receive both /leave lines before we have the session token.
+            if (leave_requested_) start_leave();
         } catch (const std::system_error& error) {
             // Сетевой сбой до получения ответа отличается от отказа Инициатора.
             const auto code = error.code();
@@ -465,13 +477,8 @@ class Agent::Session : public std::enable_shared_from_this<Session> {
             heartbeat_timer_.expires_at(next);
             boost::system::error_code error;
             co_await heartbeat_timer_.async_wait(asio::redirect_error(asio::use_awaitable, error));
-            if (error || exiting_ || finished_) co_return;
-            if (leave_requested_ && !leave_sent_ && !leave_pending_) {
-                leave_pending_ = true;
-                asio::co_spawn(io_, send_leave(), [self = shared_from_this()](const std::exception_ptr&) {
-                    self->leave_pending_ = false;
-                });
-            }
+            if (error || exiting_ || finished_ || forced_leave_deadline_) co_return;
+            if (leave_requested_) start_leave();  // Retry a failed graceful request on the next pulse.
             // Таймер пульса не ждёт завершения предыдущих HTTP-запросов.
             if (pending_pulses_ < 7) {
                 ++pending_pulses_;
@@ -483,6 +490,13 @@ class Agent::Session : public std::enable_shared_from_this<Session> {
             next += heartbeat_period_;
             if (next <= Clock::now()) next = Clock::now() + heartbeat_period_;
         }
+    }
+
+    void start_leave() {
+        if (!registered_ || exiting_ || finished_ || leave_sent_ || leave_pending_) return;
+        leave_pending_ = true;
+        asio::co_spawn(io_, send_leave(),
+                       [self = shared_from_this()](const std::exception_ptr&) { self->leave_pending_ = false; });
     }
 
     asio::awaitable<void> send_leave() {
@@ -500,7 +514,7 @@ class Agent::Session : public std::enable_shared_from_this<Session> {
         const auto sequence = observed_.seq;
         try {
             const auto response = co_await post("/agent/v1/heartbeat", std::move(body));
-            if (exiting_ || finished_ || sequence <= last_reply_seq_) co_return;
+            if (exiting_ || finished_ || forced_leave_deadline_ || sequence <= last_reply_seq_) co_return;
             last_reply_seq_ = sequence;
             // Проверка версии предшествует разбору параметров нового назначения.
             fence(detail::reply_deployment_id(response));
@@ -689,7 +703,11 @@ class Agent::Session : public std::enable_shared_from_this<Session> {
                     observed_.last_error = rpc_oom_ ? types::ErrorCode::EngineOom : types::ErrorCode::EngineCrashed;
                 notify();
             }
-            if (registered_ && !exiting_) {
+            if (forced_leave_deadline_ && !exiting_) {
+                if ((registered_ && !leave_pending_) || now >= *forced_leave_deadline_) {
+                    begin_exit(ExitReason::Left, true);
+                }
+            } else if (registered_ && !exiting_) {
                 const bool growing = loading_ && last_growth_ > last_response_ && now - last_growth_ <= 5s;
                 if (now - last_response_ >= (growing ? 15s : 5s)) begin_exit(ExitReason::InitiatorLost, true);
             }
@@ -707,7 +725,7 @@ class Agent::Session : public std::enable_shared_from_this<Session> {
                     co_await final_heartbeat();
                     co_return;
                 }
-            } else {
+            } else if (!forced_leave_deadline_) {
                 reconcile();
                 if (observed_.rpc_state == types::RpcState::Starting && !rpc_.stopping()) co_await probe_rpc();
             }
@@ -735,6 +753,7 @@ class Agent::Session : public std::enable_shared_from_this<Session> {
     std::optional<types::DeploymentId> fenced_deployment_;
     std::map<types::Action, detail::Desired> attempted_;
     std::optional<Clock::time_point> action_deadline_;
+    std::optional<Clock::time_point> forced_leave_deadline_;
     std::optional<ExitReason> exiting_;
     Clock::time_point next_memory_read_{};
     Clock::time_point last_response_{};

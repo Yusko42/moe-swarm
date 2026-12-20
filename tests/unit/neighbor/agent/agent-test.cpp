@@ -183,7 +183,12 @@ class AgentTest : public ::testing::Test {
                               co_await writer.send(net::Response::empty(401));
                               co_return;
                           }
+                          ++leave_requests_;
                           leave_received_ = true;
+                          if (leave_delay_ > 0ms) {
+                              asio::steady_timer delay(io_, leave_delay_);
+                              co_await delay.async_wait(asio::use_awaitable);
+                          }
                           co_await writer.send(net::Response::json(R"({"requested":true})", 202));
                       });
         server_->bind();
@@ -344,6 +349,7 @@ class AgentTest : public ::testing::Test {
     std::function<void(const Observed&)> observed_hook_;
     std::function<asio::awaitable<Measurements>(std::stop_token)> measure_callback_;
     std::chrono::milliseconds response_delay_{0};
+    std::chrono::milliseconds leave_delay_{0};
     std::string reply_state_ = "assigned";
     std::chrono::steady_clock::time_point last_success_{};
     bool growing_ = false;
@@ -364,6 +370,7 @@ class AgentTest : public ::testing::Test {
     bool fail_pulses_ = false;
     bool change_version_ = false;
     bool leave_received_ = false;
+    unsigned int leave_requests_ = 0;
     bool allow_leave_ = true;
     std::unique_ptr<auth::AuthSessionStore> auth_store_;
     auth::AuthCredentials credentials_{};
@@ -507,6 +514,53 @@ TEST_F(AgentTest, LeaveWaitsForPermissionFromInitiator) {
     });
     run();
     EXPECT_TRUE(leave_received_);
+    EXPECT_EQ(leave_requests_, 1U);
+    EXPECT_EQ(reason_, ExitReason::Left);
+}
+
+TEST_F(AgentTest, ConsecutiveLeaveCommandsNotifyOnceBeforeFinalHeartbeat) {
+    assignment_ = desired("rpc_running");
+    allow_leave_ = false;
+    heartbeat_hook_ = [this](const Json& body) {
+        if (body.at("rpc").at("state") == "running" && !injected_) {
+            injected_ = true;
+            agent_->request_leave();
+            agent_->request_leave(true);
+        } else if (injected_ && body.at("rpc").at("state") == "stopped") {
+            EXPECT_EQ(leave_requests_, 1U);
+            final_snapshot_seen_ = true;
+        }
+    };
+    launch();
+    run(3s);
+    EXPECT_TRUE(final_snapshot_seen_);
+    EXPECT_EQ(leave_requests_, 1U);
+    EXPECT_EQ(reason_, ExitReason::Left);
+}
+
+TEST_F(AgentTest, ConsecutiveLeavesDuringJoinWaitForTokenAndSkipRpcStart) {
+    assignment_ = desired("rpc_running");
+    launch();
+    agent_->request_leave();
+    agent_->request_leave(true);
+    run(2s);
+    EXPECT_EQ(join_requests_, 1U);
+    EXPECT_EQ(leave_requests_, 1U);
+    EXPECT_EQ(rpc_starts(), 0U);
+    EXPECT_EQ(reason_, ExitReason::Left);
+}
+
+TEST_F(AgentTest, ForcedLeaveBoundsWaitForUnresponsiveInitiator) {
+    leave_delay_ = 5s;
+    heartbeat_hook_ = [this](const Json&) {
+        if (injected_) return;
+        injected_ = true;
+        agent_->request_leave();
+        agent_->request_leave(true);
+    };
+    launch();
+    run(2s);
+    EXPECT_EQ(leave_requests_, 1U);
     EXPECT_EQ(reason_, ExitReason::Left);
 }
 
@@ -866,7 +920,7 @@ TEST_F(AgentTest, RepeatedLeaveKillsRpcWithoutWaitingForPermission) {
         watched_rpc_ = static_cast<int>(::syscall(SYS_pidfd_open, *pid, 0));
         ASSERT_GE(watched_rpc_, 0);
         agent_->request_leave();
-        check_timer_.expires_after(1200ms);
+        check_timer_.expires_after(300ms);
         check_timer_.async_wait([this](auto error) {
             if (error) return;
             EXPECT_TRUE(leave_received_);
@@ -881,6 +935,7 @@ TEST_F(AgentTest, RepeatedLeaveKillsRpcWithoutWaitingForPermission) {
     launch();
     run();
     EXPECT_TRUE(leave_received_);
+    EXPECT_EQ(leave_requests_, 1U);
     EXPECT_EQ(reason_, ExitReason::Left);
     EXPECT_EQ(agent_->observed().rpc_state, types::RpcState::Stopped);
     EXPECT_EQ(rpc_starts(), 1U);

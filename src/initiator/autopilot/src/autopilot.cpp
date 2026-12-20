@@ -985,7 +985,9 @@ void Autopilot::Impl::run_loading_phase() {
 
     const auto started = deps.engine->start(launch);
     if (!started.has_value()) {
-        abort_deployment(engine::to_error_code(started.error()), "Не удалось запустить движок");
+        const auto detail = deps.engine->status().spawn_error;
+        abort_deployment(engine::to_error_code(started.error()),
+                         "Не удалось запустить движок" + (detail.empty() ? std::string{} : ": " + detail));
         return;
     }
 

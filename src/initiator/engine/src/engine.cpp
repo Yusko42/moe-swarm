@@ -337,7 +337,8 @@ struct Engine::Impl {
         bool diagnostics_enabled = false;
         bool stopped = false;
         PlacementLogParser parser;
-        std::shared_ptr<boost::asio::cancellation_signal> cancel = std::make_shared<boost::asio::cancellation_signal>();
+        boost::asio::cancellation_signal output_cancel;
+        boost::asio::cancellation_signal monitor_cancel;
     };
 
     Impl(EventLoop& event_loop, std::filesystem::path exe)
@@ -346,7 +347,7 @@ struct Engine::Impl {
     EventLoop& loop;
     net::HttpClient http_client;
     std::filesystem::path executable;
-    boost::asio::cancellation_signal monitor_cancel;
+    std::string spawn_error;
     std::optional<process::ChildProcess> child;
     LaunchConfig config;
     std::atomic<types::RpcState> state{types::RpcState::Absent};
@@ -367,7 +368,10 @@ struct Engine::Impl {
             return;
         }
         placement_session->stopped = true;
-        placement_session->cancel->emit(boost::asio::cancellation_type::all);
+        // Both slots belong to this generation only. Never emit again from
+        // the destructor after a completed stop or cancel a newer process.
+        placement_session->monitor_cancel.emit(boost::asio::cancellation_type::all);
+        placement_session->output_cancel.emit(boost::asio::cancellation_type::all);
         placement_session.reset();
     }
 
@@ -378,8 +382,9 @@ struct Engine::Impl {
             boost::system::error_code ec;
             const auto read = co_await output.async_read_some(
                 boost::asio::buffer(buffer),
-                boost::asio::bind_cancellation_slot(session->cancel->slot(),
+                boost::asio::bind_cancellation_slot(session->output_cancel.slot(),
                                                     boost::asio::redirect_error(boost::asio::use_awaitable, ec)));
+            session->output_cancel.slot().clear();
             if (ec || read == 0 || session->stopped) {
                 if (!session->stopped && (ec == boost::asio::error::eof || read == 0)) {
                     session->parser.finish();
@@ -416,8 +421,8 @@ struct Engine::Impl {
         });
     }
 
-    boost::asio::awaitable<void> monitor_process() {
-        if (!child.has_value() || child->pidfd() < 0) {
+    boost::asio::awaitable<void> monitor_process(std::shared_ptr<PlacementSession> session) {
+        if (session->stopped || !child.has_value() || child->pidfd() < 0) {
             co_return;
         }
 
@@ -433,10 +438,10 @@ struct Engine::Impl {
             boost::system::error_code ec;
             co_await sd.async_wait(
                 boost::asio::posix::stream_descriptor::wait_read,
-                boost::asio::bind_cancellation_slot(monitor_cancel.slot(),
+                boost::asio::bind_cancellation_slot(session->monitor_cancel.slot(),
                                                     boost::asio::redirect_error(boost::asio::use_awaitable, ec)));
-
-            if (ec) {
+            session->monitor_cancel.slot().clear();
+            if (ec || session->stopped) {
                 sd.release();
                 co_return;
             }
@@ -509,7 +514,6 @@ Engine::Engine(EventLoop& loop, std::filesystem::path executable)
 Engine::~Engine() {
     if (impl_) {
         impl_->invalidate_placement();
-        impl_->monitor_cancel.emit(boost::asio::cancellation_type::all);
         if (impl_->child.has_value()) {
             impl_->child->stop();
         }
@@ -527,7 +531,9 @@ tl::expected<void, EngineError> Engine::start(const LaunchConfig& config) {
 
     // RDMA is force-disabled on both ends: build flag + runtime env.
     // Safe: all Engine methods run on the single io thread.
+    impl_->spawn_error.clear();
     if (::setenv("GGML_RPC_NO_RDMA", "1", 1) != 0) {
+        impl_->spawn_error = std::system_error(errno, std::generic_category(), "GGML_RPC_NO_RDMA").what();
         return tl::unexpected{EngineError::SpawnFailed};
     }
 
@@ -535,7 +541,8 @@ tl::expected<void, EngineError> Engine::start(const LaunchConfig& config) {
     try {
         impl_->child = process::ChildProcess::spawn(process::Role::Engine, impl_->executable.string(),
                                                     flags_for_spawn(config, impl_->executable));
-    } catch (const std::system_error&) {
+    } catch (const std::system_error& error) {
+        impl_->spawn_error = error.what();
         return tl::unexpected{EngineError::SpawnFailed};
     }
 
@@ -568,7 +575,8 @@ tl::expected<void, EngineError> Engine::start(const LaunchConfig& config) {
     }
 
     boost::asio::co_spawn(
-        impl_->loop.ioc(), [impl = impl_]() -> boost::asio::awaitable<void> { co_await impl->monitor_process(); },
+        impl_->loop.ioc(),
+        [impl = impl_, session]() -> boost::asio::awaitable<void> { co_await impl->monitor_process(session); },
         boost::asio::detached);
 
     return {};
@@ -660,7 +668,6 @@ boost::asio::awaitable<void> Engine::stop() {
         co_return;
     }
 
-    impl_->monitor_cancel.emit(boost::asio::cancellation_type::all);
     impl_->expected_stop.store(true);
     impl_->state.store(types::RpcState::Stopping);
     impl_->last_error.reset();
@@ -726,6 +733,7 @@ EngineStatus Engine::status() const {
     st.port = impl_->config.port;
     st.deployment_id = impl_->config.deployment_id;
     st.last_error = impl_->last_error;
+    st.spawn_error = impl_->spawn_error;
     return st;
 }
 

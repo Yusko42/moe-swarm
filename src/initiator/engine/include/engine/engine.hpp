@@ -27,6 +27,7 @@ struct EngineStatus {
     std::uint16_t port = 0;
     types::DeploymentId deployment_id = 0;
     std::optional<EngineError> last_error;
+    std::string spawn_error;
 };
 
 enum class PlacementDiagnosticsState : std::uint8_t {

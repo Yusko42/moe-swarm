@@ -1,5 +1,7 @@
 #include "protocol.hpp"
 
+#include <boost/uuid/random_generator.hpp>
+#include <boost/uuid/uuid_io.hpp>
 #include <charconv>
 #include <chrono>
 #include <cstdint>
@@ -118,9 +120,11 @@ Reply parse_reply(const Json& body, bool registration) {
 
 Json registration_body(const AgentConfig& config) {
     const auto& r = config.registration;
+    // Built once per Agent::Session. A retried POST reuses the same body.
     return {
         {"protocol_version", types::kProtocolVersion},
         {"node_hw_id", r.node_hw_id},
+        {"agent_instance_id", boost::uuids::to_string(boost::uuids::random_generator{}())},
         {"hostname", r.hostname},
         {"engine",
          {{"commit", r.engine_commit}, {"binary_sha256", r.binary_sha256}, {"ggml_rpc_version", r.ggml_rpc_version}}},

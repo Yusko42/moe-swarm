@@ -58,6 +58,19 @@ TEST(AgentProtocol, ParsesValidJoin) {
     EXPECT_EQ(parsed->cores, 8U);
     EXPECT_EQ(parsed->listen_iface, "192.168.1.51");
     EXPECT_EQ(parsed->rpc_port, 50052U);
+    EXPECT_TRUE(parsed->agent_instance_id.empty());
+}
+
+TEST(AgentProtocol, JoinValidatesAndNormalizesAgentInstanceId) {
+    auto body = json::parse(valid_join_body());
+    body["agent_instance_id"] = "00000000-0000-4000-8000-0000000000AB";
+    const auto parsed = parse_join_request(body.dump(), "1", "application/json");
+    ASSERT_TRUE(parsed);
+    EXPECT_EQ(parsed->agent_instance_id, "00000000-0000-4000-8000-0000000000ab");
+    body["agent_instance_id"] = "invalid";
+    EXPECT_FALSE(parse_join_request(body.dump(), "1", "application/json"));
+    body["agent_instance_id"] = nullptr;
+    EXPECT_FALSE(parse_join_request(body.dump(), "1", "application/json"));
 }
 
 TEST(AgentProtocol, JoinRejectsTransportErrors) {

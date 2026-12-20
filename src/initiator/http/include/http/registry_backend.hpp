@@ -6,6 +6,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "http/backend.hpp"
 
@@ -43,6 +44,12 @@ class RegistryAgentBackend final : public AgentBackend {
     std::uint64_t next_external_node_ = 2;
     std::unordered_map<std::string, std::string> external_to_internal_;
     std::unordered_map<std::string, std::string> internal_to_external_;
+    struct Membership {
+        std::string node_id;
+        std::string instance;
+        std::unordered_set<std::string> retired;
+    };
+    std::unordered_map<std::string, Membership> memberships_;
     enum class LeaveState { Requested, Allowed };
     std::unordered_map<std::string, LeaveState> pending_leave_;
     std::unordered_map<std::string, std::uint64_t> disband_seq_;

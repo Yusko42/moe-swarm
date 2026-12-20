@@ -393,11 +393,11 @@ void Autopilot::Impl::publish_disband() {
     disband_pending_nodes.clear();
     if (deps.registry != nullptr) {
         for (const auto& node : deps.registry->snapshot()) {
-            if (node.role != NodeRole::Neighbor) {
+            if (node.role != NodeRole::Neighbor || node.state == types::NodeState::Left) {
                 continue;
             }
             const auto now = std::chrono::steady_clock::now();
-            if (node.state == types::NodeState::Lost || node.state == types::NodeState::Left ||
+            if (node.state == types::NodeState::Lost ||
                 deps.registry->is_stale(node.node_id, now, AvailabilityContext::Ready)) {
                 notify("Узел " + node.name + " недоступен, о роспуске не уведомлён\n");
                 continue;
@@ -444,15 +444,12 @@ void Autopilot::Impl::poll_disband() {
         bool completed = false;
         if (node.has_value()) {
             const auto now = std::chrono::steady_clock::now();
-            if (node->state == types::NodeState::Lost || node->state == types::NodeState::Left ||
-                (deps.registry != nullptr &&
-                 deps.registry->is_stale(pending->node_id, now, AvailabilityContext::Ready))) {
-                notify("Узел " + node->name + " недоступен, о роспуске не уведомлён\n");
+            if (node->disband_confirmed && node->observed.seq > pending->after_seq &&
+                node->observed.deployment_id == pending->deployment_id) {
                 completed = true;
-            } else if (node->observed.seq > pending->after_seq &&
-                       node->observed.deployment_id == pending->deployment_id &&
-                       (node->observed.rpc_state == types::RpcState::Stopped ||
-                        node->observed.rpc_state == types::RpcState::Absent)) {
+            } else if (node->state == types::NodeState::Lost || node->state == types::NodeState::Left ||
+                       deps.registry->is_stale(pending->node_id, now, AvailabilityContext::Ready)) {
+                notify("Узел " + node->name + " недоступен, о роспуске не уведомлён\n");
                 completed = true;
             }
         } else {

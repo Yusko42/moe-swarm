@@ -5,6 +5,7 @@
 #include <memory>
 #include <nlohmann/json.hpp>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -32,6 +33,7 @@ struct EngineInfo {
 
 struct JoinRequest {
     std::string node_hw_id;
+    std::string agent_instance_id;  // UUIDv4 per process, empty for legacy protocol v1 clients.
     std::string hostname;
     EngineInfo engine;
     std::uint64_t ram_bytes = 0;
@@ -41,6 +43,10 @@ struct JoinRequest {
     std::uint64_t mem_bw_Bps = 0;
     std::string listen_iface;
     std::uint16_t rpc_port = 0;
+};
+
+struct ExpiredAgentInstance final : std::runtime_error {
+    ExpiredAgentInstance() : std::runtime_error("Agent instance is no longer active") {}
 };
 
 struct HeartbeatRequest {

@@ -1,10 +1,12 @@
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <filesystem>
 #include <string>
 
 #include "autopilot/autopilot.hpp"
 #include "autopilot/autopilot_config.hpp"
+#include "http/registry_backend.hpp"
 #include "loop/event_loop.hpp"
 #include "loop/timer_service.hpp"
 #include "registry/node_registry.hpp"
@@ -142,9 +144,48 @@ TEST_F(AutopilotStateMachineTest, DisbandCompletesAfterFreshStoppedObservation) 
     observed.deployment_id = desired->desired.deployment_id;
     observed.rpc_state = types::RpcState::Stopped;
     EXPECT_EQ(registry_->observe(neighbor.node_id, observed), ObserveResult::Ok);
+    ASSERT_TRUE(registry_->confirm_disband(neighbor.node_id, observed.deployment_id, observed.seq));
 
     loop_->run();
     EXPECT_TRUE(shutdown_called);
+    EXPECT_EQ(console_messages_.find("недоступен"), std::string::npos);
+}
+
+TEST_F(AutopilotStateMachineTest, DisbandWaitsForHttpAcknowledgementAndWarnsOnlyAboutLostNode) {
+    using namespace std::chrono_literals;
+    http::RegistryAgentBackend backend{*registry_};
+    http::JoinRequest request;
+    request.node_hw_id = std::string(64, 'a');
+    request.hostname = "online";
+    const auto join = backend.join(request);
+    const auto lost = registry_->join("other", "offline", types::kGib, "127.0.0.2");
+    bool shutdown_called = false;
+    deps.on_shutdown = [&] {
+        shutdown_called = true;
+        loop_->stop();
+    };
+    autopilot_ = std::make_unique<Autopilot>(config, deps);
+    autopilot_->on_disband();
+    ASSERT_TRUE(registry_->mark_lost(lost.node_id));
+    http::HeartbeatRequest pulse;
+    pulse.swarm_id = join.swarm_id;
+    pulse.node_id = join.node_id;
+    pulse.seq = 1;
+    pulse.rpc_state = RpcState::Stopped;
+    pulse.deployment_id = autopilot_->deployment_id();
+    ASSERT_TRUE(backend.heartbeat(pulse));
+    ASSERT_TRUE(backend.heartbeat(pulse));  // replay, not a response to Disband
+    loop_->ioc().run_for(150ms);
+    EXPECT_FALSE(shutdown_called);
+
+    ++pulse.seq;
+    const auto ack = backend.heartbeat(pulse);
+    ASSERT_TRUE(ack);
+    EXPECT_EQ(ack->node_state, "left");
+    loop_->ioc().run_for(500ms);
+    EXPECT_TRUE(shutdown_called);
+    EXPECT_NE(console_messages_.find("Узел offline недоступен"), std::string::npos);
+    EXPECT_EQ(console_messages_.find("Узел online"), std::string::npos);
 }
 
 TEST_F(AutopilotStateMachineTest, DisbandWithoutNeighborsShutsDownImmediately) {

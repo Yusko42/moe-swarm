@@ -22,13 +22,14 @@ NodeRecord NodeRegistry::join(const std::string& agent_instance_id, const std::s
                               MemoryBudget memory, NodeCaps caps, const std::string& rpc_host) {
     std::lock_guard lock{mu_};
 
-    if (const auto it = agent_to_node_.find(agent_instance_id);
-        it != agent_to_node_.end() && by_node_id_.at(it->second).state != NodeState::Left) {
+    if (const auto it = agent_to_node_.find(agent_instance_id); it != agent_to_node_.end()) {
         auto& existing = by_node_id_.at(it->second);
-        // A repeat join is evidence that the node is still alive; keep the
-        // original identity but refresh last_seen.
-        existing.observed.last_seen = clock_();
-        return existing;
+        if (existing.state != NodeState::Left) {
+            existing.observed.last_seen = clock_();
+            return existing;
+        }
+        // Never reuse a terminal identity or its deployment telemetry.
+        by_node_id_.erase(it->second);
     }
 
     NodeRecord rec;
@@ -99,6 +100,7 @@ bool NodeRegistry::set_desired(const std::string& node_id, DesiredState desired)
         }
     }
     node.desired = desired;
+    node.disband_confirmed = false;
     return true;
 }
 
@@ -184,6 +186,22 @@ bool NodeRegistry::mark_left(const std::string& node_id) {
         return false;
     }
     it->second.state = types::NodeState::Left;
+    return true;
+}
+
+bool NodeRegistry::confirm_disband(const std::string& node_id, types::DeploymentId deployment_id, std::uint64_t seq) {
+    std::lock_guard lock{mu_};
+    const auto it = by_node_id_.find(node_id);
+    if (it == by_node_id_.end()) return false;
+    auto& node = it->second;
+    if (node.state == NodeState::Left || node.desired.action != types::Action::Disband ||
+        node.desired.deployment_id != deployment_id || node.observed.deployment_id != deployment_id ||
+        node.observed.seq != seq ||
+        (node.observed.rpc_state != RpcState::Stopped && node.observed.rpc_state != RpcState::Absent)) {
+        return false;
+    }
+    node.disband_confirmed = true;
+    node.state = NodeState::Left;
     return true;
 }
 

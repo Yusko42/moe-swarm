@@ -7,7 +7,7 @@ swarm_add_test(
 swarm_add_test(
     NAME autopilot-state-machine-test
     SOURCES autopilot-state-machine-test.cpp
-    LIBS swarm::autopilot swarm::registry swarm::loop
+    LIBS swarm::autopilot swarm::registry swarm::loop swarm::http
 )
 
 swarm_add_test(

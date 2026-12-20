@@ -11,6 +11,7 @@
 #include <system_error>
 #include <utility>
 
+#include "dispatcher/uuid.hpp"
 #include "http/chat_protocol.hpp"
 #include "net/endpoint.hpp"
 #include "registry/states.hpp"
@@ -183,6 +184,13 @@ using nlohmann::json;
 [[nodiscard]] bool parse_join_body(const json& body, JoinRequest& out) {
     if (!get_string(body, "node_hw_id", out.node_hw_id) || !is_hex64(out.node_hw_id)) {
         return false;
+    }
+    if (body.contains("agent_instance_id")) {
+        std::string instance;
+        if (!get_string(body, "agent_instance_id", instance)) return false;
+        const auto id = dispatcher::parse_uuid(instance);
+        if (!id) return false;
+        out.agent_instance_id = dispatcher::format_uuid(*id);
     }
     if (!get_string(body, "hostname", out.hostname)) {
         return false;

@@ -60,13 +60,33 @@ std::string RegistryAgentBackend::external_node_id(const std::string& internal_n
 }
 
 JoinReply RegistryAgentBackend::join(const JoinRequest& request) {
+    auto& membership = memberships_[request.node_hw_id];
+    const auto& instance = request.agent_instance_id;
+    if (membership.retired.contains(instance)) throw ExpiredAgentInstance{};
+    if (!membership.node_id.empty()) {
+        const auto previous = registry_.find(membership.node_id);
+        const bool legacy_restart = instance.empty() && previous && previous->state == NodeState::Lost;
+        const bool departed = previous && previous->state == NodeState::Left;
+        if (departed && !instance.empty() && instance == membership.instance) throw ExpiredAgentInstance{};
+        if (instance != membership.instance || legacy_restart || departed) {
+            // Revoke the old wire identity before creating a fresh registry entry.
+            if (!membership.instance.empty()) membership.retired.insert(membership.instance);
+            registry_.mark_left(membership.node_id);
+            pending_leave_.erase(membership.node_id);
+            disband_seq_.erase(membership.node_id);
+            external_to_internal_.erase(internal_to_external_.at(membership.node_id));
+            internal_to_external_.erase(membership.node_id);
+        }
+    }
     const auto record = registry_.join(
         request.node_hw_id, request.hostname, NodeRole::Neighbor,
         MemoryBudget{.limit_bytes = request.ram_bytes, .available_bytes = request.mem_available_bytes},
         NodeCaps{.cores = static_cast<unsigned int>(request.cores), .memory_bandwidth_bps = request.mem_bw_Bps},
         request.listen_iface);
 
-    pending_leave_.erase(record.node_id);
+    membership.node_id = record.node_id;
+    membership.instance = instance;
+    if (instance.empty()) pending_leave_.erase(record.node_id);
     if (on_join_ && !internal_to_external_.contains(record.node_id)) {
         on_join_(record);
     }
@@ -202,8 +222,8 @@ std::optional<HeartbeatReply> RegistryAgentBackend::heartbeat(const HeartbeatReq
         const auto [first, inserted] = disband_seq_.try_emplace(internal_node_id, updated->observed.seq);
         if (!inserted && result == ObserveResult::Ok && request.seq > first->second &&
             request.deployment_id == updated->desired.deployment_id &&
-            (request.rpc_state == RpcState::Stopped || request.rpc_state == RpcState::Absent)) {
-            registry_.mark_left(internal_node_id);
+            (request.rpc_state == RpcState::Stopped || request.rpc_state == RpcState::Absent) &&
+            registry_.confirm_disband(internal_node_id, updated->desired.deployment_id, request.seq)) {
             reply.node_state = "left";
         }
     } else {

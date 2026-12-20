@@ -543,6 +543,11 @@ class AutopilotMultiNodeTest : public ::testing::Test {
                             ObservedState observed;
                             observed.seq = ++heartbeat_seq[node_id];
                             observed.deployment_id = desired.deployment_id;
+                            if (desired.action == types::Action::Measure) {
+                                observed.measurements.cpu_score = 1.0;
+                                observed.measurements.available_bytes = record->memory_limit_bytes;
+                                observed.measurements.mem_bw_Bps = record->caps.memory_bandwidth_bps;
+                            }
                             if (desired.action == types::Action::RpcRunning && desired.deployment_id != kNoDeployment) {
                                 observed.rpc_state = types::RpcState::Running;
                                 observed.memory_deployment_id = desired.deployment_id;
@@ -560,6 +565,9 @@ class AutopilotMultiNodeTest : public ::testing::Test {
                                 observed.rpc_state = types::RpcState::Stopped;
                             }
                             static_cast<void>(registry.observe(node_id, observed));
+                            if (desired.action == types::Action::Disband) {
+                                registry.confirm_disband(node_id, desired.deployment_id, observed.seq);
+                            }
                         }
                     }
                     boost::asio::steady_timer timer{loop.ioc()};

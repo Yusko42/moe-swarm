@@ -76,6 +76,79 @@ TEST(RegistryAgentBackend, JoinUsesExistingNodeRegistry) {
     EXPECT_EQ(registry.snapshot().size(), 1U);
 }
 
+TEST(RegistryAgentBackend, RestartAfterLossRefreshesResourcesAndRejectsRetiredSession) {
+    NodeRegistry registry;
+    int joined = 0;
+    RegistryAgentBackend backend{registry, [&](const NodeRecord&) { ++joined; }};
+    auto request = make_join_request();
+    request.agent_instance_id = "00000000-0000-4000-8000-0000000000aa";
+    request.ram_bytes = types::kGib;
+    const auto old = backend.join(request);
+    ASSERT_TRUE(backend.heartbeat(make_heartbeat(old, 50)));
+    const auto previous = registry.snapshot().front().node_id;
+    ASSERT_TRUE(registry.mark_verified(previous, 7, {1, 3}));
+    ASSERT_TRUE(registry.mark_lost(previous));
+
+    auto restart = request;
+    restart.agent_instance_id = "00000000-0000-4000-8000-0000000000bb";
+    restart.ram_bytes = 2 * types::kGib;
+    restart.mem_available_bytes = types::kGib;
+    restart.cores = 2;
+    restart.listen_iface = "192.168.1.52";
+    const auto current = backend.join(restart);
+    EXPECT_NE(current.node_id, old.node_id);
+    ASSERT_TRUE(backend.heartbeat(make_heartbeat(current, 1)));
+    EXPECT_EQ(backend.join(restart).node_id, current.node_id);
+    EXPECT_FALSE(backend.heartbeat(make_heartbeat(old, 100)));
+    EXPECT_FALSE(backend.leave({old.swarm_id, old.node_id}));
+    EXPECT_THROW(static_cast<void>(backend.join(request)), ExpiredAgentInstance);
+    const auto nodes = registry.snapshot();
+    ASSERT_EQ(nodes.size(), 1U);
+    const auto& node = nodes.front();
+    EXPECT_EQ(node.state, NodeState::Idle);
+    EXPECT_EQ(node.memory_limit_bytes, 2 * types::kGib);
+    EXPECT_EQ(node.memory_available_bytes, types::kGib);
+    EXPECT_EQ(node.caps.cores, 2U);
+    EXPECT_EQ(node.rpc_host, restart.listen_iface);
+    EXPECT_EQ(node.observed.seq, 1U);
+    EXPECT_FALSE(node.verified_layers);
+    EXPECT_EQ(joined, 2);
+}
+
+TEST(RegistryAgentBackend, RestartBeforeLossRotatesIdentityButRetryKeepsLeave) {
+    NodeRegistry registry;
+    RegistryAgentBackend backend{registry};
+    auto request = make_join_request();
+    request.agent_instance_id = "00000000-0000-4000-8000-0000000000aa";
+    const auto old = backend.join(request);
+    ASSERT_TRUE(backend.leave({old.swarm_id, old.node_id}));
+    EXPECT_EQ(backend.join(request).node_id, old.node_id);
+    const auto pulse = backend.heartbeat(make_heartbeat(old, 12));
+    ASSERT_TRUE(pulse);
+    EXPECT_EQ(pulse->desired.action, types::Action::LeaveAllowed);
+    request.agent_instance_id = "00000000-0000-4000-8000-0000000000bb";
+    const auto current = backend.join(request);
+    EXPECT_NE(current.node_id, old.node_id);
+    const auto next = backend.heartbeat(make_heartbeat(current, 1));
+    ASSERT_TRUE(next);
+    EXPECT_EQ(next->desired.action, types::Action::Measure);
+}
+
+TEST(RegistryAgentBackend, LegacyAgentGetsFreshIdentityAfterLoss) {
+    NodeRegistry registry;
+    RegistryAgentBackend backend{registry};
+    auto request = make_join_request();
+    const auto old = backend.join(request);
+    ASSERT_TRUE(backend.heartbeat(make_heartbeat(old, 12)));
+    ASSERT_TRUE(registry.mark_lost(registry.snapshot().front().node_id));
+    request.ram_bytes = 2 * types::kGib;
+    const auto current = backend.join(request);
+    EXPECT_NE(current.node_id, old.node_id);
+    ASSERT_TRUE(backend.heartbeat(make_heartbeat(current, 1)));
+    EXPECT_FALSE(backend.heartbeat(make_heartbeat(old, 13)));
+    EXPECT_EQ(registry.snapshot().front().memory_limit_bytes, 2 * types::kGib);
+}
+
 TEST(RegistryAgentBackend, MeasuringSurvivesHeartbeatsUntilCompleteOrFailed) {
     NodeRegistry registry;
     RegistryAgentBackend backend{registry};
@@ -405,6 +478,7 @@ TEST(RegistryAgentBackend, DisbandRequiresFreshStoppedRpcForTheRequestedDeployme
     pulse.deployment_id = 7;
     ASSERT_TRUE(backend.heartbeat(pulse));
     EXPECT_EQ(registry.find(id)->state, NodeState::Left);
+    EXPECT_TRUE(registry.find(id)->disband_confirmed);
 }
 
 TEST(RegistryAgentBackend, LeaveAllowsExitOnNextHeartbeat) {

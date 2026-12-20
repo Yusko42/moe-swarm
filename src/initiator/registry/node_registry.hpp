@@ -69,6 +69,8 @@ struct NodeRecord {
     // (nullopt = this deployment has not been verified yet). A value from an
     // old deployment_id is not valid for a new one.
     std::optional<VerifiedLayers> verified_layers;
+    // Set only by the acknowledgement of the current Disband command.
+    bool disband_confirmed = false;
 };
 
 struct MemoryBudget {
@@ -115,6 +117,7 @@ class NodeRegistry {
 
     // Node explicitly leaving the swarm (FT-2.3.1 "Выход").
     bool mark_left(const std::string& node_id);
+    bool confirm_disband(const std::string& node_id, types::DeploymentId deployment_id, std::uint64_t seq);
 
     // Not terminal: a subsequent observe() with running RPC and layers recovers it.
     bool mark_lost(const std::string& node_id);

@@ -45,6 +45,8 @@ void handle_agent_join(const HttpAgentJoinRequest& request, const HttpDependenci
             return;
         }
         reply_to(request.reply, make_json_response(200, to_json(dependencies.agent->join(*parsed))));
+    } catch (const ExpiredAgentInstance&) {
+        reply_to(request.reply, make_error_response(409, "protocol_error"));
     } catch (...) {
         reply_to(request.reply, make_error_response(500, "protocol_error"));
     }

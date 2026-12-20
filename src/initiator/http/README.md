@@ -110,7 +110,7 @@ EventLoop::Dispatcher make_event_dispatcher(HttpDependencies dependencies);
 
 | Method + Path | Событие | Успех | Ошибки |
 |---|---|---|---|
-| `POST /agent/v1/join` | `HttpAgentJoinRequest` | `200 {swarm_id, node_id, token, heartbeat_ms, loss_timeout_ms, desired}` | `400 protocol_error`, `409 node_incompatible`, `413`, `415`, `429` |
+| `POST /agent/v1/join` | `HttpAgentJoinRequest` | `200 {swarm_id, node_id, token, heartbeat_ms, loss_timeout_ms, desired}` | `400 protocol_error`, `409 node_incompatible`, `409 protocol_error` для завершённой сессии, `413`, `415`, `429` |
 | `POST /agent/v1/heartbeat` | `HttpAgentHeartbeatRequest` | `200 {server_ts_mono_ns, node_state, desired, next_heartbeat_ms, loss_timeout_ms}` | `400`, `404` (неизвестный узел), `409`, `413`, `415`, `429` |
 | `POST /agent/v1/leave` | `HttpAgentLeaveRequest` | `202 {"requested":true}` | `400`, `404`, `409`, `413`, `415` |
 | `GET /agent/v1/*` | — | `405`, `Allow: POST` | — |
@@ -136,8 +136,17 @@ Rate limiting (`net::RateLimiter`, ключ — `request.remote.host`):
 
 ### Использование `NodeRegistry`
 
-`RegistryAgentBackend` не изменяет `NodeRegistry` и использует его публичные
-методы:
+`RegistryAgentBackend` различает хост по `node_hw_id` и запуск агента по
+необязательному полю `agent_instance_id` (UUIDv4) в теле `join`. Повтор запроса
+действующей сессии сохраняет идентификатор узла, номер пульса и ожидающий
+выход. Для нового процесса на том же хосте инициатор выдаёт новый `node_id`,
+заново записывает ресурсы и отсчитывает пульсы с начала. Запросы `heartbeat`
+и `leave` с прежним `node_id` получают HTTP 404. Запоздавший `join` завершённой
+сессии получает HTTP 409.
+
+Для старых агентов без `agent_instance_id` повторный `join` после `Lost` или
+`Left` открывает новую сессию. До этого он сохраняет прежний `node_id`
+и отменяет ожидающий выход.
 
 - `join` → `NodeRegistry::join(agent_instance_id=node_hw_id, name=hostname,
   NodeRole::Neighbor, MemoryBudget{ram_bytes, mem_available_bytes},
@@ -148,9 +157,11 @@ Rate limiting (`net::RateLimiter`, ключ — `request.remote.host`):
   с текущим состоянием, `UnknownNode` → `404 protocol_error`;
   `node_state` из `NodeRegistry::find`;
 - После `leave` следующий пульс возвращает `desired.action = "leave_allowed"`.
-  Выход завершается по истечении срока последнего пульса. Повторный
-  успешный `join` сбрасывает ожидающий выход.
+  Выход завершается по истечении срока последнего пульса.
 - При роспуске `disband` имеет приоритет над `leave_allowed`.
+  Подтверждением служит следующий свежий пульс с тем же `deployment_id` и
+  состоянием RPC `stopped` или `absent`. Реестр одновременно фиксирует
+  `disband_confirmed` и переводит соседа в `Left`.
 
 Чего нет в `NodeRegistry` и что адаптер хранит локально: `token` (фиктивный),
 `engine`, `listen.rpc_port`, `caps.flags`, полный

@@ -76,6 +76,31 @@ TEST_F(StaticFilesTest, RejectsTraversalDotFilesAndMissingRoot) {
     EXPECT_FALSE(missing.resolve("/").has_value());
 }
 
+TEST_F(StaticFilesTest, PrefersViteBuildAndSkipsSourceIndex) {
+    const auto ui = root_ / "ui";
+    const auto dist = root_ / "web" / "dist";
+    std::filesystem::create_directories(ui / "src");
+    std::filesystem::create_directories(ui / "dist");
+    std::filesystem::create_directories(dist);
+    std::ofstream{ui / "index.html"} << R"(<script type="module" src="/src/main.ts"></script>)";
+    std::ofstream{ui / "src" / "main.ts"} << "import 'vue'";
+    EXPECT_FALSE(find_ui_root(root_).has_value());
+
+    std::ofstream{ui / "dist" / "index.html"} << "legacy";
+    EXPECT_EQ(find_ui_root(root_), ui / "dist");
+    std::ofstream{dist / "index.html"} << "vite";
+    EXPECT_EQ(find_ui_root(root_), dist);
+}
+
+TEST_F(StaticFilesTest, AcceptsPackagedUiAndPrefersNestedBuild) {
+    const auto ui = root_ / "ui";
+    std::filesystem::create_directories(ui / "dist");
+    std::ofstream{ui / "index.html"} << "packaged";
+    EXPECT_EQ(find_ui_root(root_), ui);
+    std::ofstream{ui / "dist" / "index.html"} << "nested";
+    EXPECT_EQ(find_ui_root(root_), ui / "dist");
+}
+
 TEST_F(StaticFilesTest, DefaultUiOptionsHonorsEnvironmentOverride) {
     const auto previous = get_env_var("SWARM_UI_DIR");
     set_env_var("SWARM_UI_DIR", root_.string());

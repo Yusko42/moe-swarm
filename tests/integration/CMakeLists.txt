@@ -23,3 +23,5 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_subdirectory(initiator/engine)
     add_subdirectory(initiator/autopilot)
 endif()
+
+add_subdirectory(ui)

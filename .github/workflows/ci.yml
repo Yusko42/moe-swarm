@@ -29,6 +29,7 @@ env:
 jobs:
   build:
     name: Build (${{ matrix.compiler }})
+    needs: ui
     runs-on: ubuntu-26.04
     container: ubuntu:26.04
     timeout-minutes: 30
@@ -90,8 +91,14 @@ jobs:
           conan install . -of=build/conan -s build_type=Release \
             -s compiler.cppstd=20 --build=missing
 
+      - name: Download web UI
+        uses: actions/download-artifact@v4
+        with:
+          name: swarm-ui
+          path: web/dist
+
       - name: Configure
-        run: cmake --preset ci
+        run: cmake --preset ci -DSWARM_REQUIRE_UI=ON
 
       - name: Build
         run: |
@@ -108,11 +115,19 @@ jobs:
         if: always()
         run: ccache --show-stats
 
+      - name: Pack swarm
+        run: |
+          cmake --install build --prefix "$PWD/package"
+          test -f package/bin/ui/index.html
+          test -d package/bin/ui/assets
+          test -x package/bin/swarm-agent-rpc-launcher
+          tar -czf swarm.tar.gz -C package bin
+
       - name: Upload swarm
         uses: actions/upload-artifact@v4
         with:
           name: swarm-${{ matrix.compiler }}
-          path: build/bin/swarm
+          path: swarm.tar.gz
           if-no-files-found: error
           retention-days: 14
 
@@ -142,6 +157,15 @@ jobs:
         run: |
           npm ci
           npm run build
+
+      - name: Upload web UI
+        if: hashFiles('ui/package.json') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: swarm-ui
+          path: web/dist/
+          if-no-files-found: error
+          retention-days: 1
 
   lint:
     name: Lint

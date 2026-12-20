@@ -1,5 +1,7 @@
 find_package(CLI11 REQUIRED)
 
+set(SWARM_UI_DIST_DIR "${CMAKE_SOURCE_DIR}/web/dist")
+
 add_subdirectory(types)
 add_subdirectory(log)
 add_subdirectory(auth)
@@ -19,14 +21,18 @@ target_link_libraries(swarm PRIVATE CLI11::CLI11 initiator)
 target_link_libraries(swarm PRIVATE CLI11::CLI11 neighbor)
 target_link_libraries(swarm PRIVATE model_profile)
 
-if(EXISTS "${CMAKE_SOURCE_DIR}/ui/package.json" AND EXISTS "${CMAKE_SOURCE_DIR}/ui/dist")
-    add_custom_command(TARGET swarm POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_directory
-                "${CMAKE_SOURCE_DIR}/ui/dist"
-                "$<TARGET_FILE_DIR:swarm>/ui"
-        COMMENT "Copying UI static files next to swarm"
-    )
-endif()
+# Vite may run after configuration or between two builds of the same executable.
+add_custom_target(swarm-ui
+    COMMAND "${CMAKE_COMMAND}"
+            "-DUI_DIST=${SWARM_UI_DIST_DIR}"
+            "-DUI_DEST=$<TARGET_FILE_DIR:swarm>/ui"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/copy_ui.cmake"
+    VERBATIM
+)
+add_dependencies(swarm swarm-ui)
+
+install(TARGETS swarm RUNTIME DESTINATION bin)
+install(DIRECTORY "${SWARM_UI_DIST_DIR}/" DESTINATION bin/ui OPTIONAL)
 
 if(TARGET swarm::process)
     target_link_libraries(swarm PRIVATE swarm::process)

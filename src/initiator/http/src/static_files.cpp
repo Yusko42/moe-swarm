@@ -50,9 +50,9 @@ namespace {
     return segment.find('\\') == std::string_view::npos && segment.find('\0') == std::string_view::npos;
 }
 
-[[nodiscard]] bool existing_directory(const std::filesystem::path& path) {
+[[nodiscard]] bool has_ui_index(const std::filesystem::path& path) {
     std::error_code ec;
-    return std::filesystem::is_directory(path, ec) && !ec;
+    return std::filesystem::is_regular_file(path / "index.html", ec);
 }
 
 [[nodiscard]] std::filesystem::path executable_path() {
@@ -73,48 +73,50 @@ namespace {
 #endif
 }
 
-[[nodiscard]] std::optional<std::filesystem::path> find_existing_ui(const std::filesystem::path& base) {
-    for (const auto& candidate : {base / "ui", base / "ui" / "dist"}) {
-        if (existing_directory(candidate)) {
+}  // namespace
+
+std::optional<std::filesystem::path> find_ui_root(const std::filesystem::path& base) {
+    const auto ui = base / "ui";
+    for (const auto& candidate : {base / "web" / "dist", ui / "dist"}) {
+        if (has_ui_index(candidate)) {
             return candidate;
         }
     }
-    return std::nullopt;
+    if (!has_ui_index(ui)) {
+        return std::nullopt;
+    }
+    // The source index imports /src/main.ts and requires Vite.
+    for (const auto& source : {ui / "package.json", ui / "src" / "main.ts"}) {
+        std::error_code ec;
+        if (std::filesystem::exists(source, ec) || ec) {
+            return std::nullopt;
+        }
+    }
+    return ui;
 }
-
-}  // namespace
 
 StaticOptions default_ui_options() {
     if (const char* override_path = std::getenv("SWARM_UI_DIR"); override_path != nullptr && override_path[0] != '\0') {
         return StaticOptions{.root = std::filesystem::path{override_path}, .enabled = true};
     }
     std::error_code ec;
-    const auto exe = executable_path();
-    if (!exe.empty()) {
-        const auto exe_dir = exe.parent_path();
-        if (const auto found = find_existing_ui(exe_dir); found.has_value()) {
-            return StaticOptions{.root = *found, .enabled = true};
-        }
-        if (const auto parent = exe_dir.parent_path(); !parent.empty()) {
-            if (const auto found = find_existing_ui(parent); found.has_value()) {
-                return StaticOptions{.root = *found, .enabled = true};
-            }
-        }
-    }
+    const auto exe_dir = executable_path().parent_path();
     const auto cwd = std::filesystem::current_path(ec);
-    if (!ec) {
-        const auto dist = cwd / "ui" / "dist";
-        if (existing_directory(dist)) {
-            return StaticOptions{.root = dist, .enabled = true};
+    for (const auto& base : {exe_dir, exe_dir.parent_path(), cwd}) {
+        if (base.empty()) {
+            continue;
+        }
+        if (const auto found = find_ui_root(base); found.has_value()) {
+            return StaticOptions{.root = *found, .enabled = true};
         }
     }
 #ifdef SWARM_UI_DIST_DIR
     const auto compile_time = std::filesystem::path{SWARM_UI_DIST_DIR};
-    if (existing_directory(compile_time)) {
+    if (has_ui_index(compile_time)) {
         return StaticOptions{.root = compile_time, .enabled = true};
     }
 #endif
-    return StaticOptions{.root = exe.empty() ? (cwd / "ui" / "dist") : (exe.parent_path() / "ui"), .enabled = true};
+    return StaticOptions{.root = (exe_dir.empty() ? cwd : exe_dir) / "web" / "dist", .enabled = true};
 }
 
 StaticFiles::StaticFiles(StaticOptions options) : options_(std::move(options)) {
@@ -132,13 +134,7 @@ StaticFiles::StaticFiles(StaticOptions options) : options_(std::move(options)) {
 
 bool StaticFiles::available() const { return available_; }
 
-bool StaticFiles::has_index() const {
-    if (!available_) {
-        return false;
-    }
-    std::error_code ec;
-    return std::filesystem::is_regular_file(normalized_root_ / "index.html", ec) && !ec;
-}
+bool StaticFiles::has_index() const { return available_ && has_ui_index(normalized_root_); }
 
 std::optional<std::filesystem::path> StaticFiles::resolve(std::string_view url_path) const {
     if (!available_ || url_path.empty() || url_path.front() != '/') {

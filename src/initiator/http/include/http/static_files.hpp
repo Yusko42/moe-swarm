@@ -15,8 +15,11 @@ struct StaticOptions {
     bool enabled = true;
 };
 
-// Resolves the UI root: SWARM_UI_DIR override, then ui/dist or ui relative to
-// the current working directory, then the compile-time SWARM_UI_DIST_DIR.
+// Finds a built web client under a project or installation directory.
+[[nodiscard]] std::optional<std::filesystem::path> find_ui_root(const std::filesystem::path& base);
+
+// Checks SWARM_UI_DIR, then the executable directory, its parent, the working
+// directory and finally the build-time Vite output path.
 [[nodiscard]] StaticOptions default_ui_options();
 
 // Resolves URL paths under a fixed UI root and maps extensions to MIME types.

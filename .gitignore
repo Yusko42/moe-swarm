@@ -43,6 +43,7 @@
 build/
 Build/
 build-*/
+/web/dist/
 
 # CMake generated files
 CMakeFiles/

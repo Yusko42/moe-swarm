@@ -166,11 +166,11 @@ Rate limiting (`net::RateLimiter`, ключ — `request.remote.host`):
 
 ### Статика UI
 
-- Корень статики: `StaticOptions{root, enabled}`; `default_ui_options()`
-  выбирает `SWARM_UI_DIR`, затем `<каталог exe>/ui`, `<каталог exe>/ui/dist`,
-  `<родитель exe>/ui*`, затем `ui/dist` относительно cwd, затем
-  compile-time `SWARM_UI_DIST_DIR` (определяется CMake при наличии
-  `ui/package.json`; `ui/dist` копируется post-build в `<target_dir>/ui`).
+- Переменная `SWARM_UI_DIR` задаёт корень статики явно. По умолчанию
+  `default_ui_options()` проверяет каталог исполняемого файла, его родителя
+  и текущий рабочий каталог. В каждом из них ищет `index.html` по порядку
+  в `web/dist`, `ui/dist` и `ui`, пропуская исходный проект Vite.
+  Последним проверяется путь сборки `SWARM_UI_DIST_DIR`.
   При отсутствии корня/`index.html` один раз выводится предупреждение в
   `std::clog`.
 - Маршруты: `GET /`, `GET /index.html`, `GET /assets/{...}` (до 31 сегмента

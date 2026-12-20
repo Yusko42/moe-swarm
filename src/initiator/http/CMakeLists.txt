@@ -32,5 +32,5 @@ target_link_libraries(swarm_http
 )
 
 if(EXISTS "${CMAKE_SOURCE_DIR}/ui/package.json")
-    target_compile_definitions(swarm_http PRIVATE SWARM_UI_DIST_DIR="${CMAKE_SOURCE_DIR}/ui/dist")
+    target_compile_definitions(swarm_http PRIVATE SWARM_UI_DIST_DIR="${SWARM_UI_DIST_DIR}")
 endif()

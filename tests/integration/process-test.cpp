@@ -11,12 +11,15 @@
 #include <cerrno>
 #include <chrono>
 #include <csignal>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <future>
 #include <iterator>
 #include <string>
 #include <system_error>
+
+#include "process/runtime_paths.hpp"
 
 namespace swarm::process {
 namespace {
@@ -47,6 +50,26 @@ void expect_reaped(pid_t pid) {
 bool resume_when_ready(pid_t pid) {
     int status = 0;
     return waitpid(pid, &status, WUNTRACED) == pid && WIFSTOPPED(status) && kill(pid, SIGCONT) == 0;
+}
+
+TEST(RuntimePathsTest, ResolvesInstalledToolsBeforeBuildTreeFromAnUnrelatedDirectory) {
+    namespace fs = std::filesystem;
+    auto pattern = (fs::temp_directory_path() / "swarm-paths-XXXXXX").string();
+    ASSERT_NE(::mkdtemp(pattern.data()), nullptr);
+    const fs::path root{pattern};
+    const auto bin = root / "bin";
+    const auto external = root / "llama_cpp_build/bin";
+    fs::create_directories(bin);
+    fs::create_directories(external);
+    for (const auto* name : {"llama-server", "ggml-rpc-server"}) {
+        // With neither tool present, errors must identify the expected installation path.
+        EXPECT_EQ(llama_tool(bin, name), bin / name);
+        fs::create_symlink("/bin/true", external / name);
+        EXPECT_EQ(llama_tool(bin, name), external / name);
+        fs::create_symlink("/bin/true", bin / name);
+        EXPECT_EQ(llama_tool(bin, name), bin / name);
+    }
+    fs::remove_all(root);
 }
 
 TEST(ChildProcessTest, PreservesArgumentsAndExitCode) {

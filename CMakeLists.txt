@@ -10,6 +10,9 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+# All objects linked into swarm must see the same Boost.Asio overloads.
+add_compile_definitions(BOOST_ASIO_NO_DEPRECATED)
+
 option(SWARM_WERROR "Treat compiler warnings as errors" OFF)
 option(SWARM_BUILD_TESTS "Build tests" ON)
 option(SWARM_BUILD_LLAMA "Build llama.cpp tools" ON)
@@ -30,11 +33,6 @@ if(SWARM_WERROR)
     endif()
 endif()
 
-# set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
-# foreach(cfg IN ITEMS DEBUG RELEASE)
-#     set(CMAKE_RUNTIME_OUTPUT_DIRECTORY_${cfg} "${CMAKE_BINARY_DIR}/bin")
-# endforeach()
-
 if(SWARM_BUILD_LLAMA)
     include(ExternalProject)
 
@@ -46,18 +44,38 @@ if(SWARM_BUILD_LLAMA)
         BINARY_DIR          "${LLAMA_CPP_BINARY_DIR}"
         CMAKE_ARGS
             -DCMAKE_BUILD_TYPE=Release
+            -DCMAKE_BUILD_RPATH_USE_ORIGIN=ON
             -DGGML_RPC=ON
+            -DGGML_BACKEND_DL=ON
+            -DGGML_CPU_ALL_VARIANTS=ON
+            -DGGML_NATIVE=OFF
+            -DLLAMA_BUILD_TESTS=OFF
+            -DLLAMA_BUILD_EXAMPLES=OFF
             -DCMAKE_CXX_COMPILER_LAUNCHER:STRING=${CMAKE_CXX_COMPILER_LAUNCHER}
             -DCMAKE_C_COMPILER_LAUNCHER:STRING=${CMAKE_C_COMPILER_LAUNCHER}
         UPDATE_COMMAND      ""
+        BUILD_COMMAND       ${CMAKE_COMMAND} --build <BINARY_DIR> --target llama-server ggml-rpc-server llama-cli
         INSTALL_COMMAND     ""
         BUILD_BYPRODUCTS
             "${LLAMA_CPP_BINARY_DIR}/bin/llama-cli"
-            "${LLAMA_CPP_BINARY_DIR}/bin/rpc-server"
+            "${LLAMA_CPP_BINARY_DIR}/bin/llama-server"
+            "${LLAMA_CPP_BINARY_DIR}/bin/ggml-rpc-server"
     )
+
+    # Keep the dlopen modules next to the servers, including versioned symlinks.
+    install(PROGRAMS
+        "${LLAMA_CPP_BINARY_DIR}/bin/llama-server"
+        "${LLAMA_CPP_BINARY_DIR}/bin/ggml-rpc-server"
+        DESTINATION bin)
+    install(DIRECTORY "${LLAMA_CPP_BINARY_DIR}/bin/" DESTINATION bin
+        USE_SOURCE_PERMISSIONS FILES_MATCHING
+        PATTERN "libggml*.so*" PATTERN "libllama*.so*" PATTERN "libmtmd.so*")
 endif()
 
 add_subdirectory(src ${CMAKE_CURRENT_BINARY_DIR}/bin)
+if(SWARM_BUILD_LLAMA)
+    add_dependencies(swarm llama_cpp_project)
+endif()
 
 if(SWARM_BUILD_TESTS)
     enable_testing()

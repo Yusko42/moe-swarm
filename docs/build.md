@@ -12,11 +12,11 @@
 ```bash
 sudo apt-get update
 sudo apt-get install -y build-essential cmake ninja-build git ca-certificates \
-  python3 python3-venv ccache clang-14 clang-format-14 clang-tidy-14
+  python3 python3-venv libssl-dev ccache clang-14 clang-format-14 clang-tidy-14
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install 'conan==2.34.0' 'cmake==3.31.6'
-conan profile detect --force
+conan profile path default >/dev/null 2>&1 || conan profile detect
 ```
 
 В новом терминале снова активируйте окружение: `source .venv/bin/activate`.
@@ -31,7 +31,10 @@ CMake 3.23 или новее. Для `Build` CI берёт CMake из Ubuntu 26.
 
 Пресет `ci` собирает Release, включает тесты, `ccache` и
 `SWARM_WERROR=ON`: предупреждения `-Wall -Wextra -Wpedantic` считаются ошибками.
-llama.cpp отключена, поэтому submodule и модели для этой сборки не нужны.
+В самом пресете llama.cpp отключена. При ручном запуске GitHub Actions
+задание GCC включает её и создаёт артефакт `swarm-gcc-runtime`.
+Обычные артефакты `swarm-gcc` и `swarm-clang` нужны для проверки сборки
+и не содержат серверов. Сборка веб-чата описана в [ui](../ui/README.md).
 
 ```bash
 conan install . -of=build/conan -s build_type=Release \
@@ -127,10 +130,12 @@ pc2 24 48 268435456 134217728 17179869184 output.weight output_norm.weight
 ## Debug и Release с llama.cpp
 
 В пресетах `debug` и `release` сборка llama.cpp включена по умолчанию.
-Сначала загрузите submodule:
+Для полного комплекта с чатом установите Node.js 24.x и выполните
 
 ```bash
 git submodule update --init --recursive
+(cd ui && npm ci && npm run build)
+export CMAKE_BUILD_PARALLEL_LEVEL=2
 ```
 
 Debug:
@@ -138,7 +143,7 @@ Debug:
 ```bash
 conan install . -of=build/conan -s build_type=Debug \
   -s compiler.cppstd=20 --build=missing
-cmake --preset debug -DSWARM_BUILD_LLAMA=ON \
+cmake --preset debug -DSWARM_BUILD_LLAMA=ON -DSWARM_REQUIRE_UI=ON \
   -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_C_COMPILER_LAUNCHER=ccache
 cmake --build --preset debug --parallel 2
 ctest --preset debug
@@ -149,10 +154,26 @@ Release:
 ```bash
 conan install . -of=build/conan -s build_type=Release \
   -s compiler.cppstd=20 --build=missing
-cmake --preset release -DSWARM_BUILD_LLAMA=ON \
+cmake --preset release -DSWARM_BUILD_LLAMA=ON -DSWARM_REQUIRE_UI=ON \
   -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_C_COMPILER_LAUNCHER=ccache
 cmake --build --preset release --parallel 2
 ctest --preset release
+cmake --install build --prefix "$HOME/moe-swarm"
+```
+
+Для запуска скопируйте весь каталог `bin` с сохранением символьных ссылок.
+Оба сервера, модули CPU и RPC, утилита запуска и чат должны оставаться рядом
+со `swarm`. Для установки выбирайте пустой каталог. Из дерева сборки Swarm
+сам найдёт серверы в `build/llama_cpp_build/bin`. Переменная `SWARM_RPC_DIR`
+явно задаёт альтернативный каталог RPC-сервера и его библиотек.
+
+Тест `swarm-runtime-package` проверяет распаковку, загрузку модулей и запуск
+утилит без модели. Для проверок cgroup в пользовательской сессии systemd
+можно выполнить полный набор с конечным лимитом памяти
+
+```bash
+systemd-run --user --scope --collect -p MemoryMax=2G -p MemorySwapMax=0 \
+  -p OOMPolicy=continue ctest --preset release
 ```
 
 Пресеты используют общий каталог `build/`. При смене компилятора создайте
@@ -165,6 +186,7 @@ ctest --preset release
 | `SWARM_WERROR` | `OFF` (в пресетах `ON`) | Предупреждения как ошибки |
 | `SWARM_BUILD_TESTS` | `ON` | Сборка тестов |
 | `SWARM_BUILD_LLAMA` | `ON` (в `ci` — `OFF`) | Сборка инструментов llama.cpp |
+| `SWARM_REQUIRE_UI` | `OFF` | Остановить сборку и установку, если нет готового чата |
 
 llama.cpp собирается через `ExternalProject` в `build/llama_cpp_build`.
 Сохраняйте `build/` для повторных локальных сборок. Переданные выше параметры

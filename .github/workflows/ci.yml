@@ -32,7 +32,7 @@ jobs:
     needs: ui
     runs-on: ubuntu-26.04
     container: ubuntu:26.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -46,6 +46,9 @@ jobs:
     env:
       CC: ${{ matrix.cc }}
       CXX: ${{ matrix.cxx }}
+      # Manual runs also produce a complete Linux CPU/RPC package.
+      BUILD_RUNTIME: ${{ github.event_name == 'workflow_dispatch' && matrix.compiler == 'gcc' && 'ON' || 'OFF' }}
+      CMAKE_BUILD_PARALLEL_LEVEL: 2
     steps:
       - name: Install system packages
         run: |
@@ -53,6 +56,9 @@ jobs:
           apt-get install -y --no-install-recommends \
             ca-certificates git build-essential clang cmake ninja-build \
             ccache python3-venv tar zstd
+          if [[ "$BUILD_RUNTIME" == ON ]]; then
+            apt-get install -y --no-install-recommends libssl-dev
+          fi
           cmake --version
           ctest --version
 
@@ -64,7 +70,7 @@ jobs:
 
       - uses: actions/checkout@v6
         with:
-          submodules: false
+          submodules: ${{ env.BUILD_RUNTIME == 'ON' }}
           persist-credentials: false
 
       - name: Trust workspace
@@ -98,7 +104,19 @@ jobs:
           path: web/dist
 
       - name: Configure
-        run: cmake --preset ci -DSWARM_REQUIRE_UI=ON
+        run: cmake --preset ci -DSWARM_REQUIRE_UI=ON -DSWARM_BUILD_LLAMA="$BUILD_RUNTIME"
+
+      - name: Check consistent Boost.Asio flags
+        run: |
+          python3 - <<'PY'
+          import json, shlex
+          from pathlib import Path
+          entries = json.loads(Path("build/compile_commands.json").read_text())
+          for entry in entries:
+              flags = shlex.split(entry["command"])
+              if "-DBOOST_ASIO_NO_DEPRECATED" not in flags or "-UBOOST_ASIO_NO_DEPRECATED" in flags:
+                  raise SystemExit(f"Inconsistent Asio flags in {entry['file']}")
+          PY
 
       - name: Build
         run: |
@@ -121,12 +139,27 @@ jobs:
           test -f package/bin/ui/index.html
           test -d package/bin/ui/assets
           test -x package/bin/swarm-agent-rpc-launcher
-          tar -czf swarm.tar.gz -C package bin
+          if [[ "$BUILD_RUNTIME" == ON ]]; then
+            test -x package/bin/llama-server
+            test -x package/bin/ggml-rpc-server
+            cp LICENSE README.md package/
+            cp -r docs package/
+            mkdir -p package/tests/integration
+            cp tests/integration/make_tiny.py package/tests/integration/
+            mkdir -p package/licenses
+            cp external/llama/LICENSE package/licenses/llama.cpp
+            cp -r external/llama/licenses package/licenses/llama-dependencies
+            for dir in "$CONAN_HOME"/p/{*,b/*}/p/licenses; do
+              [[ -d "$dir" ]] || continue
+              cp -r "$dir" "package/licenses/$(basename "$(dirname "$(dirname "$dir")")")"
+            done
+          fi
+          tar -czf swarm.tar.gz -C package .
 
       - name: Upload swarm
         uses: actions/upload-artifact@v4
         with:
-          name: swarm-${{ matrix.compiler }}
+          name: swarm-${{ matrix.compiler }}${{ env.BUILD_RUNTIME == 'ON' && '-runtime' || '' }}
           path: swarm.tar.gz
           if-no-files-found: error
           retention-days: 14
@@ -157,6 +190,7 @@ jobs:
         run: |
           npm ci
           npm run build
+          cp node_modules/vue/LICENSE ../web/dist/LICENSE.vue
 
       - name: Upload web UI
         if: hashFiles('ui/package.json') != ''

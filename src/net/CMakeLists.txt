@@ -19,7 +19,6 @@ add_library(swarm::net ALIAS swarm_net)
 
 target_include_directories(swarm_net PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(swarm_net PUBLIC swarm::types)
-target_compile_definitions(swarm_net PUBLIC BOOST_ASIO_NO_DEPRECATED)
 
 if(TARGET Boost::headers)
     target_link_libraries(swarm_net PUBLIC Boost::headers)

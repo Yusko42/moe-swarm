@@ -39,6 +39,7 @@
 
 #include "create_options.hpp"
 #include "process/memory_scope.hpp"
+#include "process/runtime_paths.hpp"
 #include "types/types.hpp"
 
 namespace swarm::initiator {
@@ -91,6 +92,10 @@ int run_initiator(const CreateOptions& options, std::uint64_t available) {
     TimerService timers{loop};
     autopilot::AutopilotConfig config;
     config.model_path = options.model_path;
+#ifdef __linux__
+    const auto bin = std::filesystem::read_symlink("/proc/self/exe").parent_path();
+    config.engine_executable = process::llama_tool(bin, "llama-server");
+#endif
     engine::Engine engine{loop, config.engine_executable};
     autopilot::EnginePlacementProbe placement_probe{engine, registry};
     dispatcher::ChatDispatcher chat{engine};

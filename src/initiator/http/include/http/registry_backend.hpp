@@ -5,6 +5,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -23,8 +24,10 @@ namespace swarm::initiator::http {
 // local protocol stubs for now.
 class RegistryAgentBackend final : public AgentBackend {
    public:
+    // The second argument identifies an active node replaced by this registration, or is empty.
+    using JoinCallback = std::function<void(const NodeRecord&, std::string_view)>;
     using NodeCallback = std::function<void(const NodeRecord&)>;
-    explicit RegistryAgentBackend(NodeRegistry& registry, NodeCallback on_join = {},
+    explicit RegistryAgentBackend(NodeRegistry& registry, JoinCallback on_join = {},
                                   NodeCallback on_leave_allowed = {});
     ~RegistryAgentBackend() override = default;
 
@@ -53,7 +56,7 @@ class RegistryAgentBackend final : public AgentBackend {
     enum class LeaveState { Requested, Allowed };
     std::unordered_map<std::string, LeaveState> pending_leave_;
     std::unordered_map<std::string, std::uint64_t> disband_seq_;
-    NodeCallback on_join_;
+    JoinCallback on_join_;
     NodeCallback on_leave_allowed_;
 };
 

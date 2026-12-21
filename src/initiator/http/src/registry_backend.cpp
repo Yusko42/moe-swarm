@@ -43,7 +43,7 @@ namespace {
 
 }  // namespace
 
-RegistryAgentBackend::RegistryAgentBackend(NodeRegistry& registry, NodeCallback on_join, NodeCallback on_leave_allowed)
+RegistryAgentBackend::RegistryAgentBackend(NodeRegistry& registry, JoinCallback on_join, NodeCallback on_leave_allowed)
     : registry_(registry), on_join_(std::move(on_join)), on_leave_allowed_(std::move(on_leave_allowed)) {}
 
 std::string RegistryAgentBackend::external_node_id(const std::string& internal_node_id) {
@@ -60,15 +60,21 @@ std::string RegistryAgentBackend::external_node_id(const std::string& internal_n
 }
 
 JoinReply RegistryAgentBackend::join(const JoinRequest& request) {
+    std::string replaced_id;
     auto& membership = memberships_[request.node_hw_id];
     const auto& instance = request.agent_instance_id;
     if (membership.retired.contains(instance)) throw ExpiredAgentInstance{};
     if (!membership.node_id.empty()) {
         const auto previous = registry_.find(membership.node_id);
-        const bool legacy_restart = instance.empty() && previous && previous->state == NodeState::Lost;
         const bool departed = previous && previous->state == NodeState::Left;
+        const bool lost = previous && previous->state == NodeState::Lost;
+        const bool active = previous && !departed && !lost;
+        // A delayed join from a legacy agent cannot identify itself as a new process.
+        // Allow a downgrade only after the UUID session has left or timed out.
+        if (active && instance.empty() && !membership.instance.empty()) throw ExpiredAgentInstance{};
         if (departed && !instance.empty() && instance == membership.instance) throw ExpiredAgentInstance{};
-        if (instance != membership.instance || legacy_restart || departed) {
+        if (instance != membership.instance || (instance.empty() && lost) || departed) {
+            if (active) replaced_id = previous->node_id;
             // Revoke the old wire identity before creating a fresh registry entry.
             if (!membership.instance.empty()) membership.retired.insert(membership.instance);
             registry_.mark_left(membership.node_id);
@@ -78,7 +84,7 @@ JoinReply RegistryAgentBackend::join(const JoinRequest& request) {
             internal_to_external_.erase(membership.node_id);
         }
     }
-    const auto record = registry_.join(
+    auto record = registry_.join(
         request.node_hw_id, request.hostname, NodeRole::Neighbor,
         MemoryBudget{.limit_bytes = request.ram_bytes, .available_bytes = request.mem_available_bytes},
         NodeCaps{.cores = static_cast<unsigned int>(request.cores), .memory_bandwidth_bps = request.mem_bw_Bps},
@@ -88,7 +94,9 @@ JoinReply RegistryAgentBackend::join(const JoinRequest& request) {
     membership.instance = instance;
     if (instance.empty()) pending_leave_.erase(record.node_id);
     if (on_join_ && !internal_to_external_.contains(record.node_id)) {
-        on_join_(record);
+        on_join_(record, replaced_id);
+        // A replacement may have synchronously started the next measurement.
+        if (const auto current = registry_.find(record.node_id)) record.desired = current->desired;
     }
 
     JoinReply reply;
@@ -214,11 +222,8 @@ std::optional<HeartbeatReply> RegistryAgentBackend::heartbeat(const HeartbeatReq
     if (updated->desired.action == types::Action::Disband) {
         reply.desired.action = types::Action::Disband;
         reply.desired.deployment_id = updated->desired.deployment_id;
-        if (result == ObserveResult::Stale) {
-            return reply;
-        }
-
-        // Only a later, fresh observation can confirm the RPC has stopped.
+        // Even a delayed heartbeat can deliver Disband. Fence the acknowledgment
+        // at the latest accepted sequence, not the delayed request's sequence.
         const auto [first, inserted] = disband_seq_.try_emplace(internal_node_id, updated->observed.seq);
         if (!inserted && result == ObserveResult::Ok && request.seq > first->second &&
             request.deployment_id == updated->desired.deployment_id &&

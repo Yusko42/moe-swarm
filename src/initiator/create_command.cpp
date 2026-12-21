@@ -35,6 +35,7 @@
 #include <iostream>
 #include <memory>
 #include <stdexcept>
+#include <string_view>
 #include <utility>
 
 #include "create_options.hpp"
@@ -133,10 +134,16 @@ int run_initiator(const CreateOptions& options, std::uint64_t available) {
 
     auto agent = std::make_shared<http::RegistryAgentBackend>(
         registry,
-        [&](const NodeRecord& node) {
+        [&](const NodeRecord& node, std::string_view replaced_id) {
             const auto memory_gb = static_cast<double>(node.memory_limit_bytes) / types::kGib;
             console::write_message(std::cout, console::messages::joined(node.name, memory_gb));
-            pilot.on_node_joined(node.node_id);
+            // The replacement is already in the registry. A single loss event invalidates
+            // the old assignment and includes the new session when rebuilding the plan.
+            if (replaced_id.empty()) {
+                pilot.on_node_joined(node.node_id);
+            } else {
+                pilot.on_node_lost(replaced_id);
+            }
         },
         [&](const NodeRecord& node) {
             timers.schedule(std::chrono::milliseconds{http::kDefaultLossTimeoutMs}, LeaveTimeout{node.node_id});

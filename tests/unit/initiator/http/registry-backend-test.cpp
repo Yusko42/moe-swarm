@@ -5,6 +5,7 @@
 #include <limits>
 #include <optional>
 #include <string>
+#include <string_view>
 
 #include "http/registry_backend.hpp"
 #include "registry/node_registry.hpp"
@@ -79,7 +80,7 @@ TEST(RegistryAgentBackend, JoinUsesExistingNodeRegistry) {
 TEST(RegistryAgentBackend, RestartAfterLossRefreshesResourcesAndRejectsRetiredSession) {
     NodeRegistry registry;
     int joined = 0;
-    RegistryAgentBackend backend{registry, [&](const NodeRecord&) { ++joined; }};
+    RegistryAgentBackend backend{registry, [&](const NodeRecord&, std::string_view) { ++joined; }};
     auto request = make_join_request();
     request.agent_instance_id = "00000000-0000-4000-8000-0000000000aa";
     request.ram_bytes = types::kGib;
@@ -113,6 +114,28 @@ TEST(RegistryAgentBackend, RestartAfterLossRefreshesResourcesAndRejectsRetiredSe
     EXPECT_EQ(node.observed.seq, 1U);
     EXPECT_FALSE(node.verified_layers);
     EXPECT_EQ(joined, 2);
+}
+
+TEST(RegistryAgentBackend, LateLegacyJoinCannotReplaceLiveUuidSession) {
+    NodeRegistry registry;
+    RegistryAgentBackend backend{registry};
+    const auto legacy = make_join_request();
+    const auto first = backend.join(legacy);
+    auto current = legacy;
+    current.agent_instance_id = "00000000-0000-4000-8000-0000000000bb";
+    const auto active = backend.join(current);
+    ASSERT_NE(active.node_id, first.node_id);
+    ASSERT_TRUE(backend.heartbeat(make_heartbeat(active, 1)));
+
+    EXPECT_THROW(static_cast<void>(backend.join(legacy)), ExpiredAgentInstance);
+    EXPECT_TRUE(backend.heartbeat(make_heartbeat(active, 2)));
+    EXPECT_EQ(backend.join(current).node_id, active.node_id);
+    EXPECT_FALSE(backend.heartbeat(make_heartbeat(first, 3)));
+
+    ASSERT_TRUE(registry.mark_lost(registry.snapshot().front().node_id));
+    const auto downgraded = backend.join(legacy);
+    EXPECT_NE(downgraded.node_id, active.node_id);
+    EXPECT_TRUE(backend.heartbeat(make_heartbeat(downgraded, 1)));
 }
 
 TEST(RegistryAgentBackend, RestartBeforeLossRotatesIdentityButRetryKeepsLeave) {
@@ -417,7 +440,7 @@ TEST(RegistryAgentBackend, NotifiesOncePerMembershipAndFiltersDepartedNodesById)
     NodeRegistry registry{[&now] { return now; }};
     int joined = 0;
     std::string leaving_node;
-    RegistryAgentBackend backend{registry, [&](const NodeRecord&) { ++joined; },
+    RegistryAgentBackend backend{registry, [&](const NodeRecord&, std::string_view) { ++joined; },
                                  [&](const NodeRecord& node) { leaving_node = node.node_id; }};
     RegistryStateProvider state{registry};
     auto request = make_join_request();
@@ -478,6 +501,32 @@ TEST(RegistryAgentBackend, DisbandRequiresFreshStoppedRpcForTheRequestedDeployme
     pulse.deployment_id = 7;
     ASSERT_TRUE(backend.heartbeat(pulse));
     EXPECT_EQ(registry.find(id)->state, NodeState::Left);
+    EXPECT_TRUE(registry.find(id)->disband_confirmed);
+}
+
+TEST(RegistryAgentBackend, DisbandDeliveredOnDelayedHeartbeatAcceptsFirstFreshConfirmation) {
+    NodeRegistry registry;
+    RegistryAgentBackend backend{registry};
+    const auto join = backend.join(make_join_request());
+    const auto id = registry.snapshot().front().node_id;
+    ASSERT_TRUE(backend.heartbeat(make_heartbeat(join, 10)));
+    DesiredState desired;
+    desired.deployment_id = 7;
+    desired.action = types::Action::Disband;
+    ASSERT_TRUE(registry.set_desired(id, desired));
+
+    const auto delayed = backend.heartbeat(make_heartbeat(join, 9));
+    ASSERT_TRUE(delayed);
+    ASSERT_EQ(delayed->desired.action, types::Action::Disband);
+    auto stopped = make_heartbeat(join, 10);
+    stopped.rpc_state = RpcState::Stopped;
+    ASSERT_TRUE(backend.heartbeat(stopped));
+    EXPECT_FALSE(registry.find(id)->disband_confirmed);
+
+    stopped.seq = 11;
+    const auto confirmed = backend.heartbeat(stopped);
+    ASSERT_TRUE(confirmed);
+    EXPECT_EQ(confirmed->node_state, "left");
     EXPECT_TRUE(registry.find(id)->disband_confirmed);
 }
 

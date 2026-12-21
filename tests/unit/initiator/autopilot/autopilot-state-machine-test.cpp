@@ -3,6 +3,7 @@
 #include <chrono>
 #include <filesystem>
 #include <string>
+#include <string_view>
 
 #include "autopilot/autopilot.hpp"
 #include "autopilot/autopilot_config.hpp"
@@ -76,6 +77,59 @@ TEST_F(AutopilotStateMachineTest, OnStartIgnoredIfAlreadyDeploying) {
 
     EXPECT_EQ(autopilot_->deployment_id(), 1u);
     EXPECT_TRUE(console_messages_.find("Модель уже запущена") != std::string::npos);
+}
+
+TEST_F(AutopilotStateMachineTest, RestartDuringRpcStartReplansOnceWithTheReplacement) {
+    using namespace std::chrono_literals;
+    std::string original_id;
+    const auto on_join = [&](const NodeRecord& node, std::string_view replaced_id) {
+        if (original_id.empty()) {
+            EXPECT_TRUE(replaced_id.empty());
+            original_id = node.node_id;
+            autopilot_->on_node_joined(node.node_id);
+        } else {
+            ASSERT_EQ(replaced_id, original_id);
+            autopilot_->on_node_lost(replaced_id);
+        }
+    };
+    http::RegistryAgentBackend backend{*registry_, on_join};
+    http::JoinRequest request;
+    request.node_hw_id = std::string(64, 'b');
+    request.agent_instance_id = "00000000-0000-4000-8000-0000000000aa";
+    request.hostname = "worker";
+    request.listen_iface = "127.0.0.2";
+    request.cores = 2;
+    request.ram_bytes = 8 * types::kGib;
+    request.mem_available_bytes = request.ram_bytes;
+    request.mem_bw_Bps = 20'000'000'000ULL;
+    const auto measure = [&](const http::JoinReply& worker) {
+        http::HeartbeatRequest pulse;
+        pulse.swarm_id = worker.swarm_id;
+        pulse.node_id = worker.node_id;
+        pulse.seq = 1;
+        pulse.deployment_id = autopilot_->deployment_id();
+        pulse.cpu_score = 1.5;
+        pulse.memory_available_bytes = request.mem_available_bytes;
+        pulse.mem_bw_Bps = request.mem_bw_Bps;
+        ASSERT_TRUE(backend.heartbeat(pulse));
+        loop_->ioc().run_for(150ms);
+        ASSERT_EQ(autopilot_->phase(), types::DeployPhase::RpcStart);
+        EXPECT_EQ(backend.join(request).desired.action, types::Action::RpcRunning);
+    };
+
+    const auto original = backend.join(request);
+    autopilot_->on_start();
+    measure(original);
+    const auto first = autopilot_->deployment_id();
+
+    request.agent_instance_id = "00000000-0000-4000-8000-0000000000bb";
+    const auto replacement = backend.join(request);
+    ASSERT_NE(replacement.node_id, original.node_id);
+    ASSERT_EQ(autopilot_->phase(), types::DeployPhase::Measure);
+    ASSERT_EQ(replacement.desired.deployment_id, first + 1);
+    EXPECT_EQ(backend.join(request).node_id, replacement.node_id);
+    measure(replacement);
+    EXPECT_EQ(autopilot_->deployment_id(), first + 1);
 }
 
 TEST_F(AutopilotStateMachineTest, OnTimerWithStaleTimerIdForCurrentDeploymentIsIgnored) {

@@ -35,15 +35,7 @@ agent::AgentConfig make_config(asio::io_context& io, const JoinOptions& options)
     config.rpc_listen = {route.local_endpoint().address().to_string(), 50052};
 
     const auto bin = fs::read_symlink("/proc/self/exe").parent_path();
-    const auto* override_dir = std::getenv("SWARM_RPC_DIR");
-    const auto resolve = [&](const char* name) {
-        return override_dir && *override_dir ? fs::absolute(override_dir) / name : process::llama_tool(bin, name);
-    };
-    config.rpc_executable = resolve("ggml-rpc-server");
-    if (!fs::exists(config.rpc_executable)) {
-        const auto legacy = resolve("rpc-server");
-        if (fs::exists(legacy)) config.rpc_executable = legacy;
-    }
+    config.rpc_executable = process::rpc_server(bin, std::getenv("SWARM_RPC_DIR"));
     const auto dir = config.rpc_executable.parent_path();
     config.cpu_backend_directory = dir;
     config.log_file = fs::absolute("neighbor.jsonl");

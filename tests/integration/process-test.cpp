@@ -72,6 +72,25 @@ TEST(RuntimePathsTest, ResolvesInstalledToolsBeforeBuildTreeFromAnUnrelatedDirec
     fs::remove_all(root);
 }
 
+TEST(RuntimePathsTest, FindsCpuModulesBesideRpcSymlinkTargetUnlessDirectoryIsOverridden) {
+    namespace fs = std::filesystem;
+    auto pattern = (fs::temp_directory_path() / "swarm-rpc-paths-XXXXXX").string();
+    ASSERT_NE(::mkdtemp(pattern.data()), nullptr);
+    const fs::path root{pattern};
+    const auto bin = root / "bin";
+    const auto external = root / "llama_cpp_build/bin";
+    fs::create_directories(bin);
+    fs::create_directories(external);
+    std::ofstream(external / "ggml-rpc-server").put('x');
+    std::ofstream(external / "libggml-cpu-vm.so").put('x');
+    fs::create_symlink("../llama_cpp_build/bin/ggml-rpc-server", bin / "ggml-rpc-server");
+
+    EXPECT_TRUE(fs::exists(rpc_server(bin).parent_path() / "libggml-cpu-vm.so"));
+    EXPECT_EQ(rpc_server(bin, ""), rpc_server(bin));
+    EXPECT_EQ(rpc_server(bin, bin.c_str()), bin / "ggml-rpc-server");
+    fs::remove_all(root);
+}
+
 TEST(ChildProcessTest, PreservesArgumentsAndExitCode) {
     auto child = ChildProcess::spawn(
         Role::Rpc, "/bin/sh",

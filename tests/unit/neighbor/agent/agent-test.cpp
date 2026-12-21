@@ -131,6 +131,10 @@ class AgentTest : public ::testing::Test {
                                     auth::sha256_hex(auth::sha256_file(RPC_FIXTURE_PATH)));
                           auto reply = join_reply(assignment_);
                           reply["token"] = credentials_.token;
+                          if (join_delay_ > 0ms) {
+                              asio::steady_timer delay(io_, join_delay_);
+                              co_await delay.async_wait(asio::use_awaitable);
+                          }
                           co_await writer.send(net::Response::json(reply.dump()));
                       });
         server_->post(
@@ -189,6 +193,7 @@ class AgentTest : public ::testing::Test {
                               asio::steady_timer delay(io_, leave_delay_);
                               co_await delay.async_wait(asio::use_awaitable);
                           }
+                          leave_reply_ready_ = true;
                           co_await writer.send(net::Response::json(R"({"requested":true})", 202));
                       });
         server_->bind();
@@ -349,6 +354,7 @@ class AgentTest : public ::testing::Test {
     std::function<void(const Observed&)> observed_hook_;
     std::function<asio::awaitable<Measurements>(std::stop_token)> measure_callback_;
     std::chrono::milliseconds response_delay_{0};
+    std::chrono::milliseconds join_delay_{0};
     std::chrono::milliseconds leave_delay_{0};
     std::string reply_state_ = "assigned";
     std::chrono::steady_clock::time_point last_success_{};
@@ -370,6 +376,7 @@ class AgentTest : public ::testing::Test {
     bool fail_pulses_ = false;
     bool change_version_ = false;
     bool leave_received_ = false;
+    bool leave_reply_ready_ = false;
     unsigned int leave_requests_ = 0;
     bool allow_leave_ = true;
     std::unique_ptr<auth::AuthSessionStore> auth_store_;
@@ -548,6 +555,38 @@ TEST_F(AgentTest, ConsecutiveLeavesDuringJoinWaitForTokenAndSkipRpcStart) {
     EXPECT_EQ(leave_requests_, 1U);
     EXPECT_EQ(rpc_starts(), 0U);
     EXPECT_EQ(reason_, ExitReason::Left);
+}
+
+TEST_F(AgentTest, ForcedLeaveWaitsForDelayedJoinBeforeStartingLeaveTimeout) {
+    assignment_ = desired("rpc_running");
+    join_delay_ = 800ms;
+    leave_delay_ = 200ms;
+    heartbeat_hook_ = [this](const Json& body) {
+        EXPECT_TRUE(leave_reply_ready_);
+        EXPECT_EQ(body.at("rpc").at("state"), "stopped");
+    };
+    launch();
+    agent_->request_leave();
+    agent_->request_leave(true);
+    run(3s);
+    EXPECT_EQ(join_requests_, 1U);
+    EXPECT_EQ(leave_requests_, 1U);
+    EXPECT_EQ(pulses_.size(), 1U);
+    EXPECT_EQ(rpc_starts(), 0U);
+    EXPECT_EQ(reason_, ExitReason::Left);
+}
+
+TEST_F(AgentTest, ForcedLeaveDuringJoinTimeoutReportsRegistrationFailure) {
+    join_delay_ = 5s;
+    launch();
+    agent_->request_leave();
+    agent_->request_leave(true);
+    run(4s);
+    EXPECT_EQ(join_requests_, 1U);
+    EXPECT_EQ(leave_requests_, 0U);
+    EXPECT_TRUE(pulses_.empty());
+    EXPECT_EQ(rpc_starts(), 0U);
+    EXPECT_EQ(reason_, ExitReason::RegistrationFailed);
 }
 
 TEST_F(AgentTest, ForcedLeaveBoundsWaitForUnresponsiveInitiator) {

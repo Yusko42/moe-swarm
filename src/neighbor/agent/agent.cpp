@@ -33,6 +33,7 @@ namespace asio = boost::asio;
 using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
 using Json = nlohmann::json;
+constexpr auto kForcedLeaveWait = 500ms;
 
 net::ClientConfig client_config() {
     net::ClientConfig config;
@@ -159,7 +160,7 @@ class Agent::Session : public std::enable_shared_from_this<Session> {
         }
         if (force || leave_requested_) {
             // Stop local work now, but let join/leave finish before begin_exit closes the client.
-            forced_leave_deadline_ = Clock::now() + 500ms;
+            forced_leave_deadline_ = Clock::now() + kForcedLeaveWait;
             measure_stop_.request_stop();
             action_deadline_.reset();
             rpc_.stop(true);
@@ -455,6 +456,8 @@ class Agent::Session : public std::enable_shared_from_this<Session> {
             node_id_ = reply.node_id;
             token_ = reply.token;
             registered_ = true;
+            // Join has its own HTTP timeout. Only now can a forced leave use the session token.
+            if (forced_leave_deadline_) forced_leave_deadline_ = Clock::now() + kForcedLeaveWait;
             accept(reply);
             // The console can receive both /leave lines before we have the session token.
             if (leave_requested_) start_leave();
@@ -704,7 +707,7 @@ class Agent::Session : public std::enable_shared_from_this<Session> {
                 notify();
             }
             if (forced_leave_deadline_ && !exiting_) {
-                if ((registered_ && !leave_pending_) || now >= *forced_leave_deadline_) {
+                if (registered_ && (!leave_pending_ || now >= *forced_leave_deadline_)) {
                     begin_exit(ExitReason::Left, true);
                 }
             } else if (registered_ && !exiting_) {
